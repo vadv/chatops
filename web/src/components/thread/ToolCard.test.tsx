@@ -1,0 +1,107 @@
+// A tool call as a card: open to show input and output, and — for a command the agent
+// ran in a container — a way to take it to a shell of that container.
+
+import { fireEvent, render, screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import type { ToolBlock, ToolPart } from '../../lib/types';
+import { ToolCard } from './ToolCard';
+
+const openDock = vi.hoisted(() => vi.fn());
+vi.mock('../../lib/terminals', () => ({ openDock }));
+
+const TS = '2026-12-01T10:00:00.000Z';
+const call = (over: Partial<ToolPart>): ToolPart => ({ t: 'tool', id: 'call_1', name: 'container_exec', args: '{}', input: null, ...over });
+const done = (over: Partial<ToolBlock> = {}): ToolBlock => ({
+  seq: 3,
+  kind: 'tool',
+  ts: TS,
+  call: 'call_1',
+  name: 'n',
+  ok: true,
+  ms: 12,
+  output: 'out',
+  complete: true,
+  ...over,
+});
+
+const paste = () => screen.queryByRole('button', { name: /Paste into a shell/ });
+
+describe('ToolCard', () => {
+  it('is folded until opened, then shows the input and the output', () => {
+    render(
+      <ToolCard
+        part={call({ args: '{"path":"notes.md"}', input: { path: 'notes.md' } })}
+        streaming={false}
+        result={done({ output: 'the note' })}
+      />,
+    );
+    expect(screen.getByRole('button', { expanded: false })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    expect(screen.getByText('the note')).toBeInTheDocument();
+    expect(screen.getByText('12 ms')).toBeInTheDocument();
+  });
+
+  it('offers to take the agent’s command to a shell of its container, pasted not run', () => {
+    render(
+      <ToolCard
+        part={call({ name: 'container_exec', args: '{"script":"ls -la"}', input: { name: 'ubuntu', script: 'ls -la' } })}
+        streaming={false}
+        result={done()}
+        chat="c1"
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    const button = paste()!;
+    expect(button).toHaveTextContent('ubuntu');
+    fireEvent.click(button);
+    expect(openDock).toHaveBeenCalledWith('c1', 'ubuntu', 'ls -la');
+  });
+
+  it('names the agent’s own container when the call named none, and takes a one-line command too', () => {
+    render(
+      <ToolCard
+        part={call({ args: '{"command":"uname -a"}', input: { command: 'uname -a' } })}
+        streaming={false}
+        result={done()}
+        chat="c1"
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    fireEvent.click(paste()!);
+    expect(openDock).toHaveBeenCalledWith('c1', 'workspace', 'uname -a');
+  });
+
+  it('offers nothing of the kind for other tools, or without a chat, or without anything to run', () => {
+    const { rerender } = render(
+      <ToolCard part={call({ name: 'container_list', input: {} })} streaming={false} result={done()} chat="c1" />,
+    );
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    expect(paste()).not.toBeInTheDocument();
+    rerender(<ToolCard part={call({ input: { command: 'true' } })} streaming={false} result={done()} />);
+    expect(paste()).not.toBeInTheDocument();
+    rerender(<ToolCard part={call({ input: {} })} streaming={false} result={done()} chat="c1" />);
+    expect(paste()).not.toBeInTheDocument();
+  });
+
+  it('shows an error as an error', () => {
+    render(<ToolCard part={call({})} streaming={false} result={done({ ok: false, output: 'no such container' })} />);
+    expect(screen.getByText(/error · 12 ms/)).toBeInTheDocument();
+    // And opens itself, so the error is not hidden.
+    expect(screen.getByText('no such container')).toBeInTheDocument();
+  });
+
+  it('makes the addresses in an output into links', async () => {
+    const { container } = render(
+      <ToolCard
+        part={call({ name: 'web_search', args: '{}', input: {} })}
+        streaming={false}
+        result={done({ output: '1. Rust\n   https://doc.rust-lang.org/book\n   the book' })}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    const link = container.querySelector('.tool-pre a')!;
+    expect(link).toHaveAttribute('href', 'https://doc.rust-lang.org/book');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  });
+});

@@ -1,0 +1,14 @@
+/target/
+.idea
+/docs
+/web/node_modules/
+/web/dist/
+/data/
+.DS_Store
+/.pi/
+*.log
+nohup.out
+.env
+.env.*
+*.tsbuildinfo
+/node_modules/

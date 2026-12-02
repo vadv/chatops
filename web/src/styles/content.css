@@ -1,0 +1,262 @@
+/* Model output as Markdown. */
+
+.md {
+  font-size: 15px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.md > :first-child {
+  margin-top: 0;
+}
+
+.md > :last-child {
+  margin-bottom: 0;
+}
+
+.md p {
+  margin: 0 0 0.75em;
+}
+
+.md h1,
+.md h2,
+.md h3,
+.md h4,
+.md h5 {
+  margin: 1.2em 0 0.5em;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+
+.md h1 {
+  font-size: 1.4em;
+}
+
+.md h2 {
+  font-size: 1.22em;
+}
+
+.md h3 {
+  font-size: 1.08em;
+}
+
+.md ul,
+.md ol {
+  margin: 0 0 0.75em;
+  padding-left: 1.5em;
+}
+
+.md li {
+  margin: 0.2em 0;
+}
+
+.md li::marker {
+  color: var(--fg-4);
+}
+
+.md li > p {
+  margin: 0;
+}
+
+.md ul:has(input[type='checkbox']) {
+  list-style: none;
+  padding-left: 0.4em;
+}
+
+.md input[type='checkbox'] {
+  accent-color: var(--acc);
+  margin-right: 6px;
+}
+
+.md a {
+  color: var(--acc);
+  text-decoration: none;
+  border-bottom: 1px solid var(--acc-line);
+}
+
+.md a:hover {
+  border-bottom-color: var(--acc);
+  text-decoration: none;
+}
+
+.md strong {
+  font-weight: 600;
+  color: var(--fg-0);
+}
+
+.md code {
+  font-family: var(--mono);
+  font-size: 0.86em;
+}
+
+.md :not(pre) > code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--bg-3);
+  border: 1px solid var(--line-2);
+  color: var(--fg-0);
+}
+
+/* code block with a header: language on the left, copy on the right */
+
+.codeblock {
+  margin: 0.8em 0;
+  border-radius: var(--r-10);
+  border: 1px solid var(--line-2);
+  background: var(--bg-1);
+  overflow: hidden;
+}
+
+.codeblock-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 30px;
+  padding: 0 6px 0 12px;
+  border-bottom: 1px solid var(--line-1);
+}
+
+.codeblock-lang {
+  font: 11px var(--mono);
+  color: var(--fg-3);
+  text-transform: lowercase;
+}
+
+.codeblock-copy {
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 5px;
+  color: var(--fg-2);
+  font-size: 11px;
+  transition:
+    background var(--t-1) var(--ease),
+    color var(--t-1) var(--ease);
+}
+
+.codeblock-copy:hover {
+  background: var(--bg-4);
+  color: var(--fg-0);
+}
+
+.codeblock pre {
+  margin: 0;
+  padding: 12px 14px;
+  overflow: auto;
+  font: 12.5px/1.6 var(--mono);
+}
+
+.codeblock pre code {
+  background: none;
+  padding: 0;
+  font: inherit;
+}
+
+.md blockquote {
+  margin: 0.8em 0;
+  padding: 2px 0 2px 14px;
+  border-left: 2px solid var(--acc-line);
+  color: var(--fg-1);
+}
+
+.md table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 0.8em 0;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.md th,
+.md td {
+  border: 1px solid var(--line-2);
+  padding: 6px 11px;
+  text-align: left;
+}
+
+.md th {
+  background: var(--bg-2);
+  color: var(--fg-1);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.md tr:nth-child(2n) td {
+  background: color-mix(in oklab, var(--fg-0) 1.5%, transparent);
+}
+
+.md hr {
+  height: 1px;
+  margin: 1.4em 0;
+  border: 0;
+  background: var(--line-2);
+}
+
+.caret {
+  display: inline-block;
+  width: 2px;
+  height: 1.05em;
+  margin-left: 2px;
+  vertical-align: -0.15em;
+  background: var(--acc);
+  animation: blink-caret 1s steps(2) infinite;
+}
+
+/* code colors, matched to the palette */
+
+.hljs {
+  color: var(--fg-0);
+}
+
+.hljs-comment,
+.hljs-quote {
+  color: var(--fg-3);
+  font-style: italic;
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-literal,
+.hljs-built_in,
+.hljs-type {
+  color: var(--violet);
+}
+
+.hljs-string,
+.hljs-attr,
+.hljs-regexp {
+  color: var(--acc);
+}
+
+/* a diff's added lines are a verdict, not a link */
+.hljs-addition {
+  color: var(--mint);
+}
+
+.hljs-number,
+.hljs-symbol,
+.hljs-bullet {
+  color: var(--amber);
+}
+
+.hljs-title,
+.hljs-section,
+.hljs-name,
+.hljs-meta {
+  color: var(--blue);
+}
+
+.hljs-variable,
+.hljs-template-variable,
+.hljs-deletion {
+  color: var(--red);
+}
+
+.hljs-emphasis {
+  font-style: italic;
+}
+
+.hljs-strong {
+  font-weight: 600;
+}

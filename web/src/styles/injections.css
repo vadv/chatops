@@ -1,0 +1,695 @@
+/* Scheduled injections: the schedule field, job cards, the thread's panel,
+   the page with every injection, and an injection as it appears in a transcript. */
+
+/* ---- schedule field ----------------------------------------------------------------- */
+
+.sched {
+  display: grid;
+  gap: 8px;
+}
+
+.sched-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.input.bad {
+  border-color: var(--red-line);
+}
+
+.sched-info {
+  display: flex;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--r-10);
+  border: 1px solid var(--line-2);
+  background: var(--bg-2);
+  animation: rise var(--t-2) var(--ease-out);
+}
+
+.sched-info.ok {
+  box-shadow: inset 3px 0 0 var(--mint);
+  color: var(--mint);
+}
+
+.sched-info.bad {
+  border-color: var(--red-line);
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.sched-info > svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.sched-body {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.sched-text {
+  color: var(--fg-0);
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+.sched-next {
+  color: var(--fg-1);
+  font-size: 12.5px;
+}
+
+.sched-next strong {
+  color: var(--acc);
+  font-weight: 600;
+}
+
+.sched-then {
+  color: var(--fg-3);
+  font-size: 12px;
+}
+
+.sched-error {
+  color: var(--fg-1);
+  font-size: 12.5px;
+}
+
+/* the next day as a bar: a tick per run, the hours underneath */
+
+.strip {
+  margin-top: 6px;
+}
+
+.strip-track {
+  position: relative;
+  height: 24px;
+  border-radius: 6px;
+  background: var(--bg-1);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  overflow: hidden;
+}
+
+/* one faint line per hour */
+.strip-track::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(90deg, transparent 0 calc(100% / 24 - 1px), var(--line-1) calc(100% / 24 - 1px) calc(100% / 24));
+}
+
+.strip-track i {
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  width: 3px;
+  margin-left: -1.5px;
+  border-radius: 2px;
+  background: var(--acc);
+  box-shadow: 0 0 8px var(--acc-glow);
+}
+
+/* a schedule that runs many times a day is drawn as a fine comb */
+.strip-track i.dense {
+  width: 1px;
+  margin-left: -0.5px;
+  box-shadow: none;
+  opacity: 0.8;
+}
+
+.strip-axis {
+  position: relative;
+  height: 16px;
+  margin-top: 3px;
+  color: var(--fg-4);
+  font-size: 10px;
+}
+
+.strip-axis span {
+  position: absolute;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.strip-axis span:first-child {
+  transform: none;
+}
+
+.strip-axis span:last-child {
+  transform: translateX(-100%);
+}
+
+/* ---- the form ----------------------------------------------------------------------- */
+
+.inj-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+
+.field-hint.with-icon {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 7px;
+}
+
+.field-hint.with-icon svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.inj-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* ---- a job -------------------------------------------------------------------------- */
+
+.job {
+  display: grid;
+  gap: 8px;
+  padding: 12px 12px 8px 14px;
+  border-radius: var(--r-10);
+  border: 1px solid var(--line-2);
+  background: var(--bg-2);
+  box-shadow: inset 3px 0 0 var(--mint);
+  animation: rise var(--t-2) var(--ease-out);
+}
+
+.job.paused {
+  box-shadow: inset 3px 0 0 var(--fg-4);
+}
+
+/* the last run could not be injected at all */
+.job.trouble {
+  box-shadow: inset 3px 0 0 var(--red);
+}
+
+.job-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  color: var(--fg-0);
+}
+
+.job-light {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.job-light.on {
+  background: var(--mint);
+  box-shadow: 0 0 8px var(--mint-glow);
+}
+
+.job-light.off {
+  background: var(--bg-5);
+  box-shadow: inset 0 0 0 1px var(--fg-4);
+}
+
+.job-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.job.paused .job-name {
+  color: var(--fg-2);
+}
+
+.job-runs {
+  color: var(--fg-4);
+  font-size: 11px;
+}
+
+.job-when {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  padding-left: 17px;
+  font-size: 12.5px;
+}
+
+.job-schedule {
+  color: var(--fg-1);
+}
+
+.job-next {
+  margin-left: auto;
+  color: var(--acc);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.job-next.paused {
+  color: var(--fg-3);
+}
+
+.job-prompt {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin: 0;
+  padding-left: 17px;
+  color: var(--fg-2);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.job-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.job-last {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  color: var(--fg-4);
+  font-size: 11px;
+}
+
+.job-where {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--fg-3);
+}
+
+.job-where svg {
+  color: var(--violet);
+}
+
+/* ---- the thread's panel ------------------------------------------------------------- */
+
+.sheet {
+  position: relative;
+  z-index: 20;
+  flex: none;
+  width: min(440px, 100%);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-1);
+  border-left: 1px solid var(--line-2);
+  box-shadow: var(--shadow-3);
+  animation: slide-in 0.22s var(--ease-out);
+}
+
+/* A phone has no room for two columns: there the panel overlays again. */
+@media (max-width: 860px) {
+  .sheet {
+    position: absolute;
+    inset: 0 0 0 auto;
+  }
+}
+
+@keyframes slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.sheet-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 12px 14px 18px;
+  border-bottom: 1px solid var(--line-1);
+}
+
+.sheet-heading h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.sheet-heading h2 svg {
+  color: var(--violet);
+}
+
+.sheet-heading p {
+  margin: 0;
+  color: var(--fg-2);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.sheet-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px;
+  display: grid;
+  /* a single column that may shrink: long unbroken names must not widen it */
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  align-content: start;
+}
+
+.new-job {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  justify-self: start;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: var(--r-8);
+  border: 1px dashed var(--line-3);
+  color: var(--fg-1);
+  font-size: 13px;
+}
+
+.new-job:hover {
+  border-color: var(--acc-line);
+  border-style: solid;
+  color: var(--fg-0);
+}
+
+/* ---- the page with every injection -------------------------------------------------- */
+
+.jobs-page {
+  max-width: 900px;
+}
+
+.jobs-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+.jobs-empty {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--fg-1);
+}
+
+.jobs-empty h2 {
+  margin: 0;
+  color: var(--fg-0);
+  font-size: 16px;
+}
+
+.jobs-empty p {
+  margin: 0;
+  max-width: 46ch;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+/* ---- an injection as it appears in the transcript ----------------------------------- */
+
+.tl-row[data-kind='injection'] .tl-body {
+  justify-self: stretch;
+  max-width: none;
+}
+
+.tl-mark.injection {
+  border-radius: 7px;
+  color: var(--violet);
+  box-shadow: inset 0 0 0 1px var(--violet-line);
+}
+
+.injection {
+  padding: 9px 14px 11px;
+  border-radius: var(--r-10) var(--r-10) var(--r-10) 4px;
+  border: 1px solid var(--line-2);
+  background: var(--bg-2);
+  box-shadow: inset 3px 0 0 var(--violet);
+}
+
+.injection-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 5px;
+  color: var(--violet);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.injection-head button {
+  margin-left: auto;
+  color: var(--fg-3);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.injection-head button:hover {
+  color: var(--fg-0);
+}
+
+.injection-text {
+  color: var(--fg-0);
+  font-size: 14px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 860px) {
+  .sheet {
+    width: 100%;
+  }
+}
+
+/* ---- scripts by schedule ----------------------------------------------------------------- */
+
+/* What kind of injection this is, beside its name. */
+.job-kind {
+  flex: none;
+  padding: 0 6px;
+  border-radius: var(--pill);
+  border: 1px solid var(--line-3);
+  color: var(--fg-3);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+/* A script's last output: its own words, a few lines of them, the rest a click away. */
+.job-output {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--r-8);
+  border: 1px solid var(--line-1);
+  background: var(--bg-1);
+  color: var(--fg-2);
+  font: 11.5px var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 4.6em;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.job-output.calls {
+  max-height: 12em;
+  color: var(--fg-3);
+  cursor: auto;
+}
+
+.job-output-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg-3);
+  font-size: 11.5px;
+}
+
+.job-output-more:hover {
+  color: var(--fg-0);
+}
+
+.job-failing {
+  margin: 0;
+  color: var(--red);
+  font-size: 12px;
+}
+
+.inj-code {
+  min-height: 16em;
+  line-height: 1.5;
+}
+
+.inj-test {
+  padding: 8px 10px;
+  border-radius: var(--r-8);
+  border: 1px solid var(--line-2);
+  background: var(--bg-1);
+  font-size: 12px;
+}
+
+.inj-test.ok {
+  border-color: var(--mint-line);
+}
+
+.inj-test.bad {
+  border-color: var(--red-line);
+}
+
+.inj-test-head {
+  font-weight: 600;
+}
+
+.inj-test pre {
+  margin: 6px 0 0;
+  font: 11.5px var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 14em;
+  overflow: auto;
+}
+
+.inj-test .inj-test-calls {
+  color: var(--fg-3);
+}
+
+.inj-test-note {
+  margin-top: 6px;
+  color: var(--fg-3);
+  font-size: 11.5px;
+}
+
+/* Run, on the card itself: a run asked for is the commonest thing to do with it. */
+.job-run {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.job-run + .menu {
+  margin-left: 0;
+}
+
+/* The code editor takes the width of its field. */
+.code-editor {
+  width: 100%;
+}
+
+/* Run, on the card itself: a run asked for is the commonest thing to do with it. */
+.job-run {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+/* The code editor takes the width of its field. */
+.code-editor {
+  width: 100%;
+}
+
+/* ---- the window over the thread ------------------------------------------------------------ */
+
+.injections-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.injections-title .btn {
+  margin-left: 8px;
+}
+
+.injections-toolbar {
+  display: flex;
+  justify-content: flex-start;
+  margin: 4px 0 12px;
+}
+
+/* The script's place in the form: a look at it across the width, and under it, in one
+   row, the way into the editor and the test. Neutral both: the form's one primary is
+   its Save. */
+.script-box {
+  display: grid;
+  gap: 8px;
+}
+
+.script-preview {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--r-8);
+  border: 1px solid var(--line-2);
+  background: var(--bg-1);
+  color: var(--fg-1);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 11em;
+  overflow: hidden;
+  mask-image: linear-gradient(180deg, #000 70%, transparent);
+}
+
+.script-empty {
+  color: var(--fg-4);
+  font-style: italic;
+}
+
+.script-actions {
+  display: flex;
+  gap: 8px;
+}
+
+/* ---- the window over the thread ------------------------------------------------------------ */
+
+.injections-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.injections-title .btn {
+  margin-left: 8px;
+}
+
+.injections-toolbar {
+  display: flex;
+  justify-content: flex-start;
+  margin: 4px 0 12px;
+}
+
+/* The script's place in the form: a look at it, and the way into the editor. */
+
+/* Inside a window the form's actions stay in sight, whatever the form's height: they
+   stick to the bottom of what scrolls, and bleed into its padding. */
+.dialog .inj-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin: 6px -18px -16px;
+  padding: 10px 18px 12px;
+  background: var(--bg-2);
+  border-top: 1px solid var(--line-1);
+}

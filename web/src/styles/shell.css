@@ -1,0 +1,842 @@
+/* The frame: sidebar, top bars, command palette, narrow-screen drawer. */
+
+.app {
+  display: grid;
+  grid-template-columns: var(--sidebar) minmax(0, 1fr);
+  /* Never taller than the live viewport: --vvh follows the visual viewport for a
+     phone's keyboard, but its events are not guaranteed (an embedded webview can
+     keep a stale value after a resize) — dvh always knows the truth, min() takes
+     the smaller of the two. A stale height must never push the composer away. */
+  height: min(100dvh, var(--vvh, 100dvh));
+  overflow: hidden;
+}
+
+/* Hidden on a wide screen: no column, and the edge stays as the way back. */
+:root[data-sidebar='closed'] .app {
+  grid-template-columns: 0 minmax(0, 1fr);
+}
+
+:root[data-sidebar='closed'] .sidebar {
+  visibility: hidden;
+  overflow: hidden;
+}
+
+/* The edge between the sidebar and the page: a drag resizes, a double-click hides; hidden,
+   it sits at the window's side and shows itself on hover. */
+.sidebar-edge {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: var(--sidebar);
+  z-index: 36;
+  width: 8px;
+  margin-left: -4px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.sidebar-edge::after {
+  content: '';
+  position: absolute;
+  inset: 0 3px;
+  background: transparent;
+  transition: background var(--t-1) var(--ease);
+}
+
+.sidebar-edge:hover::after,
+.sidebar-edge.dragging::after {
+  background: var(--acc-line);
+}
+
+.sidebar-edge.dragging {
+  cursor: grabbing;
+}
+
+.sidebar-edge.closed {
+  left: 0;
+  width: 14px;
+  margin-left: 0;
+  cursor: pointer;
+}
+
+.sidebar-edge.closed::after {
+  inset: 0 6px 0 0;
+  border-radius: 0 4px 4px 0;
+  background: var(--line-2);
+  opacity: 0;
+  transition:
+    opacity var(--t-1) var(--ease),
+    background var(--t-1) var(--ease);
+}
+
+.sidebar-edge.closed:hover::after {
+  opacity: 1;
+  background: var(--acc-line);
+}
+
+@media (max-width: 900px) {
+  .sidebar-edge {
+    display: none;
+  }
+}
+
+.main {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.scrim {
+  display: none;
+}
+
+.center-page {
+  flex: 1;
+  display: grid;
+  place-items: center;
+}
+
+.only-narrow {
+  display: none !important;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* ---- sidebar ------------------------------------------------------------------------ */
+
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-1);
+  border-right: 1px solid var(--line-1);
+}
+
+.sidebar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 14px 10px 8px 16px;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--fg-0);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  border-radius: var(--r-8);
+}
+
+.brand-mark {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: linear-gradient(135deg, var(--acc), var(--grad-acc-end));
+  color: var(--acc-ink);
+  font-size: 11px;
+  box-shadow: 0 4px 14px -4px var(--acc-glow);
+  transition: transform var(--t-3) var(--ease-out);
+}
+
+.brand:hover .brand-mark {
+  transform: rotate(90deg);
+}
+
+.sidebar-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.jump-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 4px 0 8px;
+  border-radius: var(--r-8);
+  border: 1px solid var(--line-2);
+  background: var(--bg-2);
+  color: var(--fg-2);
+  transition:
+    background var(--t-1) var(--ease),
+    border-color var(--t-1) var(--ease),
+    color var(--t-1) var(--ease);
+}
+
+.jump-btn:hover {
+  background: var(--bg-3);
+  border-color: var(--line-3);
+  color: var(--fg-0);
+}
+
+.jump-btn kbd {
+  height: 16px;
+  min-width: 16px;
+  padding: 0 4px;
+  font-size: 10px;
+}
+
+.sidebar-actions {
+  display: grid;
+  gap: 8px;
+  padding: 8px 12px 10px;
+}
+
+/* The filter's input has a width of its own. Left the grid's automatic minimum, it keeps
+   the track that wide, and both rows outgrow a sidebar dragged narrow. */
+.sidebar-actions > * {
+  min-width: 0;
+}
+
+.filter {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 6px 0 10px;
+  border-radius: var(--r-8);
+  border: 1px solid var(--line-2);
+  background: var(--bg-2);
+  color: var(--fg-3);
+  transition:
+    border-color var(--t-1) var(--ease),
+    box-shadow var(--t-1) var(--ease);
+}
+
+.filter:focus-within {
+  border-color: var(--acc-line);
+  box-shadow: 0 0 0 3px var(--acc-soft);
+  color: var(--fg-2);
+}
+
+.filter-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--fg-0);
+  font-size: 13px;
+}
+
+.filter-input::placeholder {
+  color: var(--fg-3);
+}
+
+.filter-clear {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  color: var(--fg-2);
+}
+
+.filter-clear:hover {
+  background: var(--bg-5);
+  color: var(--fg-0);
+}
+
+.sidebar-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 8px 12px;
+}
+
+.side-section {
+  margin-bottom: 8px;
+}
+
+.side-heading {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 8px 5px;
+  background: var(--bg-1);
+  color: var(--fg-3);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.side-heading.live {
+  color: var(--amber);
+}
+
+.side-count {
+  color: var(--fg-4);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.side-heading.live .side-count {
+  color: var(--amber);
+}
+
+.row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: var(--r-8);
+}
+
+.row:hover {
+  background: var(--bg-3);
+}
+
+/* The rename input takes the link's place, not a dialog of its own. */
+.row-rename {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  margin: 2px 6px 2px 2px;
+  padding: 0 8px;
+  font-size: 13px;
+}
+
+.row-link {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 30px;
+  padding: 0 2px 0 9px;
+  border-radius: var(--r-8);
+  text-align: left;
+  color: var(--fg-1);
+}
+
+.row-title {
+  flex: 1;
+  font-size: 13px;
+}
+
+.row-title em {
+  color: var(--fg-3);
+  font-style: italic;
+}
+
+.row-glyph {
+  color: var(--fg-3);
+  flex: none;
+}
+
+.row-time,
+.row-phase {
+  font-size: 11px;
+  color: var(--fg-3);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.row-phase {
+  color: var(--amber);
+}
+
+.count-badge {
+  min-width: 18px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: var(--pill);
+  background: var(--bg-5);
+  color: var(--fg-2);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.count-badge.running {
+  background: var(--amber-soft);
+  color: var(--amber);
+  box-shadow: inset 0 0 0 1px var(--amber-line);
+}
+
+.row .menu,
+.row .row-add {
+  opacity: 0;
+  transition: opacity var(--t-1) var(--ease);
+}
+
+.row:hover .menu,
+.row.active .menu,
+.row:focus-within .menu,
+.row:hover .row-add,
+.row.active .row-add,
+.row:focus-within .row-add,
+.row .menu[open] {
+  opacity: 1;
+}
+
+.thread-row.active {
+  background: var(--bg-3);
+  box-shadow: inset 2px 0 0 var(--acc);
+}
+
+.thread-row.active .row-link {
+  color: var(--fg-0);
+}
+
+.chat-row.active {
+  background: var(--bg-2);
+}
+
+.chat-row .row-link {
+  color: var(--fg-0);
+  font-weight: 500;
+}
+
+.chev {
+  color: var(--fg-3);
+  flex: none;
+  transition: transform var(--t-1) var(--ease);
+}
+
+.chev.open {
+  transform: rotate(90deg);
+}
+
+.chat-threads {
+  margin: 2px 0 6px 15px;
+  padding-left: 9px;
+  border-left: 1px solid var(--line-2);
+}
+
+.chat-empty {
+  display: block;
+  width: 100%;
+  height: 26px;
+  padding-left: 9px;
+  text-align: left;
+  color: var(--fg-4);
+  font-size: 12px;
+  border-radius: var(--r-6);
+}
+
+.chat-empty:hover {
+  color: var(--fg-2);
+}
+
+.side-empty {
+  padding: 20px 10px;
+  color: var(--fg-3);
+  font-size: 12.5px;
+  text-align: center;
+}
+
+.sidebar-foot {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 10px 10px 12px;
+  border-top: 1px solid var(--line-1);
+}
+
+.provider {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--r-8);
+  border: 1px solid var(--line-2);
+  background: var(--bg-2);
+  color: var(--fg-1);
+  text-align: left;
+  transition:
+    border-color var(--t-1) var(--ease),
+    background var(--t-1) var(--ease);
+}
+
+.provider:hover {
+  border-color: var(--line-3);
+  background: var(--bg-3);
+}
+
+.provider-model {
+  flex: 1;
+  font: 12px var(--mono);
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 6px;
+  border-radius: var(--pill);
+  background: var(--acc-soft);
+  color: var(--acc);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.provider .badge {
+  background: var(--mint-soft);
+  color: var(--mint);
+}
+
+.provider.mock .badge {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.provider.offline .badge {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+/* ---- top bars ----------------------------------------------------------------------- */
+
+.topbar {
+  position: relative;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--topbar);
+  padding: calc(8px + env(safe-area-inset-top)) 12px 8px 16px;
+  border-bottom: 1px solid var(--line-1);
+  background: color-mix(in oklab, var(--bg-1) 88%, transparent);
+  backdrop-filter: blur(12px);
+  flex: none;
+}
+
+.topbar-heading {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.crumbs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--fg-3);
+}
+
+.crumb {
+  color: var(--fg-2);
+  font-size: 12px;
+  white-space: nowrap;
+  border-radius: var(--r-4);
+}
+
+.crumb:hover {
+  color: var(--fg-0);
+}
+
+.crumb-sep {
+  color: var(--fg-4);
+}
+
+.crumb-id {
+  font: 11px var(--mono);
+  color: var(--fg-3);
+}
+
+.page-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  color: var(--fg-0);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-align: left;
+  border-radius: var(--r-6);
+}
+
+.page-title em {
+  color: var(--fg-2);
+  font-style: italic;
+  font-weight: 400;
+}
+
+.page-title .title-edit {
+  opacity: 0;
+  color: var(--fg-3);
+  transition: opacity var(--t-1) var(--ease);
+}
+
+.page-title:hover .title-edit {
+  opacity: 1;
+}
+
+.title-input {
+  max-width: 460px;
+  padding: 3px 8px;
+  font-weight: 600;
+}
+
+.topbar-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+/* State on the left, actions in the middle, the menu on the right: the groups are
+   marked, so the row reads as three thoughts instead of one pile of buttons. */
+.tb-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 3px;
+  background: var(--line-2);
+  flex: none;
+}
+
+/* ---- command palette ---------------------------------------------------------------- */
+
+.palette-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 12vh 16px 16px;
+  background: var(--scrim);
+  backdrop-filter: blur(4px);
+  animation: fade-in 0.12s ease-out;
+}
+
+.palette {
+  width: min(620px, 100%);
+  border-radius: var(--r-14);
+  background: var(--bg-2);
+  border: 1px solid var(--line-2);
+  box-shadow: var(--shadow-3);
+  overflow: hidden;
+  animation: pop 0.18s var(--ease-out);
+}
+
+.palette-input {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 50px;
+  padding: 0 12px 0 16px;
+  color: var(--fg-3);
+  border-bottom: 1px solid var(--line-1);
+}
+
+.palette-input input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--fg-0);
+  font-size: 15px;
+}
+
+.palette-input input::placeholder {
+  color: var(--fg-3);
+}
+
+.palette-list {
+  max-height: min(52vh, 420px);
+  overflow-y: auto;
+  padding: 6px;
+}
+
+.palette-group {
+  padding: 8px 10px 4px;
+  color: var(--fg-3);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.palette-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--r-8);
+  text-align: left;
+  color: var(--fg-1);
+  font-size: 13.5px;
+}
+
+.palette-item.active {
+  background: var(--bg-4);
+  color: var(--fg-0);
+}
+
+.palette-icon {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  color: var(--fg-3);
+}
+
+.palette-item.active .palette-icon {
+  color: var(--acc);
+}
+
+.palette-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.palette-hint {
+  max-width: 42%;
+  color: var(--fg-3);
+  font-size: 12px;
+}
+
+.palette-empty {
+  padding: 28px;
+  color: var(--fg-2);
+  font-size: 13px;
+  text-align: center;
+}
+
+.palette-foot {
+  display: flex;
+  gap: 16px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--line-1);
+  color: var(--fg-3);
+  font-size: 11.5px;
+}
+
+.palette-foot span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* ---- keyboard sheet ----------------------------------------------------------------- */
+
+.shortcuts {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+
+.shortcuts td {
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--line-1);
+  vertical-align: middle;
+}
+
+.shortcuts tr:last-child td {
+  border-bottom: 0;
+}
+
+.shortcuts td:first-child {
+  width: 110px;
+  white-space: nowrap;
+}
+
+.shortcuts td:last-child {
+  color: var(--fg-1);
+}
+
+/* ---- narrow screens: the sidebar becomes a drawer ------------------------------------ */
+
+@media (max-width: 860px) {
+  .only-narrow {
+    display: inline-grid !important;
+  }
+
+  .topbar .crumbs {
+    display: none;
+  }
+
+  .app {
+    grid-template-columns: 1fr;
+  }
+
+  .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 40;
+    width: min(86vw, 300px);
+    transform: translateX(-102%);
+    visibility: hidden;
+    transition:
+      transform 0.22s var(--ease),
+      visibility 0s linear 0.22s;
+    box-shadow: var(--shadow-3);
+  }
+
+  :root.sidebar-open .sidebar {
+    transform: none;
+    visibility: visible;
+    transition:
+      transform 0.22s var(--ease),
+      visibility 0s;
+  }
+
+  .scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 35;
+    background: var(--scrim);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--t-2) var(--ease);
+  }
+
+  :root.sidebar-open .scrim {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+/* A phone is too narrow for one row of everything: the title takes its own row
+   and the actions follow below it, whole instead of squeezed. */
+@media (max-width: 600px) {
+  .topbar {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  .topbar-heading {
+    flex: 1 1 55%;
+  }
+}

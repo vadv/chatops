@@ -1,0 +1,139 @@
+// A dropdown menu: a trigger and a panel that follows it. The panel is placed in
+// window coordinates, so no scroll box clips it, and it turns upward when it would
+// run past the bottom of the window.
+
+import { Ellipsis } from 'lucide-react';
+import { cx } from '../../lib/cx';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+
+export function Menu({
+  label,
+  children,
+  align = 'right',
+  icon,
+  summary,
+  keepOpen,
+  panelClassName,
+  onOpen,
+  drop = 'down',
+}: {
+  label: string;
+  children: ReactNode;
+  align?: 'left' | 'right';
+  icon?: ReactNode;
+  /** The trigger, when it is more than an icon. */
+  summary?: ReactNode;
+  /** Keep the panel open across clicks inside it (a small editor, not a list of commands). */
+  keepOpen?: boolean;
+  panelClassName?: string;
+  /** Open upwards when the trigger sits at the bottom of the page. A menu that would
+   * run past the bottom of the window turns up by itself, whatever this says. */
+  drop?: 'down' | 'up';
+  /** Called whenever the menu opens — by a click, by the keyboard, by code. */
+  onOpen?: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [placed, setPlaced] = useState(false);
+  const [style, setStyle] = useState<{ left: number; top: number; up: boolean }>({ left: 0, top: 0, up: false });
+  const trigger = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+
+  const close = useCallback(() => {
+    setOpen(false);
+    setPlaced(false);
+  }, []);
+
+  // Place the panel against the trigger, flipping up when the window bottom is near.
+  const place = useCallback(() => {
+    const t = trigger.current;
+    const p = panel.current;
+    if (!t || !p) return;
+    const tb = t.getBoundingClientRect();
+    const pb = p.getBoundingClientRect();
+    const edge = 8;
+    const up =
+      drop === 'up'
+        ? tb.top - pb.height - 6 >= edge || tb.bottom + pb.height + 6 > window.innerHeight - edge
+        : tb.bottom + pb.height + 6 > window.innerHeight - edge && tb.top - pb.height - 6 >= edge;
+    const left = Math.min(Math.max(edge, align === 'right' ? tb.right - pb.width : tb.left), window.innerWidth - pb.width - edge);
+    setStyle({ left, top: up ? tb.top - pb.height - 6 : tb.bottom + 6, up });
+    setPlaced(true);
+  }, [align, drop]);
+
+  useLayoutEffect(() => {
+    if (open) place();
+  }, [open, place]);
+
+  // Content can arrive after the open (the context readout measures itself, a list
+  // loads): the panel is re-anchored as its size changes, so a menu flipped up grows
+  // toward the top, never over its own trigger or past the window's edge.
+  useEffect(() => {
+    const p = panel.current;
+    if (!open || !p || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => place());
+    observer.observe(p);
+    return () => observer.disconnect();
+  }, [open, place]);
+
+  // An outside click closes; so do Escape and a scroll, which moves the trigger away.
+  useEffect(() => {
+    const away = (e: PointerEvent) => {
+      const el = trigger.current;
+      if (e.target instanceof Node && !panel.current?.contains(e.target) && !el?.contains(e.target as Node)) close();
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      close();
+      trigger.current?.focus();
+    };
+    document.addEventListener('pointerdown', away);
+    document.addEventListener('keydown', key);
+    // The trigger moves with the page: the panel follows it.
+    window.addEventListener('scroll', place, true);
+    window.addEventListener('resize', place);
+    return () => {
+      document.removeEventListener('pointerdown', away);
+      document.removeEventListener('keydown', key);
+      window.removeEventListener('scroll', place, true);
+      window.removeEventListener('resize', place);
+    };
+  }, [open, close, place]);
+
+  return (
+    <div className={cx('menu', align === 'left' ? 'menu-left' : 'menu-right', style.up && 'menu-up')}>
+      <button
+        ref={trigger}
+        type="button"
+        className={cx('menu-trigger', summary ? 'free' : undefined)}
+        data-tip={label}
+        aria-label={label}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => {
+          if (open) close();
+          else {
+            setOpen(true);
+            onOpen?.();
+          }
+        }}
+      >
+        {summary ?? icon ?? <Ellipsis size={15} />}
+      </button>
+      {open &&
+        createPortal(
+          <div
+            ref={panel}
+            className={cx('menu-pop', panelClassName)}
+            style={{ left: style.left, top: style.top, visibility: placed ? undefined : 'hidden' }}
+            onClick={() => {
+              if (!keepOpen) close();
+            }}
+          >
+            {children}
+          </div>,
+          document.body,
+        )}
+    </div>
+  );
+}

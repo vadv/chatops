@@ -1,0 +1,324 @@
+// Message input. Enter sends, Shift+Enter breaks the line, Esc stops the running turn.
+// Drafts survive navigation: one per thread, for as long as the tab lives.
+
+import { ArrowUp, CalendarClock, ChevronDown, Check, Cpu, Paperclip, Square, Sparkles, X } from 'lucide-react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { api, messageOf } from '../../lib/api';
+import { cx } from '../../lib/cx';
+import { useStoreState } from '../../lib/store';
+import { toast } from '../../lib/toasts';
+import { IconButton, Menu, Spinner } from '../ui';
+import { ContextInfo } from './ContextInfo';
+import { openNewInjection } from '../injections/Injections';
+
+const drafts = new Map<string, string>();
+
+/** Lets other parts of the page (the empty-thread suggestions) put text in the composer. */
+export const composerFill = new EventTarget();
+
+export function putInComposer(thread: string, text: string) {
+  composerFill.dispatchEvent(new CustomEvent('fill', { detail: text }));
+  drafts.set(thread, text);
+}
+
+/** An image on its way with the message: already in the chat's attachments/, waiting to be sent. */
+interface Pending {
+  path: string;
+  name: string;
+  url: string;
+}
+
+const IMAGE = /^image\/(jpeg|png|gif|webp)$/i;
+
+// Enter sends on a keyboard; a touch screen has the send button, Enter makes a new line.
+const COARSE = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+
+export function Composer({
+  thread,
+  running,
+  disabled,
+  chat,
+  promptId,
+  model,
+  contextStamp,
+  onPromptChange,
+  onModelChange,
+  canSchedule,
+  onSent,
+}: {
+  thread: string;
+  running: boolean;
+  disabled: boolean;
+  /** The chat of the thread: images go into its attachments/ before the message. */
+  chat?: string;
+  /** The chat's system prompt and the service's model: shown here, and switched here too. */
+  promptId?: string;
+  model?: string;
+  /** Changes with the transcript: the context readout reads its numbers again. */
+  contextStamp?: number;
+  onPromptChange?: (id: string) => void;
+  onModelChange?: (model: string) => void;
+  /** When true and something is typed, offer to put it on a schedule instead of sending it. */
+  canSchedule?: boolean;
+  onSent?: () => void;
+}) {
+  const state = useStoreState();
+  const [text, setText] = useState(() => drafts.get(thread) ?? '');
+  const [attached, setAttached] = useState<Pending[]>([]);
+  const [uploading, setUploading] = useState(0);
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  // Images stay for the thread, like a draft, until they are sent or removed.
+  useEffect(() => setAttached([]), [thread]);
+  const prompts = state.prompts;
+  const models = state.models;
+  const prompt = prompts.find((p) => p.id === promptId);
+
+  useEffect(() => {
+    ref.current?.focus();
+  }, [thread]);
+
+  useEffect(() => {
+    const onFill = (e: Event) => {
+      const detail = (e as CustomEvent<string>).detail;
+      setText(detail);
+      drafts.set(thread, detail);
+      ref.current?.focus();
+    };
+    composerFill.addEventListener('fill', onFill);
+    return () => composerFill.removeEventListener('fill', onFill);
+  }, [thread]);
+
+  function change(value: string) {
+    setText(value);
+    drafts.set(thread, value);
+  }
+
+  /** Images into the chat's attachments/; they ride with the next message. */
+  async function attach(files: ArrayLike<File>) {
+    if (!chat) return;
+    const images = Array.from(files).filter((f) => IMAGE.test(f.type) || /\.(jpe?g|png|gif|webp)$/i.test(f.name));
+    if (images.length === 0) {
+      toast('Images only: jpeg, png, gif, webp', 'info');
+      return;
+    }
+    for (const file of images) {
+      setUploading((n) => n + 1);
+      try {
+        const r = await api.uploadWorkspaceFile(chat, file);
+        setAttached((all) => [...all, { path: r.path, name: file.name, url: URL.createObjectURL(file) }]);
+      } catch (err) {
+        toast(messageOf(err), 'error');
+      } finally {
+        setUploading((n) => n - 1);
+      }
+    }
+  }
+
+  function detach(path: string) {
+    setAttached((all) => {
+      const gone = all.find((a) => a.path === path);
+      if (gone) URL.revokeObjectURL(gone.url);
+      return all.filter((a) => a.path !== path);
+    });
+  }
+
+  async function send() {
+    const message = text.trim();
+    const paths = attached.map((a) => a.path);
+    if (!message && paths.length === 0) return;
+    setText('');
+    drafts.delete(thread);
+    setAttached([]);
+    try {
+      await api.postMessage(thread, message, paths);
+      onSent?.();
+    } catch (err) {
+      setText(message);
+      drafts.set(thread, message);
+      toast(messageOf(err), 'error');
+    }
+  }
+
+  function keydown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key === 'Enter' && !e.shiftKey && !COARSE && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      void send();
+    } else if (e.key === 'Escape' && running) {
+      e.preventDefault();
+      api.stop(thread).catch((err) => toast(messageOf(err), 'error'));
+    }
+  }
+
+  return (
+    <div className="composer">
+      <div className="composer-box">
+        <textarea
+          ref={ref}
+          rows={1}
+          value={text}
+          disabled={disabled}
+          spellCheck
+          placeholder={
+            disabled ? 'This thread is closed.' : running ? 'Queue a message — it enters the conversation at the next step' : 'Message'
+          }
+          onChange={(e) => change(e.target.value)}
+          onKeyDown={keydown}
+          onPaste={(e) => {
+            if (e.clipboardData.files.length > 0) {
+              e.preventDefault();
+              void attach(e.clipboardData.files);
+            }
+          }}
+          onDrop={(e) => {
+            if (e.dataTransfer.files.length > 0) {
+              e.preventDefault();
+              void attach(e.dataTransfer.files);
+            }
+          }}
+        />
+        {(attached.length > 0 || uploading > 0) && (
+          <div className="composer-attachments" aria-label="Images to send">
+            {attached.map((a) => (
+              <span key={a.path} className="pending">
+                <img src={a.url} alt={a.name} data-tip={a.name} />
+                <button type="button" className="pending-x" aria-label={`Remove ${a.name}`} onClick={() => detach(a.path)}>
+                  <X size={11} />
+                </button>
+              </span>
+            ))}
+            {uploading > 0 && <Spinner size={14} />}
+            <span className="pending-note">The agent looks at them with {state.settings?.vision ? state.settings.model : 'DeepSeek'}</span>
+          </div>
+        )}
+        <input
+          ref={fileInput}
+          type="file"
+          accept="image/jpeg,image/png,image/gif,image/webp"
+          multiple
+          hidden
+          onChange={(e) => {
+            if (e.target.files) void attach(e.target.files);
+            e.target.value = '';
+          }}
+        />
+        <div className="composer-bar">
+          <div className="composer-left">
+            {chat && (
+              <IconButton
+                size="s"
+                label="Attach images — or paste, or drop them here"
+                icon={<Paperclip size={14} />}
+                onClick={() => fileInput.current?.click()}
+              />
+            )}
+            {promptId && onPromptChange && (
+              <Menu
+                label="System prompt of this chat"
+                align="left"
+                drop="up"
+                panelClassName="opt-pop"
+                summary={
+                  <span className="composer-chip opens">
+                    <Sparkles size={12} />
+                    <span className="ellipsis">{prompt?.title ?? promptId}</span>
+                    <ChevronDown size={11} className="chev" />
+                  </span>
+                }
+              >
+                <div className="menu-note">System prompt of this chat, from the next turn on.</div>
+                {prompts.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className={cx('menu-item', p.id === promptId && 'current')}
+                    onClick={() => onPromptChange(p.id)}
+                  >
+                    <span className="opt-mark">{p.id === promptId && <Check size={12} />}</span>
+                    <span className="opt-text">
+                      <span className="opt-title">{p.title}</span>
+                      {p.description && <span className="opt-desc">{p.description}</span>}
+                    </span>
+                  </button>
+                ))}
+              </Menu>
+            )}
+            {model && onModelChange && models.length > 0 && (
+              <Menu
+                label="Model"
+                align="left"
+                drop="up"
+                panelClassName="opt-pop"
+                summary={
+                  <span className="composer-chip opens">
+                    <Cpu size={12} />
+                    <span className="ellipsis">{model}</span>
+                    <ChevronDown size={11} className="chev" />
+                  </span>
+                }
+              >
+                <div className="menu-note">The service&apos;s model: every chat, from the next turn on.</div>
+                {models.map((m) => (
+                  <button key={m} type="button" className={cx('menu-item', m === model && 'current')} onClick={() => onModelChange(m)}>
+                    <span className="opt-mark">{m === model && <Check size={12} />}</span>
+                    <span className="opt-text">
+                      <span className="opt-title mono">{m}</span>
+                    </span>
+                  </button>
+                ))}
+              </Menu>
+            )}
+            {model && !(onModelChange && models.length > 0) && (
+              <span className="composer-chip" data-tip="Model">
+                <Cpu size={12} />
+                <span className="ellipsis">{model}</span>
+              </span>
+            )}
+          </div>
+          <div className="composer-right">
+            {contextStamp !== undefined && <ContextInfo thread={thread} running={running} stamp={contextStamp} />}
+            {canSchedule && text.trim() && (
+              <IconButton
+                size="s"
+                label="Schedule this message instead of sending it now"
+                icon={<CalendarClock size={14} />}
+                onClick={() => openNewInjection(text)}
+              />
+            )}
+            <span className="composer-hints">
+              <kbd>↵</kbd> send
+              <kbd>⇧↵</kbd> line
+              {running && (
+                <>
+                  <kbd>esc</kbd> stop
+                </>
+              )}
+            </span>
+            {running ? (
+              <button
+                type="button"
+                className="send stop"
+                data-tip="Stop (Esc)"
+                aria-label="Stop"
+                onClick={() => api.stop(thread).catch((err) => toast(messageOf(err), 'error'))}
+              >
+                <Square size={13} fill="currentColor" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="send"
+                data-tip="Send (Enter)"
+                aria-label="Send"
+                disabled={disabled || uploading > 0 || (!text.trim() && attached.length === 0)}
+                onClick={() => void send()}
+              >
+                <ArrowUp size={17} strokeWidth={2.4} />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

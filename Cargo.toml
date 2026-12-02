@@ -1,0 +1,55 @@
+[package]
+name = "chat"
+version = "0.1.0"
+edition = "2024"
+description = "Background-first LLM chat for ops, stored in plain markdown"
+license = "MIT"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tokio-util = "0.7"
+futures = "0.3"
+async-trait = "0.1"
+bytes = "1"
+axum = { version = "0.8", features = ["json", "query", "ws"] }
+reqwest = { version = "0.13", features = ["json", "stream"] }
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+serde_norway = "0.9"
+rust-embed = { version = "8" }
+mime_guess = "2"
+regex = "1"
+clap = { version = "4", features = ["derive", "env"] }
+uuid = { version = "1", features = ["v4"] }
+time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ignore = "0.4"
+tar = "0.4"
+bollard = { version = "0.22", features = ["time"] }
+bollard-stubs = { version = "1.57.0-rc.29.10.0", features = ["buildkit"] }
+age = { version = "0.12", features = ["armor"] }
+ssh-key = { version = "0.6", features = ["ed25519"] }
+tantivy = "0.27"
+frostem = { version = "1", features = ["english", "russian"] }
+imagesize = "0.15.0"
+mlua = { version = "0.12.3", features = ["lua54", "vendored"] }
+
+[dev-dependencies]
+tempfile = "3"
+tower = { version = "0.5.3", features = ["util"] }
+wiremock = "0.6"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+# Enforced by every build — cargo build, cargo test and cargo clippy alike — so a warning
+# never waits for someone to run the linter.
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }

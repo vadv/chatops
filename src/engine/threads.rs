@@ -1,0 +1,367 @@
+//! Threads: loaded on first use and kept resident, their creation, their messages and
+//! their queue, and their deletion — and a chat's, with everything it owns.
+
+use super::*;
+
+impl App {
+    /// The resident handle for a thread, loading it from disk on first use.
+    pub async fn thread(&self, id: &str) -> Result<Arc<ThreadHandle>, AppError> {
+        if !ids::is_ulid(id) {
+            return Err(AppError::not_found("thread"));
+        }
+        if let Some(h) = self.peek(id) {
+            return Ok(h);
+        }
+        let _loading = self.loading.lock().await;
+        if let Some(h) = self.peek(id) {
+            return Ok(h);
+        }
+        let chat_id = self
+            .chat_of
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .cloned()
+            .ok_or_else(|| AppError::not_found("thread"))?;
+        self.load_thread(&chat_id, id).await
+    }
+
+    pub(super) async fn load_thread(
+        &self,
+        chat_id: &str,
+        thread_id: &str,
+    ) -> Result<Arc<ThreadHandle>, AppError> {
+        let (nonce, mut blocks) = self.store.read_transcript(chat_id, thread_id).await?;
+        let (meta, queue) = self.store.read_thread_state(chat_id, thread_id).await?;
+        let mut writer = Writer::open(&self.store.thread_file(chat_id, thread_id), &nonce).await?;
+
+        // A block without its `end` marker means the process died mid-turn: seal it.
+        if blocks.last().is_some_and(|b| !b.complete) {
+            let cut = blocks.len() - 1;
+            if let Some(label) = blocks[cut].open_part {
+                writer.part_end(label, None);
+            }
+            let interrupted = (blocks[cut].kind == Kind::Assistant).then(|| json!("interrupted"));
+            let end_attrs = interrupted.as_ref().map(|stop| json!({ "stop": stop }));
+            writer.end(end_attrs.as_ref());
+            blocks[cut].complete = true;
+            blocks[cut].open_part = None;
+            if let Some(stop) = interrupted {
+                blocks[cut].attrs.insert("stop".into(), stop);
+            }
+            let notice = Block::system(
+                blocks[cut].seq + 1,
+                ids::now_rfc3339(),
+                "interrupted",
+                "Interrupted: the service stopped while this turn was running.",
+            );
+            writer.simple(&notice);
+            blocks.push(notice);
+        }
+        writer.sync().await?;
+
+        let (tx, _) = broadcast::channel(EVENT_CAPACITY);
+        let handle = Arc::new(ThreadHandle {
+            id: thread_id.to_string(),
+            chat_id: chat_id.to_string(),
+            inner: Mutex::new(Inner {
+                n: 0,
+                meta,
+                blocks,
+                queue: queue.into(),
+                cancel: None,
+                phase: None,
+                tx,
+            }),
+            gate: AsyncMutex::new(()),
+            writer: AsyncMutex::new(writer),
+        });
+        self.threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(thread_id.to_string(), handle.clone());
+        self.chat_of
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(thread_id.to_string(), chat_id.to_string());
+        Ok(handle)
+    }
+
+    pub async fn create_thread(
+        self: &Arc<Self>,
+        chat_id: &str,
+        title: Option<String>,
+    ) -> Result<Arc<ThreadHandle>, AppError> {
+        self.store.read_chat_meta(chat_id).await?;
+        let now = ids::now_rfc3339();
+        let meta = ThreadMeta {
+            id: ids::ulid(),
+            chat: chat_id.to_string(),
+            title: title.unwrap_or_default().trim().to_string(),
+            status: IDLE.into(),
+            created: now.clone(),
+            updated: now,
+            digest_upto: 0,
+            last_error: None,
+        };
+        self.store.create_thread(&meta, &ids::nonce()).await?;
+        let h = self.load_thread(chat_id, &meta.id).await?;
+        self.bus
+            .send(json!({ "type": "thread", "data": h.meta_api() }));
+        Ok(h)
+    }
+
+    /// Thread metadata as the UI sees it; resident threads report their live state.
+    pub async fn thread_metas(&self, chat_id: &str) -> Vec<ThreadMeta> {
+        let mut metas = self.store.list_threads(chat_id).await;
+        for meta in &mut metas {
+            if let Some(h) = self.peek(&meta.id) {
+                *meta = h.meta();
+            }
+        }
+        metas.sort_by(|a, b| b.updated.cmp(&a.updated));
+        metas
+    }
+
+    /// Every thread of the service as API objects, for the initial page load.
+    pub async fn all_thread_apis(&self) -> Vec<Value> {
+        let mut out = Vec::new();
+        for chat in self.store.list_chats().await {
+            for meta in self.store.list_threads(&chat.id).await {
+                out.push(match self.peek(&meta.id) {
+                    Some(h) => h.meta_api(),
+                    None => {
+                        let mut v = serde_json::to_value(&meta).unwrap_or(Value::Null);
+                        if let Some(obj) = v.as_object_mut() {
+                            obj.insert("queue".into(), json!([]));
+                            obj.insert("blocks".into(), json!(0));
+                            obj.insert("last_seq".into(), json!(0));
+                        }
+                        v
+                    }
+                });
+            }
+        }
+        out.sort_by(|a, b| a["updated"].as_str().cmp(&b["updated"].as_str()).reverse());
+        out
+    }
+
+    /// Accept a user message. Returns immediately; the turn runs detached.
+    pub async fn post_message(
+        self: &Arc<Self>,
+        h: &Arc<ThreadHandle>,
+        text: String,
+    ) -> Result<Posted, AppError> {
+        self.post_message_with(h, text, Vec::new()).await
+    }
+
+    /// A message with files attached: each must already be in the chat's workspace under
+    /// `attachments/` — the page puts them there before sending.
+    pub async fn post_message_with(
+        self: &Arc<Self>,
+        h: &Arc<ThreadHandle>,
+        text: String,
+        attachments: Vec<String>,
+    ) -> Result<Posted, AppError> {
+        let text = text.trim().to_string();
+        let mut attachments = attachments;
+        attachments.retain(|a| !a.trim().is_empty());
+        attachments.truncate(8);
+        if text.is_empty() && attachments.is_empty() {
+            return Err(AppError::bad_request("message is empty"));
+        }
+        if !attachments.is_empty() {
+            let chat = h.chat_id.clone();
+            let ws = self.store.workspace(&chat);
+            let root = ws.root().to_path_buf();
+            for attached in &attachments {
+                let (full, clean) = ws
+                    .resolve(attached, false)
+                    .await
+                    .map_err(|e| AppError::bad_request(format!("attachment `{attached}`: {e}")))?;
+                let inside = full.starts_with(&root);
+                let exists = tokio::fs::metadata(&full).await.is_ok_and(|m| m.is_file());
+                if !inside || !exists || !clean.starts_with("attachments/") {
+                    return Err(AppError::bad_request(format!(
+                        "attachment `{attached}` is not a file under attachments/ of this chat"
+                    )));
+                }
+            }
+        }
+        if text.len() > MAX_MESSAGE {
+            return Err(AppError::bad_request("message exceeds 256 KiB"));
+        }
+        let start_turn;
+        let posted = {
+            let mut inner = h.lock();
+            if inner.meta.status == CLOSED {
+                return Err(AppError::conflict(
+                    "thread is closed; reopen it to continue",
+                ));
+            }
+            let queued = Queued {
+                id: ids::ulid(),
+                ts: ids::now_rfc3339(),
+                text,
+                job: None,
+                attachments,
+            };
+            inner.queue.push_back(queued.clone());
+            start_turn = inner.meta.status != RUNNING;
+            inner.meta.updated = ids::now_rfc3339();
+            emit_status(&mut inner);
+            Posted {
+                id: queued.id,
+                queued: !start_turn,
+            }
+        };
+        h.persist(&self.store).await;
+        if start_turn {
+            turn::kick(self.clone(), h.clone());
+        }
+        Ok(posted)
+    }
+
+    /// Drop a message that is still waiting to be delivered.
+    pub async fn cancel_queued(&self, h: &Arc<ThreadHandle>, id: &str) -> Result<(), AppError> {
+        let removed = {
+            let mut inner = h.lock();
+            let before = inner.queue.len();
+            inner.queue.retain(|q| q.id != id);
+            let removed = before != inner.queue.len();
+            if removed {
+                emit_status(&mut inner);
+            }
+            removed
+        };
+        if !removed {
+            return Err(AppError::not_found("queued message"));
+        }
+        h.persist(&self.store).await;
+        Ok(())
+    }
+
+    /// Ask the running turn to stop at the first opportunity.
+    pub fn stop(&self, h: &ThreadHandle) {
+        if let Some(cancel) = h.cancel_token() {
+            cancel.cancel();
+        }
+    }
+
+    pub async fn patch_thread(
+        self: &Arc<Self>,
+        h: &Arc<ThreadHandle>,
+        title: Option<String>,
+        status: Option<String>,
+    ) -> Result<(), AppError> {
+        if let Some(status) = status {
+            match status.as_str() {
+                CLOSED => {
+                    if let Some(cancel) = h.cancel_token() {
+                        cancel.cancel();
+                    }
+                    // Let the runner seal what it was writing, then park the thread.
+                    let _permit = h.gate.lock().await;
+                    let mut inner = h.lock();
+                    inner.meta.status = CLOSED.into();
+                    inner.queue.clear();
+                    inner.meta.updated = ids::now_rfc3339();
+                    emit_status(&mut inner);
+                }
+                IDLE => {
+                    let mut inner = h.lock();
+                    if inner.meta.status == RUNNING {
+                        return Err(AppError::conflict("thread is running; stop it first"));
+                    }
+                    inner.meta.status = IDLE.into();
+                    inner.meta.updated = ids::now_rfc3339();
+                    emit_status(&mut inner);
+                }
+                _ => return Err(AppError::bad_request("status must be `idle` or `closed`")),
+            }
+        }
+        if let Some(title) = title {
+            let mut inner = h.lock();
+            inner.meta.title = title.trim().to_string();
+            inner.meta.updated = ids::now_rfc3339();
+            emit_status(&mut inner);
+        }
+        h.persist(&self.store).await;
+        self.bus
+            .send(json!({ "type": "thread", "data": h.meta_api() }));
+        Ok(())
+    }
+
+    pub async fn delete_thread(self: &Arc<Self>, h: Arc<ThreadHandle>) -> Result<(), AppError> {
+        if let Some(cancel) = h.cancel_token() {
+            cancel.cancel();
+        }
+        let _permit = h.gate.lock().await;
+        self.threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&h.id);
+        self.chat_of
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&h.id);
+        self.store
+            .trash(&self.store.thread_dir_path(&h.chat_id, &h.id))
+            .await?;
+        self.bus
+            .send(json!({ "type": "thread_deleted", "data": { "id": h.id, "chat": h.chat_id } }));
+        Ok(())
+    }
+
+    pub async fn delete_chat(self: &Arc<Self>, chat_id: &str) -> Result<(), AppError> {
+        self.store.read_chat_meta(chat_id).await?;
+        let thread_ids: Vec<String> = self
+            .chat_of
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(_, chat)| chat.as_str() == chat_id)
+            .map(|(thread, _)| thread.clone())
+            .collect();
+        for thread_id in thread_ids {
+            if let Some(h) = self.peek(&thread_id) {
+                self.delete_thread(h).await?;
+            } else {
+                self.chat_of
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&thread_id);
+            }
+        }
+        self.indexes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(chat_id);
+        // The workspace folder is about to move: the containers mounting it go first, and
+        // everything else the chat made on the engine with them. The shells go with the chat.
+        let shells = self.shells.remove_chat(chat_id);
+        match self.engine().await {
+            Ok(engine) => {
+                for shell in &shells {
+                    shell.end(&engine).await;
+                }
+                let removed = engine.remove_chat(chat_id).await;
+                if removed.is_empty() {
+                    tracing::info!(chat = %chat_id, "chat deleted, nothing of it on the engine");
+                } else {
+                    tracing::info!(chat = %chat_id, removed = ?removed, "chat deleted");
+                }
+            }
+            Err(error) => {
+                for shell in &shells {
+                    shell.drop_input().await;
+                }
+                tracing::warn!(chat = %chat_id, %error, "chat deleted; its containers could not be removed");
+            }
+        }
+        self.store.trash(&self.store.chat_dir(chat_id)).await?;
+        self.bus
+            .send(json!({ "type": "chat_deleted", "data": { "id": chat_id } }));
+        Ok(())
+    }
+}

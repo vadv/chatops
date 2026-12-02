@@ -1,0 +1,397 @@
+//! The streaming state machine of one model call: parts opened on disk as they start,
+//! deltas flushed at a tick, tool arguments gathered until the call is whole, and the
+//! block sealed when the model is done.
+
+use super::turn::{build_context, notice, phase, policy, sweep};
+use super::*;
+
+/// How often the in-memory text is flushed into the file while streaming.
+const FLUSH_EVERY: Duration = Duration::from_millis(40);
+
+pub(super) enum Stop {
+    Done,
+    Cancelled,
+    Failed(String),
+}
+
+pub(super) struct StepResult {
+    pub(super) calls: Vec<ToolCall>,
+    pub(super) stop: Stop,
+}
+
+/// In-memory and on-disk state of the assistant block being streamed, kept in lockstep.
+pub(super) struct StreamState<'a> {
+    h: &'a ThreadHandle,
+    w: &'a mut Writer,
+    /// Secret values are kept off the page and out of the file as the text streams.
+    masker: Arc<crate::secrets::Masker>,
+    /// One per part: what is held back until no secret can straddle the end of it.
+    holds: Vec<crate::secrets::HoldBack>,
+    seq: u64,
+    /// server tool-call index → index of the part in the block
+    tool_map: Vec<(usize, usize)>,
+    /// part whose marker is the last thing written to the file
+    disk_open: Option<usize>,
+    /// when that part started, for its duration
+    opened_at: Option<Instant>,
+    disk_written: Vec<usize>,
+}
+
+impl<'a> StreamState<'a> {
+    fn part_count(&self) -> usize {
+        self.h.lock().blocks.last().map_or(0, |b| b.parts.len())
+    }
+
+    fn push_part(&mut self, part: Part, tool_index: Option<usize>) -> usize {
+        let mut inner = self.h.lock();
+        let idx = inner.blocks.last().map_or(0, |b| b.parts.len());
+        while self.holds.len() <= idx {
+            self.holds
+                .push(crate::secrets::HoldBack::new(self.masker.clone()));
+        }
+        let api = part.to_api();
+        inner
+            .blocks
+            .last_mut()
+            .expect("streaming block exists")
+            .parts
+            .push(part);
+        if let Some(i) = tool_index {
+            self.tool_map.push((i, idx));
+        }
+        emit(
+            &mut inner,
+            "part_start",
+            json!({ "seq": self.seq, "part": idx, "part_data": api }),
+        );
+        idx
+    }
+
+    /// The part to append text/reasoning to: the one still open if it has the same kind.
+    fn text_part(&mut self, kind: PartKind) -> usize {
+        let reuse = match self.disk_open {
+            Some(i) => {
+                self.h
+                    .lock()
+                    .blocks
+                    .last()
+                    .expect("streaming block exists")
+                    .parts[i]
+                    .kind
+                    == kind
+            }
+            None => false,
+        };
+        if reuse {
+            return self.disk_open.unwrap_or(0);
+        }
+        self.push_part(
+            Part {
+                kind,
+                text: String::new(),
+                call: None,
+                ms: None,
+            },
+            None,
+        )
+    }
+
+    fn tool_part(&mut self, server_index: usize) -> usize {
+        if let Some((_, part)) = self.tool_map.iter().find(|(i, _)| *i == server_index) {
+            return *part;
+        }
+        self.push_part(
+            Part {
+                kind: PartKind::Tool,
+                text: String::new(),
+                call: Some(Call {
+                    id: String::new(),
+                    name: String::new(),
+                }),
+                ms: None,
+            },
+            Some(server_index),
+        )
+    }
+
+    fn update_call(&mut self, part: usize, id: &str, name: &str) {
+        let mut inner = self.h.lock();
+        let call = inner
+            .blocks
+            .last_mut()
+            .expect("streaming block exists")
+            .parts[part]
+            .call
+            .as_mut()
+            .expect("tool part carries a call");
+        if !id.is_empty() {
+            call.id = id.to_string();
+        }
+        if !name.is_empty() {
+            call.name = name.to_string();
+        }
+    }
+
+    /// Make sure the part's marker is the last line in the file.
+    fn open_on_disk(&mut self, part: usize) {
+        if self.disk_open == Some(part) {
+            return;
+        }
+        self.close_on_disk();
+        let mut inner = self.h.lock();
+        let (label, attrs) = {
+            let p = &mut inner
+                .blocks
+                .last_mut()
+                .expect("streaming block exists")
+                .parts[part];
+            if p.kind == PartKind::Tool {
+                let call = p.call.as_mut().expect("tool part carries a call");
+                if call.id.is_empty() {
+                    call.id = format!("call_{}", ids::random(12));
+                }
+                (
+                    p.kind.label(),
+                    Some(json!({ "id": call.id, "name": call.name })),
+                )
+            } else {
+                (p.kind.label(), None)
+            }
+        };
+        drop(inner);
+        self.w.part_begin(label, attrs.as_ref());
+        self.disk_open = Some(part);
+        self.opened_at = Some(Instant::now());
+        self.disk_written.push(part);
+    }
+
+    fn close_on_disk(&mut self) {
+        let Some(part) = self.disk_open.take() else {
+            return;
+        };
+        let ms = self
+            .opened_at
+            .take()
+            .map(|t| t.elapsed().as_millis() as u64);
+        // What was held back goes out to the page and the file now: the text is
+        // complete, nothing can straddle. Memory has had the whole of it all along.
+        if let Some(hold) = self.holds.get_mut(part) {
+            let rest = hold.flush();
+            if !rest.is_empty() {
+                let mut inner = self.h.lock();
+                emit(
+                    &mut inner,
+                    "delta",
+                    json!({ "seq": self.seq, "part": part, "text": rest }),
+                );
+                self.w.push(&rest);
+            }
+        }
+        let mut inner = self.h.lock();
+        let p = &mut inner
+            .blocks
+            .last_mut()
+            .expect("streaming block exists")
+            .parts[part];
+        p.ms = ms;
+        // And the part, now whole, is masked for good.
+        p.text = self.masker.text(&p.text);
+        let label = p.kind.label();
+        emit(
+            &mut inner,
+            "part_end",
+            json!({ "seq": self.seq, "part": part, "ms": ms }),
+        );
+        self.w
+            .part_end(label, ms.map(|ms| json!({ "ms": ms })).as_ref());
+    }
+
+    fn delta(&mut self, part: usize, text: &str) {
+        self.open_on_disk(part);
+        // The page and the file get what no secret can straddle; memory gets it all.
+        let safe = self.holds[part].push(text);
+        let mut inner = self.h.lock();
+        inner
+            .blocks
+            .last_mut()
+            .expect("streaming block exists")
+            .parts[part]
+            .text
+            .push_str(text);
+        if safe.is_empty() {
+            return;
+        }
+        emit(
+            &mut inner,
+            "delta",
+            json!({ "seq": self.seq, "part": part, "text": safe }),
+        );
+        self.w.push(&safe);
+    }
+
+    /// Write markers for parts that never got content, close the open one, end the block.
+    fn seal(&mut self, end_attrs: Option<&Value>) {
+        for part in 0..self.part_count() {
+            if !self.disk_written.contains(&part) {
+                self.open_on_disk(part);
+            }
+        }
+        self.close_on_disk();
+        self.w.end(end_attrs);
+    }
+}
+
+/// One model call: stream the assistant block into memory, the file and the event
+/// stream at once, and return the tool calls it ended with.
+pub(super) async fn stream_step(
+    app: &Arc<App>,
+    h: &Arc<ThreadHandle>,
+    provider: &dyn Provider,
+    settings: &Settings,
+    cancel: &CancellationToken,
+) -> Result<StepResult, AppError> {
+    let built = match build_context(app, h, provider, settings).await {
+        Ok(built) => built,
+        Err(e) => {
+            notice(
+                h,
+                "error",
+                &format!("Cannot prepare the model context: {e}"),
+            )
+            .await?;
+            return Ok(StepResult {
+                calls: vec![],
+                stop: Stop::Failed(e),
+            });
+        }
+    };
+    // The model has just been given the context as it is; from here on, memory keeps
+    // the masked version, and so does every later call, the page and the file.
+    sweep(h, app.masker(&h.chat_id).await);
+    phase(app, h, "generating");
+    let policy = policy(app, &h.chat_id).await;
+    let req = CompletionRequest {
+        model: settings.model.clone(),
+        messages: built.messages,
+        tools: app.tools.specs_for(&policy),
+        max_tokens: settings.max_tokens,
+        temperature: settings.temperature,
+        params: settings.params.clone(),
+        session: Some(h.id.clone()),
+    };
+    if let Some(level) = (built.level > 0).then_some(built.level) {
+        tracing::debug!(thread = %h.id, level, tokens = built.tokens, window_from = built.window_from, "context squeezed");
+    }
+    let mut stream = match provider.stream(req).await {
+        Ok(stream) => stream,
+        Err(e) => {
+            notice(h, "error", &format!("Model request failed: {}", e.message)).await?;
+            return Ok(StepResult {
+                calls: vec![],
+                stop: Stop::Failed(e.message),
+            });
+        }
+    };
+
+    let started = Instant::now();
+    let mut w = h.writer.lock().await;
+    let seq = h.next_seq();
+    let block = Block::assistant(seq, ids::now_rfc3339(), &settings.model);
+    {
+        let mut inner = h.lock();
+        inner.blocks.push(block.clone());
+        inner.meta.updated = block.ts.clone();
+        emit(&mut inner, "block_start", block.to_api());
+    }
+    w.begin(&block);
+
+    let mut st = StreamState {
+        h: h.as_ref(),
+        w: &mut w,
+        masker: app.masker(&h.chat_id).await,
+        holds: Vec::new(),
+        seq,
+        tool_map: Vec::new(),
+        disk_open: None,
+        opened_at: None,
+        disk_written: Vec::new(),
+    };
+    let mut finish: Option<Option<String>> = None;
+    let mut usage = Usage::default();
+    let mut failure: Option<LlmError> = None;
+    let mut cancelled = false;
+    let mut tick = tokio::time::interval(FLUSH_EVERY);
+
+    loop {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => { cancelled = true; break; }
+            _ = tick.tick() => { st.w.flush().await?; }
+            item = stream.next() => {
+                let item = match item {
+                    None => break,
+                    Some(Err(e)) => { failure = Some(e); break; }
+                    Some(Ok(item)) => item,
+                };
+                match item {
+                    StreamItem::Reasoning(text) => { let part = st.text_part(PartKind::Thinking); st.delta(part, &text); }
+                    StreamItem::Content(text) => { let part = st.text_part(PartKind::Text); st.delta(part, &text); }
+                    StreamItem::ToolStart { index, id, name } => match st.tool_map.iter().find(|(i, _)| *i == index) {
+                        Some((_, part)) => st.update_call(*part, &id, &name),
+                        None => { st.push_part(Part { kind: PartKind::Tool, text: String::new(), call: Some(Call { id, name }), ms: None }, Some(index)); }
+                    },
+                    StreamItem::ToolArgs { index, args } => { let part = st.tool_part(index); st.delta(part, &args); }
+                    StreamItem::Finished { reason: Some(r), usage: u } => { finish = Some(Some(r)); usage.merge(u); }
+                    StreamItem::Finished { reason: None, usage: u } => usage.merge(u),
+                }
+            }
+        }
+    }
+
+    // Everything about the reply is known now, so it all travels on the `end` marker.
+    let end_attrs = {
+        let stop = if cancelled {
+            "stopped"
+        } else if failure.is_some() {
+            "error"
+        } else {
+            finish.as_ref().and_then(Option::as_deref).unwrap_or("stop")
+        };
+        let mut attrs = json!({ "stop": stop, "ms": started.elapsed().as_millis() as u64 });
+        if usage.input_tokens.is_some() || usage.output_tokens.is_some() {
+            attrs["usage"] = usage.to_json();
+        }
+        attrs
+    };
+    st.seal(Some(&end_attrs));
+    drop(st);
+    w.sync().await?;
+
+    let calls = {
+        let mut inner = h.lock();
+        let b = inner.blocks.last_mut().expect("streaming block exists");
+        b.complete = true;
+        for (key, value) in end_attrs.as_object().into_iter().flatten() {
+            b.attrs.insert(key.clone(), value.clone());
+        }
+        let calls: Vec<ToolCall> = b
+            .tool_calls()
+            .into_iter()
+            .map(|(c, args)| ToolCall {
+                id: c.id,
+                name: c.name,
+                args,
+            })
+            .collect();
+        let api = b.to_api();
+        emit(&mut inner, "block_end", api);
+        calls
+    };
+
+    let stop = match (cancelled, failure) {
+        (true, _) => Stop::Cancelled,
+        (false, Some(e)) => Stop::Failed(e.message),
+        (false, None) => Stop::Done,
+    };
+    Ok(StepResult { calls, stop })
+}

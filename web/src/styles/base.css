@@ -1,0 +1,309 @@
+/* Reset, typography and small utilities. */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+/* Nothing page-level ever scrolls: a scrollbar of the document would push the
+   composer under the window's edge. Scrolling belongs to the regions inside. */
+html,
+body {
+  overflow: hidden;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  color: var(--fg-0);
+  font: 400 14px/1.55 var(--font);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  background:
+    radial-gradient(900px 520px at 0% -10%, color-mix(in oklab, var(--acc) 7%, transparent), transparent 60%),
+    radial-gradient(820px 520px at 100% 110%, color-mix(in oklab, var(--violet) 6%, transparent), transparent 60%), var(--bg-0);
+  background-attachment: fixed;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+button:disabled {
+  cursor: default;
+}
+
+a {
+  color: var(--acc);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+code,
+kbd,
+pre {
+  font-family: var(--mono);
+}
+
+::selection {
+  background: color-mix(in oklab, var(--acc) 28%, transparent);
+}
+
+:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 2px;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--bg-5) transparent;
+}
+
+input[type='range'] {
+  width: 100%;
+  accent-color: var(--acc);
+}
+
+input[type='range']:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* ---- utilities --------------------------------------------------------------------- */
+
+.mono {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.muted {
+  color: var(--fg-2);
+}
+
+.faint {
+  color: var(--fg-3);
+}
+
+.small {
+  font-size: 12.5px;
+}
+
+.ellipsis {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+mark {
+  background: none;
+  color: var(--acc);
+  font-weight: 600;
+}
+
+kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 5px;
+  border: 1px solid var(--line-2);
+  border-bottom-width: 2px;
+  background: var(--bg-3);
+  color: var(--fg-2);
+  font-size: 10.5px;
+  line-height: 1;
+}
+
+/* ---- motion ------------------------------------------------------------------------ */
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes shimmer {
+  to {
+    background-position: -200% 0;
+  }
+}
+
+@keyframes blink-caret {
+  50% {
+    opacity: 0;
+  }
+}
+
+@keyframes pulse-ring {
+  from {
+    box-shadow: 0 0 0 0 currentColor;
+  }
+  to {
+    box-shadow: 0 0 0 6px transparent;
+  }
+}
+
+@keyframes eq {
+  0%,
+  100% {
+    transform: scaleY(0.3);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+/* a soft band of light travelling along a rail: the model is thinking */
+@keyframes rail-glow {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+.shimmer {
+  background: linear-gradient(90deg, var(--fg-2) 20%, var(--fg-0) 50%, var(--fg-2) 80%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer 1.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Touch has no hover to reveal controls on, and iOS zooms into any input below
+   16px: one audience, one block. */
+@media (hover: none) {
+  .step-copy,
+  .row .menu,
+  .row .row-add,
+  .page-title .title-edit {
+    opacity: 1;
+  }
+}
+
+@media (pointer: coarse) {
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
+
+  /* Fingers, not cursors: the controls a hand must hit get a real target, while
+     the look stays as compact as the screen allows. */
+  .icon-btn {
+    min-width: 32px;
+    min-height: 32px;
+  }
+
+  .row-link {
+    height: 36px;
+  }
+
+  .menu-item {
+    min-height: 34px;
+  }
+
+  .send {
+    width: 36px;
+    height: 36px;
+  }
+
+  .tab {
+    min-height: 36px;
+  }
+
+  .tdock-tab {
+    height: 32px;
+  }
+
+  .policy-cat-head {
+    padding: 10px 4px;
+  }
+
+  .policy-cat-more {
+    width: 30px;
+    height: 32px;
+  }
+
+  .check {
+    width: 18px;
+    height: 18px;
+  }
+}

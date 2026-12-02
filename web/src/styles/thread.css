@@ -1,0 +1,1145 @@
+/* The thread: a timeline with a rail, the model's steps, tool cards, the composer,
+   and the instruments in the header. */
+
+.thread {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+/* The thread and the panel beside it share a row: the panel squeezes the thread,
+   it never covers it. */
+.thread-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.thread-main {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 16px;
+  color: var(--amber);
+  background: var(--amber-soft);
+  border-bottom: 1px solid var(--amber-line);
+  font-size: 12.5px;
+  flex: none;
+}
+
+.banner.static {
+  justify-content: center;
+  gap: 12px;
+  color: var(--fg-1);
+  background: var(--bg-2);
+  border-bottom: 0;
+  border-top: 1px solid var(--line-1);
+}
+
+.scroller {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.thread-wait {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  padding: 44px 20px;
+  color: var(--fg-2);
+  font-size: 13px;
+}
+
+/* ---- timeline ----------------------------------------------------------------------- */
+
+.timeline {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--gutter) 24px minmax(0, 1fr);
+  column-gap: 10px;
+  row-gap: 22px;
+  max-width: var(--content);
+  margin: 0 auto;
+  padding: 26px 28px 28px;
+  list-style: none;
+}
+
+/* the rail every mark sits on */
+.timeline::before {
+  content: '';
+  position: absolute;
+  top: 16px;
+  bottom: 16px;
+  left: calc(28px + var(--gutter) + 10px + 11.5px);
+  width: 1px;
+  background: linear-gradient(to bottom, transparent, var(--line-2) 40px, var(--line-2) calc(100% - 40px), transparent);
+  pointer-events: none;
+}
+
+.tl-row,
+.tl-more,
+.tl-retry {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: start;
+}
+
+.tl-row {
+  animation: rise 0.24s var(--ease-out) both;
+}
+
+.tl-time {
+  padding-top: 5px;
+  text-align: right;
+  font: 11px var(--mono);
+  color: var(--fg-4);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  cursor: default;
+}
+
+.tl-time:hover {
+  color: var(--fg-2);
+}
+
+.tl-mark {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--bg-0);
+  color: var(--fg-3);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}
+
+.tl-row[data-kind='user'] .tl-mark {
+  color: var(--blue);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--blue) 45%, transparent);
+}
+
+.tl-mark.thinking {
+  color: var(--violet);
+  box-shadow: inset 0 0 0 1px var(--violet-line);
+}
+
+.tl-mark.tool {
+  color: var(--acc);
+  box-shadow: inset 0 0 0 1px var(--acc-line);
+}
+
+.tl-row[data-kind='system'] .tl-mark {
+  border-radius: 7px;
+  color: var(--fg-3);
+}
+
+.tl-row[data-kind='system'] .tl-mark.error {
+  color: var(--red);
+  box-shadow: inset 0 0 0 1px var(--red-line);
+}
+
+.tl-row[data-kind='system'] .tl-mark.compaction {
+  color: var(--violet);
+  box-shadow: inset 0 0 0 1px var(--violet-line);
+}
+
+.tl-row.is-live .tl-mark {
+  color: var(--amber);
+  box-shadow: inset 0 0 0 1px var(--amber-line);
+}
+
+.tl-row.is-live .tl-mark::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  color: var(--amber);
+  animation: pulse-ring 1.5s ease-out infinite;
+}
+
+.tl-body {
+  grid-column: 3;
+  min-width: 0;
+}
+
+.tl-row[data-kind='user'] .tl-body {
+  justify-self: end;
+  max-width: 78%;
+}
+
+.tl-row[data-kind='system'] .tl-body {
+  justify-self: center;
+  max-width: 92%;
+}
+
+.tl-more,
+.tl-retry {
+  justify-items: center;
+}
+
+.tl-more > *,
+.tl-retry > * {
+  grid-column: 1 / -1;
+}
+
+/* ---- the user's message, and one that is still waiting ------------------------------ */
+
+.user-msg {
+  position: relative;
+  padding: 10px 14px;
+  border-radius: var(--r-14) var(--r-14) 4px var(--r-14);
+  /* The operator's words carry their blue, faintly: whose line it is reads at a glance. */
+  background: color-mix(in oklab, var(--blue) 7%, var(--bg-3));
+  border: 1px solid color-mix(in oklab, var(--blue) 20%, var(--line-2));
+  box-shadow: var(--shadow-1);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+/* The operator's words are Markdown like the model's: a code block pasted in a message
+   renders as one. The bubble hugs what is inside it. */
+.user-msg .md {
+  font-size: inherit;
+  overflow-wrap: anywhere;
+}
+
+.user-msg .md > :first-child,
+.user-msg .md > :last-child,
+.user-msg .md > p:only-child {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+.user-msg .md .codeblock {
+  margin: 0.6em 0;
+}
+
+.user-msg.ghost {
+  padding-right: 36px;
+  border-style: dashed;
+  border-color: var(--amber-line);
+  background: var(--amber-soft);
+  color: var(--fg-1);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ghost-tag {
+  position: absolute;
+  top: -9px;
+  left: 10px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--bg-0);
+  color: var(--amber);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  line-height: 1.6;
+  text-transform: uppercase;
+}
+
+.ghost-x {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--r-6);
+  color: var(--fg-3);
+  font-size: 15px;
+  line-height: 1;
+}
+
+.ghost-x:hover {
+  background: var(--bg-5);
+  color: var(--fg-0);
+}
+
+/* ---- a model step: reasoning, text, tool calls --------------------------------------- */
+
+.step {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.step-meta {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+  font: 11px var(--mono);
+  color: var(--fg-4);
+  font-variant-numeric: tabular-nums;
+}
+
+.step-copy {
+  position: absolute;
+  top: -12px;
+  right: 0;
+  opacity: 0;
+  background: var(--bg-0);
+  transition: opacity var(--t-1) var(--ease);
+}
+
+.step:hover .step-copy {
+  opacity: 1;
+}
+
+.thinking {
+  border-radius: var(--r-8);
+}
+
+.thinking-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  padding: 2px 6px 2px 0;
+  color: var(--fg-2);
+  font-size: 12.5px;
+  text-align: left;
+  border-radius: var(--r-6);
+  transition: background var(--t-1) var(--ease);
+}
+
+.thinking-head:hover {
+  background: var(--bg-2);
+  color: var(--fg-1);
+}
+
+.thinking-label {
+  color: var(--violet);
+  font-weight: 500;
+}
+
+.thinking.live .thinking-label {
+  background: linear-gradient(90deg, var(--violet) 20%, var(--fg-0) 50%, var(--violet) 80%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer 1.8s linear infinite;
+}
+
+.thinking-meta {
+  font: 11px var(--mono);
+  color: var(--fg-4);
+  font-variant-numeric: tabular-nums;
+}
+
+.thinking-preview {
+  flex: 1;
+  min-width: 0;
+  color: var(--fg-3);
+  font-style: italic;
+}
+
+.thinking-head .chev {
+  margin-left: auto;
+  color: var(--fg-4);
+}
+
+.thinking-body {
+  position: relative;
+  margin: 2px 0 6px;
+  padding: 2px 0 2px 14px;
+  color: var(--fg-2);
+  font-style: italic;
+  font-size: 13.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* the rail beside the reasoning carries a travelling light while the model thinks */
+.thinking-body::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 4px;
+  bottom: 4px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--violet-line);
+}
+
+.thinking.live .thinking-body {
+  color: var(--fg-1);
+}
+
+.thinking.live .thinking-body::before {
+  background: linear-gradient(180deg, var(--violet-line), var(--violet), var(--violet-line));
+  background-size: 100% 200%;
+  animation: rail-travel 1.6s linear infinite;
+}
+
+@keyframes rail-travel {
+  from {
+    background-position: 0 200%;
+  }
+  to {
+    background-position: 0 -200%;
+  }
+}
+
+.dots {
+  display: inline-flex;
+  gap: 3px;
+  color: var(--violet);
+}
+
+.dots i {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: eq 1.2s ease-in-out infinite;
+}
+
+.dots i:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.dots i:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+/* ---- tool card ---------------------------------------------------------------------- */
+
+.tool {
+  border-radius: var(--r-10);
+  background: var(--bg-2);
+  border: 1px solid var(--line-2);
+  box-shadow: var(--shadow-1);
+  overflow: hidden;
+}
+
+/* the left rail says what state the call is in, without shifting the layout */
+.tool.streaming {
+  box-shadow:
+    inset 3px 0 0 var(--fg-4),
+    var(--shadow-1);
+}
+
+.tool.running {
+  box-shadow:
+    inset 3px 0 0 var(--amber),
+    var(--shadow-1);
+}
+
+.tool.ok {
+  box-shadow:
+    inset 3px 0 0 var(--mint),
+    var(--shadow-1);
+}
+
+.tool.fail {
+  box-shadow:
+    inset 3px 0 0 var(--red),
+    var(--shadow-1);
+}
+
+.tool-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 34px;
+  padding: 5px 8px 5px 12px;
+  text-align: left;
+  font: 12px var(--mono);
+  color: var(--fg-1);
+  transition: background var(--t-1) var(--ease);
+}
+
+.tool-head:hover {
+  background: var(--bg-3);
+}
+
+.tool-icon {
+  display: grid;
+  place-items: center;
+  color: var(--fg-3);
+}
+
+.tool-name {
+  color: var(--fg-0);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.tool-hint {
+  flex: 1;
+  min-width: 0;
+  color: var(--fg-3);
+}
+
+.tool-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--fg-3);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.tool.running .tool-state {
+  color: var(--amber);
+}
+
+.tool.ok .tool-state {
+  color: var(--mint);
+}
+
+.tool.fail .tool-state {
+  color: var(--red);
+}
+
+.tool-head .chev {
+  color: var(--fg-4);
+  transition: transform var(--t-1) var(--ease);
+}
+
+.tool-head .chev.open {
+  transform: rotate(180deg);
+}
+
+.tool-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.tool-body {
+  display: grid;
+  gap: 12px;
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--line-1);
+}
+
+.tool-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+  color: var(--fg-4);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.tool-pre {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  color: var(--fg-1);
+  font: 12px/1.6 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.tool-pre.error {
+  color: var(--red);
+}
+
+.j-key {
+  color: var(--acc);
+}
+
+.j-str {
+  color: var(--amber);
+}
+
+.j-num,
+.j-lit {
+  color: var(--violet);
+}
+
+/* ---- service notices ---------------------------------------------------------------- */
+
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px 5px 10px;
+  border-radius: var(--pill);
+  border: 1px solid var(--line-2);
+  background: var(--bg-2);
+  color: var(--fg-2);
+  font-size: 12.5px;
+  text-align: center;
+}
+
+.notice.error {
+  color: var(--red);
+  border-color: var(--red-line);
+  background: var(--red-soft);
+}
+
+.notice.compaction {
+  color: var(--violet);
+  border-color: var(--violet-line);
+  background: var(--violet-soft);
+}
+
+.notice.stopped,
+.notice.interrupted {
+  color: var(--amber);
+  border-color: var(--amber-line);
+  background: var(--amber-soft);
+}
+
+.working {
+  padding: 4px 0;
+  color: var(--fg-2);
+  font-size: 13.5px;
+}
+
+/* A row of no height between the transcript and what follows it: the button hangs off its
+   bottom edge, above the composer however tall the composer has grown. */
+.jump-slot {
+  position: relative;
+  height: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.jump {
+  position: absolute;
+  pointer-events: auto;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--pill);
+  background: var(--bg-5);
+  border: 1px solid var(--line-3);
+  color: var(--fg-0);
+  font-size: 12.5px;
+  box-shadow: var(--shadow-2);
+  animation: rise 0.15s var(--ease-out);
+}
+
+/* ---- header instruments ------------------------------------------------------------- */
+
+.status,
+.digest-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: var(--pill);
+  background: var(--violet-soft);
+  color: var(--violet);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.digest-chip:hover {
+  box-shadow: inset 0 0 0 1px var(--violet-line);
+}
+
+.digest-note {
+  margin: 0 0 12px;
+  color: var(--fg-2);
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.digest-text {
+  padding: 14px 16px;
+  border-radius: var(--r-10);
+  border: 1px solid var(--line-2);
+  background: var(--bg-1);
+  color: var(--fg-1);
+  font-size: 13.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* ---- what the context holds: the readout under the composer -------------------------- */
+
+.ctx-pop {
+  width: 320px;
+  padding: 12px;
+}
+
+.ctx-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg-1);
+}
+
+.ctx-head .num {
+  font-weight: 500;
+  color: var(--fg-2);
+}
+
+.ctx-bar {
+  height: 4px;
+  margin: 6px 0 12px;
+  border-radius: 2px;
+  background: var(--bg-5);
+  overflow: hidden;
+}
+
+.ctx-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--acc);
+}
+
+.ctx-parts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 7px;
+}
+
+.ctx-parts li {
+  display: grid;
+  grid-template-columns: 116px minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--fg-2);
+}
+
+.ctx-part-bar {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--bg-5);
+  overflow: hidden;
+}
+
+.ctx-part-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--fg-4);
+}
+
+.ctx-part-value {
+  text-align: right;
+}
+
+.ctx-part-note {
+  grid-column: 1 / -1;
+  margin-top: -4px;
+  font-size: 11px;
+  color: var(--fg-4);
+}
+
+.ctx-foot {
+  margin: 12px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--fg-3);
+}
+
+/* ---- composer ----------------------------------------------------------------------- */
+
+.composer {
+  padding: 8px 28px calc(18px + env(safe-area-inset-bottom));
+  background: linear-gradient(to top, var(--bg-0) 72%, transparent);
+  flex: none;
+}
+
+.composer-box {
+  max-width: var(--content);
+  margin: 0 auto;
+  border-radius: var(--r-18);
+  background: var(--bg-2);
+  border: 1px solid var(--line-2);
+  box-shadow: var(--shadow-2);
+  transition:
+    border-color var(--t-1) var(--ease),
+    box-shadow var(--t-1) var(--ease);
+}
+
+.composer-box:focus-within {
+  border-color: var(--acc-line);
+  box-shadow:
+    var(--shadow-2),
+    0 0 0 3px var(--acc-soft);
+}
+
+.composer-box textarea {
+  display: block;
+  width: 100%;
+  min-height: 26px;
+  max-height: 40dvh;
+  field-sizing: content;
+  resize: none;
+  border: 0;
+  outline: 0;
+  background: none;
+  padding: 14px 16px 6px;
+  color: var(--fg-0);
+  font-size: 15px;
+  line-height: 1.55;
+}
+
+.composer-box textarea::placeholder {
+  color: var(--fg-3);
+}
+
+.composer-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 8px;
+  min-height: 40px;
+  padding: 4px 8px 8px 10px;
+}
+
+/* Every control of the bar is 26 tall and centred on the same line: the attach
+   button, the chips, the schedule button. Only the send button is bigger — it is
+   the action, not one more chip. */
+.composer-bar .icon-btn {
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  min-height: 26px;
+}
+
+.composer-left,
+.composer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: none;
+  margin-left: auto;
+}
+
+.composer-left {
+  flex: 1;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.composer-left::-webkit-scrollbar {
+  display: none;
+}
+
+.composer-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  max-width: 220px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--pill);
+  border: 1px solid var(--line-2);
+  background: var(--bg-3);
+  color: var(--fg-3);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+/* A chip that opens a menu reads as one. */
+.composer-chip.opens {
+  cursor: pointer;
+  color: var(--fg-2);
+}
+
+.composer-chip.opens:hover,
+.menu[open] > summary .composer-chip.opens {
+  border-color: var(--line-3);
+  color: var(--fg-0);
+}
+
+.composer-chip .chev {
+  color: var(--fg-4);
+}
+
+.composer-hints {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 6px;
+  color: var(--fg-4);
+  font-size: 11px;
+}
+
+.composer-hints kbd {
+  height: 16px;
+  min-width: 16px;
+  padding: 0 4px;
+  font-size: 10px;
+}
+
+.send {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: var(--r-10);
+  background: linear-gradient(160deg, var(--acc-strong), var(--acc));
+  color: var(--acc-ink);
+  box-shadow: 0 4px 16px -6px var(--acc-glow);
+  transition:
+    background var(--t-1) var(--ease),
+    color var(--t-1) var(--ease),
+    transform 60ms var(--ease);
+}
+
+.send:hover:not(:disabled) {
+  background: var(--acc-strong);
+}
+
+.send:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.send:disabled {
+  background: var(--bg-5);
+  color: var(--fg-4);
+}
+
+.send.stop {
+  background: var(--bg-5);
+  color: var(--fg-0);
+}
+
+.send.stop:hover {
+  background: var(--red);
+  color: var(--red-ink);
+}
+
+/* ---- a thread with nothing in it yet ------------------------------------------------ */
+
+.thread-start {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  max-width: 600px;
+  margin: 9vh auto 0;
+  padding: 24px;
+  text-align: center;
+  animation: rise 0.3s var(--ease-out) both;
+}
+
+.thread-start-glyph {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  background: var(--acc-soft);
+  box-shadow: inset 0 0 0 1px var(--acc-line);
+  color: var(--acc);
+}
+
+.thread-start h1 {
+  margin: 4px 0 0;
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.thread-start p {
+  margin: 0;
+  max-width: 46ch;
+  color: var(--fg-2);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.starters {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  width: 100%;
+  margin-top: 10px;
+  text-align: left;
+}
+
+.starter {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  padding: 12px 12px 13px;
+  border-radius: var(--r-10);
+  border: 1px solid var(--line-2);
+  background: var(--bg-2);
+  text-align: left;
+  transition:
+    border-color var(--t-1) var(--ease),
+    background var(--t-1) var(--ease),
+    transform var(--t-1) var(--ease);
+}
+
+.starter:hover {
+  border-color: var(--acc-line);
+  background: var(--bg-3);
+  transform: translateY(-1px);
+}
+
+.starter-title {
+  color: var(--acc);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.starter-text {
+  color: var(--fg-2);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+@media (max-width: 860px) {
+  .timeline {
+    grid-template-columns: 0 24px minmax(0, 1fr);
+    padding: 18px 14px 20px;
+    row-gap: 18px;
+  }
+
+  .timeline::before {
+    left: calc(14px + 10px + 11.5px);
+  }
+
+  .tl-time {
+    display: none;
+  }
+
+  .tl-row[data-kind='user'] .tl-body {
+    max-width: 92%;
+  }
+
+  .composer-hints {
+    display: none;
+  }
+
+  .composer {
+    padding: 6px 12px calc(12px + env(safe-area-inset-bottom));
+  }
+
+  .starters {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ---- images the operator attaches ----------------------------------------------------- */
+
+.composer-attachments {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 2px 10px;
+}
+
+.pending {
+  position: relative;
+  display: inline-flex;
+  height: 56px;
+  min-width: 56px;
+  max-width: 128px;
+  border-radius: var(--r-8);
+  overflow: hidden;
+  border: 1px solid var(--line-2);
+  background: var(--bg-3);
+}
+
+/* The whole picture, at a glance: wide ones widen the chip, up to a point. */
+.pending img {
+  width: auto;
+  max-width: 128px;
+  height: 100%;
+  object-fit: contain;
+}
+
+.pending-x {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  color: var(--fg-0);
+  background: rgb(0 0 0 / 0.6);
+}
+
+.pending-note {
+  color: var(--fg-3);
+  font-size: 12px;
+}
+
+.msg-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.attached {
+  display: block;
+  width: 160px;
+  max-height: 160px;
+  padding: 0;
+  border-radius: var(--r-8);
+  overflow: hidden;
+  border: 1px solid var(--line-2);
+  background: var(--bg-3);
+  cursor: zoom-in;
+}
+
+.attached img {
+  display: block;
+  width: 100%;
+  max-height: 158px;
+  object-fit: cover;
+}
+
+.attached-full {
+  display: block;
+  max-width: 100%;
+  max-height: 76vh;
+  margin: 0 auto;
+  border-radius: var(--r-8);
+}
+
+/* Addresses in a tool's output open where they lead. */
+.tool-pre a {
+  color: var(--blue);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}

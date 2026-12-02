@@ -1,0 +1,173 @@
+/* Design tokens. Every color, size, radius and duration used anywhere lives here.
+   Color is defined twice — once for dark, once for light — under the scheme the page
+   carries (lib/theme.ts puts it on <html data-theme>); nothing else names a color.
+
+   Two families carry the look: `--acc` (signal cyan) is what you can act on — links,
+   focus, the send button, whatever is selected; `--mint` (green) is only a verdict:
+   a call that succeeded, a shell that is live. Reasoning is lilac, running is amber,
+   failure is coral, the operator's own words are blue. */
+
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* surfaces: deep ink with a blue cast, page to raised */
+  --bg-0: #05090f;
+  --bg-1: #090e16;
+  --bg-2: #0d141f;
+  --bg-3: #121b28;
+  --bg-4: #182334;
+  --bg-5: #212e42;
+  --bg-6: #2b3a52;
+
+  /* hairlines */
+  --line-0: rgb(255 255 255 / 0.05);
+  --line-1: #131c29;
+  --line-2: #1e2a3c;
+  --line-3: #2c3c52;
+
+  /* ink */
+  --fg-0: #e9eff7;
+  --fg-1: #b3c0d2;
+  --fg-2: #7f8ea3;
+  --fg-3: #55647a;
+  --fg-4: #3b4759;
+
+  /* the accent: everything interactive, everything selected */
+  --acc: #4fc3ff;
+  --acc-ink: #032230;
+  --acc-strong: #7cd4ff;
+  --acc-soft: rgb(79 195 255 / 0.13);
+  --acc-line: rgb(79 195 255 / 0.36);
+  --acc-glow: rgb(79 195 255 / 0.55);
+  --grad-acc-end: #8f9bff;
+
+  /* signal colors — one meaning each */
+  --mint: #58e6a8; /* a good outcome, a live shell */
+  --mint-ink: #03281a;
+  --mint-strong: #7deeb9;
+  --mint-soft: rgb(88 230 168 / 0.12);
+  --mint-line: rgb(88 230 168 / 0.34);
+  --mint-glow: rgb(88 230 168 / 0.6);
+  --violet: #c0a6ff; /* reasoning, digest */
+  --violet-soft: rgb(192 166 255 / 0.12);
+  --violet-line: rgb(192 166 255 / 0.34);
+  --violet-glow: rgb(192 166 255 / 0.5);
+  --amber: #ffc24b; /* running, waiting */
+  --amber-soft: rgb(255 194 75 / 0.12);
+  --amber-line: rgb(255 194 75 / 0.38);
+  --red: #ff7d88; /* failure */
+  --red-soft: rgb(255 125 136 / 0.12);
+  --red-line: rgb(255 125 136 / 0.38);
+  --red-ink: #2b0a10;
+  --blue: #8fb4ff; /* the user's own words */
+
+  /* the terminal's palette: the signals above, and the greys that carry no signal */
+  --t-black: #3b4759;
+  --t-bright-black: #55647a;
+  --t-white: #b3c0d2;
+  --t-bright-white: #e9eff7;
+  --t-blue: #6fb6ff;
+  --t-magenta: #d59bff;
+
+  --scrim: rgb(3 6 10 / 0.62);
+
+  --shadow-1: 0 1px 0 rgb(255 255 255 / 0.04) inset, 0 1px 2px rgb(0 0 0 / 0.5);
+  --shadow-2: 0 1px 0 rgb(255 255 255 / 0.03) inset, 0 14px 34px -14px rgb(0 0 0 / 0.75), 0 2px 6px rgb(0 0 0 / 0.3);
+  --shadow-3: 0 30px 80px -20px rgb(0 0 0 / 0.85), 0 0 0 1px var(--line-0);
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+
+  --bg-0: #eef2f7;
+  --bg-1: #f7fafc;
+  --bg-2: #ffffff;
+  --bg-3: #f2f6fa;
+  --bg-4: #e8eef5;
+  --bg-5: #dde6ef;
+  --bg-6: #cfdae6;
+
+  --line-0: rgb(16 32 54 / 0.04);
+  --line-1: #e3eaf2;
+  --line-2: #d2dce8;
+  --line-3: #b9c8d9;
+
+  /* ink: 15 : 1, 10 : 1, 6 : 1 on a white card, then the two that are decoration */
+  --fg-0: #101a26;
+  --fg-1: #35465a;
+  --fg-2: #5c7186;
+  --fg-3: #8ba0b4;
+  --fg-4: #b6c5d4;
+
+  /* signals deepen on white so they still read as text (4.5 : 1 or better) */
+  --acc: #0284c7;
+  --acc-ink: #ffffff;
+  --acc-strong: #0369a1;
+  --acc-soft: rgb(2 132 199 / 0.1);
+  --acc-line: rgb(2 132 199 / 0.35);
+  --acc-glow: rgb(2 132 199 / 0.3);
+  --grad-acc-end: #6a5ae0;
+
+  --mint: #12915c;
+  --mint-ink: #ffffff;
+  --mint-strong: #0b7449;
+  --mint-soft: rgb(18 145 92 / 0.1);
+  --mint-line: rgb(18 145 92 / 0.35);
+  --mint-glow: rgb(18 145 92 / 0.35);
+  --violet: #7c53e8;
+  --violet-soft: rgb(124 83 232 / 0.1);
+  --violet-line: rgb(124 83 232 / 0.35);
+  --violet-glow: rgb(124 83 232 / 0.3);
+  --amber: #b45309;
+  --amber-soft: rgb(180 83 9 / 0.12);
+  --amber-line: rgb(180 83 9 / 0.4);
+  --red: #d33a4b;
+  --red-soft: rgb(211 58 75 / 0.1);
+  --red-line: rgb(211 58 75 / 0.4);
+  --red-ink: #ffffff;
+  --blue: #2563eb;
+
+  /* greys turn round on white: "white" is what dim text is drawn in */
+  --t-black: #4b5563;
+  --t-bright-black: #374151;
+  --t-white: #6b7280;
+  --t-bright-white: #4b5563;
+  --t-blue: #1d4ed8;
+  --t-magenta: #a21caf;
+
+  --scrim: rgb(15 26 42 / 0.4);
+
+  --shadow-1: 0 1px 0 rgb(255 255 255 / 0.7) inset, 0 1px 2px rgb(16 32 54 / 0.06);
+  --shadow-2: 0 1px 2px rgb(16 32 54 / 0.06), 0 12px 32px -12px rgb(16 32 54 / 0.18);
+  --shadow-3: 0 24px 64px -20px rgb(16 32 54 / 0.3), 0 0 0 1px var(--line-0);
+}
+
+:root {
+  /* type */
+  --font: 'Geist Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+  --mono: 'Geist Mono Variable', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+
+  /* shape */
+  --r-4: 4px;
+  --r-6: 6px;
+  --r-8: 8px;
+  --r-10: 10px;
+  --r-14: 14px;
+  --r-18: 18px;
+  --pill: 999px;
+
+  /* motion */
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --t-1: 120ms;
+  --t-2: 200ms;
+  --t-3: 340ms;
+
+  /* layout */
+  --sidebar: 292px;
+  --topbar: 56px;
+  --gutter: 62px;
+  /* The thread's timeline and composer: as wide as the page, up to this. */
+  --content: 1920px;
+}

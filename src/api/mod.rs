@@ -1,0 +1,275 @@
+//! HTTP API. Everything under `/api` requires an access key; the embedded SPA is public
+//! so the browser can load it and ask for the key.
+
+mod admin;
+mod chats;
+mod console;
+mod hands;
+mod jobs;
+mod secrets;
+mod streams;
+mod threads;
+
+use std::sync::Arc;
+
+use axum::{
+    Json, Router,
+    http::StatusCode,
+    middleware,
+    routing::{delete, get, post},
+};
+use serde_json::{Value, json};
+
+use crate::{assets, auth, engine::App};
+
+/// An unknown `/api` path: a JSON error like every other, never an empty answer.
+async fn no_route() -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "error": { "message": "no such route" } })),
+    )
+}
+
+pub fn router(app: Arc<App>) -> Router {
+    let api = Router::new()
+        .route("/bootstrap", get(admin::bootstrap))
+        .route("/models", get(admin::models))
+        .route("/tools", get(admin::tools))
+        .route(
+            "/settings",
+            get(admin::get_settings).put(admin::put_settings),
+        )
+        .route("/settings/test", post(admin::test_settings))
+        .route("/keys", get(admin::list_keys).post(admin::add_key))
+        .route("/keys/{key}", delete(admin::remove_key))
+        .route(
+            "/prompts",
+            get(admin::list_prompts).post(admin::create_prompt),
+        )
+        .route(
+            "/prompts/{id}",
+            get(admin::get_prompt)
+                .put(admin::update_prompt)
+                .delete(admin::delete_prompt),
+        )
+        .route("/chats", get(chats::list).post(chats::create))
+        .route(
+            "/chats/{id}",
+            get(chats::get).patch(chats::patch).delete(chats::remove),
+        )
+        .route(
+            "/chats/{id}/memory",
+            get(chats::memory_get)
+                .put(chats::memory_put)
+                .delete(chats::memory_delete),
+        )
+        .route(
+            "/chats/{id}/secrets",
+            get(secrets::list).post(secrets::create),
+        )
+        .route("/chats/{id}/secrets/generate", post(secrets::generate))
+        // The service's own secrets, shared by every chat.
+        .route(
+            "/secrets",
+            get(secrets::shared_list).post(secrets::shared_create),
+        )
+        .route("/secrets/generate", post(secrets::shared_generate))
+        .route(
+            "/secrets/{name}",
+            get(secrets::shared_reveal)
+                .patch(secrets::shared_update)
+                .delete(secrets::shared_remove),
+        )
+        .route(
+            "/chats/{id}/secrets/{name}",
+            get(secrets::reveal)
+                .patch(secrets::update)
+                .delete(secrets::remove),
+        )
+        .route("/chats/{id}/containers", get(hands::containers))
+        .route("/chats/{id}/containers/{name}/logs", get(hands::logs))
+        .route("/chats/{id}/shells", get(console::list))
+        .route(
+            "/chats/{id}/containers/{name}/shells",
+            post(console::create),
+        )
+        .route("/chats/{id}/shells/{sid}", delete(console::close))
+        .route("/chats/{id}/shells/{sid}/ws", get(console::attach))
+        .route("/chats/{id}/containers/{name}/stop", post(hands::stop))
+        .route("/chats/{id}/containers/{name}/start", post(hands::start))
+        .route("/chats/{id}/containers/{name}/remove", post(hands::remove))
+        .route("/chats/{id}/workspace", get(hands::workspace))
+        .route("/chats/{id}/search", get(hands::search))
+        .route(
+            "/chats/{id}/workspace/file",
+            get(hands::file_get)
+                .put(hands::file_put)
+                .delete(hands::file_delete),
+        )
+        .route("/chats/{id}/workspace/file/raw", get(hands::file_raw))
+        .route("/chats/{id}/workspace/upload", post(hands::file_upload))
+        .route("/chats/{id}/threads", post(chats::create_thread))
+        .route(
+            "/threads/{id}",
+            get(threads::get)
+                .patch(threads::patch)
+                .delete(threads::remove),
+        )
+        .route("/threads/{id}/blocks", get(threads::blocks))
+        .route("/threads/{id}/messages", post(threads::post_message))
+        .route("/threads/{id}/stop", post(threads::stop))
+        .route("/threads/{id}/retry", post(threads::retry))
+        .route("/threads/{id}/queue/{qid}", delete(threads::cancel_queued))
+        .route("/threads/{id}/stream", get(streams::thread))
+        .route("/threads/{id}/digest", get(threads::digest))
+        .route("/threads/{id}/context", get(threads::context))
+        .route("/threads/{id}/export", get(threads::export))
+        .route("/jobs", get(jobs::list).post(jobs::create))
+        .route("/jobs/describe", get(jobs::describe))
+        .route("/jobs/dry-run", post(jobs::dry_run))
+        .route(
+            "/jobs/{id}",
+            get(jobs::get).patch(jobs::update).delete(jobs::remove),
+        )
+        .route("/jobs/{id}/run", post(jobs::run))
+        .route("/events", get(streams::events))
+        .layer(middleware::from_fn_with_state(
+            app.clone(),
+            auth::require_key,
+        ))
+        .with_state(app);
+    Router::new()
+        .nest("/api", api.fallback(no_route))
+        .fallback(assets::serve)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode, header},
+    };
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    /// A service with its first-run key, as on a real start.
+    async fn bed() -> (tempfile::TempDir, Arc<App>, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::for_tests(dir.path()).await;
+        let key = std::fs::read_to_string(app.store.keys_path())
+            .unwrap()
+            .lines()
+            .find(|l| !l.trim().is_empty() && !l.starts_with('#'))
+            .unwrap()
+            .trim()
+            .to_string();
+        (dir, app, key)
+    }
+
+    async fn call(
+        app: &Arc<App>,
+        method: &str,
+        uri: &str,
+        key: Option<&str>,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut request = Request::builder().method(method).uri(uri);
+        if let Some(key) = key {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {key}"));
+        }
+        let request = request
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(match body {
+                Some(value) => Body::from(value.to_string()),
+                None => Body::empty(),
+            })
+            .unwrap();
+        let response = router(app.clone()).oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    #[tokio::test]
+    async fn the_api_is_closed_without_a_key_and_open_with_one() {
+        let (_dir, app, key) = bed().await;
+        let (status, _) = call(&app, "GET", "/api/tools", None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = call(&app, "GET", "/api/tools", Some("wrong"), None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, body) = call(&app, "GET", "/api/tools", Some(&key), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body["categories"].is_array());
+    }
+
+    #[tokio::test]
+    async fn an_unknown_api_path_is_a_json_404_not_the_page() {
+        let (_dir, app, key) = bed().await;
+        let (status, body) = call(&app, "GET", "/api/nope", Some(&key), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(body["error"]["message"].is_string(), "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_chat_is_validated_before_it_is_created() {
+        let (_dir, app, key) = bed().await;
+        for (patch, words) in [
+            (json!({ "title": "x", "mode": "yolo" }), "mode"),
+            (json!({ "title": "x", "categories": ["nope"] }), "category"),
+            (json!({ "title": "x", "prompt": "nope" }), "prompt"),
+        ] {
+            let (status, body) = call(&app, "POST", "/api/chats", Some(&key), Some(patch)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            let message = body["error"]["message"].as_str().unwrap_or("");
+            assert!(message.contains(words), "{message}");
+        }
+        let (status, body) = call(
+            &app,
+            "POST",
+            "/api/chats",
+            Some(&key),
+            Some(json!({ "title": "Mine" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["title"], "Mine");
+        assert_eq!(body["mode"], "plan");
+        assert!(body["id"].is_string());
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_needs_a_thread_and_a_script() {
+        let (_dir, app, key) = bed().await;
+        let (status, body) = call(
+            &app,
+            "POST",
+            "/api/jobs/dry-run",
+            Some(&key),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("`thread`")
+        );
+        let (status, body) = call(
+            &app,
+            "POST",
+            "/api/jobs/dry-run",
+            Some(&key),
+            Some(json!({ "thread": "01M8RVHNQA1QYYNERHG1329049", "prompt": "return 1" })),
+        )
+        .await;
+        // A thread that is not there is a 404, not a script that runs nowhere.
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    }
+}

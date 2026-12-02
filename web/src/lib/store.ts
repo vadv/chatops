@@ -1,0 +1,220 @@
+// Service-wide state: chats, threads, prompts, settings. Loaded once from /bootstrap,
+// then kept current by the /events stream. Entities are replaced immutably so that
+// memoized components only re-render when their own data changes.
+
+import { useSyncExternalStore } from 'react';
+import { api } from './api';
+import { navigate } from './router';
+import { threadStores } from './thread';
+import { toast } from './toasts';
+import type { BusEvent, ChatMeta, EngineStatus, Job, PromptMeta, SecretsStatus, Settings, ThreadMeta, ToolCategory } from './types';
+
+export interface State {
+  ready: boolean;
+  settings: Settings | null;
+  chats: ChatMeta[];
+  threads: Record<string, ThreadMeta>;
+  prompts: PromptMeta[];
+  models: string[];
+  llmError: string | null;
+  /** Every tool the service has, by category. What a chat gets is its own policy. */
+  tools: ToolCategory[];
+  /** Scheduled injections by id. */
+  jobs: Record<string, Job>;
+  /** Bumped whenever a chat's memory changes, so open views refetch. */
+  memoryVersion: Record<string, number>;
+  /** Bumped whenever something happens to a chat's containers. */
+  containersVersion: Record<string, number>;
+  /** Whether the Docker Engine answers, from the last load. */
+  engine: EngineStatus | null;
+  /** Whether secrets work in this service, from the last load. */
+  secrets: SecretsStatus | null;
+  /** Bumped whenever a chat's secrets change. */
+  secretsVersion: Record<string, number>;
+  /** Changes when the service's shared secrets do. */
+  sharedSecretsVersion: number;
+}
+
+type Dated = { updated: string };
+const byNewest = (a: Dated, b: Dated) => b.updated.localeCompare(a.updated);
+
+/** A turn that ended while its thread was not on screen is worth a word. */
+function announceFinished(prev: ThreadMeta | undefined, next: ThreadMeta) {
+  if (!prev || prev.status !== 'running' || next.status === 'running') return;
+  if (next.status === 'closed' || location.pathname === `/t/${next.id}`) return;
+  const name = next.title || 'Untitled thread';
+  const open = { label: 'Open', run: () => navigate(`/t/${next.id}`) };
+  if (next.last_error) toast(`“${name}” stopped with an error: ${next.last_error}`, 'error', open);
+  else toast(`“${name}” finished`, 'ok', open);
+}
+
+class Store {
+  state: State = {
+    ready: false,
+    settings: null,
+    chats: [],
+    threads: {},
+    prompts: [],
+    models: [],
+    llmError: null,
+    tools: [],
+    jobs: {},
+    memoryVersion: {},
+    containersVersion: {},
+    engine: null,
+    secrets: null,
+    secretsVersion: {},
+    sharedSecretsVersion: 0,
+  };
+
+  private listeners = new Set<() => void>();
+
+  subscribe = (fn: () => void) => {
+    this.listeners.add(fn);
+    return () => {
+      this.listeners.delete(fn);
+    };
+  };
+
+  getSnapshot = (): State => this.state;
+
+  private set(patch: Partial<State>) {
+    this.state = { ...this.state, ...patch };
+    for (const l of this.listeners) l();
+  }
+
+  async load() {
+    const b = await api.bootstrap();
+    const threads: Record<string, ThreadMeta> = {};
+    for (const t of b.threads) threads[t.id] = t;
+    this.set({
+      ready: true,
+      settings: b.settings,
+      chats: [...b.chats].sort(byNewest),
+      threads,
+      prompts: b.prompts,
+      models: b.models,
+      llmError: b.llm_error,
+      tools: b.tools,
+      jobs: Object.fromEntries(b.jobs.map((j) => [j.id, j])),
+      engine: b.docker,
+      secrets: b.secrets,
+    });
+  }
+
+  apply(event: BusEvent) {
+    const s = this.state;
+    switch (event.type) {
+      case 'chat': {
+        const chat = event.data as ChatMeta;
+        this.set({ chats: [chat, ...s.chats.filter((c) => c.id !== chat.id)].sort(byNewest) });
+        break;
+      }
+      case 'chat_deleted': {
+        const id = (event.data as { id: string }).id;
+        if (!s.chats.some((c) => c.id === id)) break;
+        const threads = Object.fromEntries(Object.entries(s.threads).filter(([, t]) => t.chat !== id));
+        this.set({ chats: s.chats.filter((c) => c.id !== id), threads });
+        break;
+      }
+      case 'thread': {
+        const next = event.data as ThreadMeta;
+        announceFinished(s.threads[next.id], next);
+        this.set({ threads: { ...s.threads, [next.id]: next } });
+        break;
+      }
+      case 'thread_deleted': {
+        const { id } = event.data as { id: string };
+        if (!s.threads[id]) break;
+        const threads = { ...s.threads };
+        delete threads[id];
+        threadStores.delete(id);
+        this.set({ threads });
+        break;
+      }
+      case 'job': {
+        const job = event.data as Job;
+        this.set({ jobs: { ...s.jobs, [job.id]: job } });
+        break;
+      }
+      case 'job_deleted': {
+        const { id } = event.data as { id: string };
+        if (!s.jobs[id]) break;
+        const jobs = { ...s.jobs };
+        delete jobs[id];
+        this.set({ jobs });
+        break;
+      }
+      case 'settings':
+        this.set({ settings: event.data as Settings });
+        break;
+      case 'prompts':
+        api
+          .prompts()
+          .then((r) => this.set({ prompts: r.prompts }))
+          .catch(() => {});
+        break;
+      case 'memory': {
+        const chat = (event.data as { chat: string }).chat;
+        this.set({ memoryVersion: { ...s.memoryVersion, [chat]: (s.memoryVersion[chat] ?? 0) + 1 } });
+        break;
+      }
+      case 'containers': {
+        // Every start, stop and exit of any chat's container; a view refetches its own.
+        const chat = (event.data as { chat?: string }).chat;
+        if (chat) this.set({ containersVersion: { ...s.containersVersion, [chat]: (s.containersVersion[chat] ?? 0) + 1 } });
+        break;
+      }
+      case 'secrets': {
+        const chat = (event.data as { chat: string | null }).chat;
+        if (chat) {
+          this.set({ secretsVersion: { ...s.secretsVersion, [chat]: (s.secretsVersion[chat] ?? 0) + 1 } });
+        } else {
+          // A shared secret changed: every chat sees secrets anew.
+          const seen = { ...s.secretsVersion };
+          for (const c of s.chats) seen[c.id] = (seen[c.id] ?? 0) + 1;
+          this.set({ secretsVersion: seen, sharedSecretsVersion: s.sharedSecretsVersion + 1 });
+        }
+        break;
+      }
+      case 'resync':
+        this.load().catch(() => {});
+        break;
+    }
+  }
+}
+
+export const store = new Store();
+
+export function useStoreState(): State {
+  return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+}
+
+export function threadsOf(state: State, chatId: string): ThreadMeta[] {
+  return Object.values(state.threads)
+    .filter((t) => t.chat === chatId)
+    .sort(byNewest);
+}
+
+export function allThreads(threads: State['threads']): ThreadMeta[] {
+  return Object.values(threads).sort(byNewest);
+}
+
+export function jobsForThread(jobs: State['jobs'], thread: string): Job[] {
+  return Object.values(jobs)
+    .filter((j) => j.thread === thread)
+    .sort(byNewest);
+}
+
+/** Every injection, the one due first at the top; paused ones at the end. */
+export function jobsByNext(jobs: State['jobs']): Job[] {
+  return Object.values(jobs).sort((a, b) => {
+    const pa = !a.enabled || !a.next_run;
+    const pb = !b.enabled || !b.next_run;
+    return pa !== pb ? Number(pa) - Number(pb) : (a.next_run ?? '').localeCompare(b.next_run ?? '');
+  });
+}
+
+export function runningThreads(state: State): ThreadMeta[] {
+  return Object.values(state.threads).filter((t) => t.status === 'running');
+}

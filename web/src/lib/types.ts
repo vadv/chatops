@@ -1,0 +1,377 @@
+// Mirror of the service's JSON API.
+
+/** One named model server, saved in the service's settings; its key stays there. */
+export interface Provider {
+  name: string;
+  url: string;
+  model: string;
+  /** This model has eyes of its own. */
+  vision: boolean;
+  /** The last characters of the stored key; null when there is none. The key itself never reaches the browser. */
+  key_hint: string | null;
+}
+
+/** A providers-list row as the admin form sends it; an absent key keeps the stored one. */
+export interface ProviderRow {
+  name: string;
+  url: string;
+  model: string;
+  key?: string;
+  vision?: boolean;
+}
+
+export interface Settings {
+  llm_url: string;
+  /** The last characters of the model server's stored key; null when there is none. The key itself never reaches the browser. */
+  llm_key_hint: string | null;
+  model: string;
+  context: number;
+  max_tokens: number;
+  temperature: number;
+  params: Record<string, unknown>;
+  /** Absent from a service that predates saved providers. */
+  providers?: Provider[];
+  /** Absent from a service that predates vision. */
+  vision?: boolean;
+}
+
+/** `plan`: the model may only use read-only tools. `act`: every tool the chat has. */
+export type ChatMode = 'plan' | 'act';
+
+export interface ChatMeta {
+  id: string;
+  title: string;
+  prompt: string;
+  mode: ChatMode;
+  /** Tool categories the chat may use; empty means all of them. */
+  categories: string[];
+  created: string;
+  updated: string;
+}
+
+export interface ToolInfo {
+  name: string;
+  read_only: boolean;
+  /** On for every chat, whatever its categories or mode: safe, and read-only. */
+  always?: boolean;
+  description: string;
+}
+
+export interface ToolCategory {
+  id: string;
+  tools: ToolInfo[];
+}
+
+/** What a chat lets its model use; every thread of the chat follows it. */
+export interface ToolPolicy {
+  mode: ChatMode;
+  categories: string[];
+}
+
+export interface Queued {
+  id: string;
+  ts: string;
+  text: string;
+  /** Set when the message comes from a scheduled injection rather than a person. */
+  job?: { id: string; name: string } | null;
+}
+
+/** A scheduled injection: a message put into a thread on a schedule. */
+export interface Job {
+  id: string;
+  thread: string;
+  chat: string;
+  name: string;
+  /** As written: a cron, `every 30m`, or `once <time>`. */
+  schedule: string;
+  /** The schedule in words. */
+  schedule_text: string;
+  enabled: boolean;
+  if_busy: 'skip' | 'queue';
+  created: string;
+  updated: string;
+  next_run: string | null;
+  last_run: string | null;
+  last_status: string | null;
+  runs: number;
+  prompt: string;
+  thread_title: string;
+  chat_title: string;
+  /** A message for the thread, or a Lua script the service runs on the schedule. */
+  kind: 'message' | 'script';
+  /** A script's last output — what it printed, what it called, or why it stopped. */
+  last_output: string | null;
+  /** Runs in a row that failed or timed out; one that finished starts them over. */
+  failures: number;
+  /** A script's memory between runs. */
+  state: unknown;
+}
+
+export type JobInput = {
+  thread?: string;
+  kind?: Job['kind'];
+  name?: string;
+  prompt?: string;
+  schedule?: string;
+  if_busy?: Job['if_busy'];
+};
+
+/** A script tried: run now, nothing injected, nothing kept. */
+export interface DryRun {
+  ok: boolean;
+  error: string | null;
+  output: string;
+  calls: string;
+  injected: number;
+}
+
+/** What a schedule means and when it fires — for one that is only being typed. */
+export interface ScheduleInfo {
+  ok: boolean;
+  text: string;
+  next: string[];
+  upcoming: string[];
+  error: string | null;
+}
+
+export type ThreadStatus = 'idle' | 'running' | 'closed';
+
+export interface ThreadMeta {
+  id: string;
+  chat: string;
+  title: string;
+  status: ThreadStatus;
+  /** What the running turn is busy with; absent when idle. */
+  phase?: string | null;
+  created: string;
+  updated: string;
+  digest_upto: number;
+  last_error: string | null;
+  queue: Queued[];
+  blocks: number;
+  last_seq: number;
+}
+
+export interface PromptMeta {
+  id: string;
+  title: string;
+  description: string;
+  updated: string;
+}
+
+export interface Prompt extends PromptMeta {
+  body: string;
+}
+
+export interface MemFile {
+  path: string;
+  size: number;
+  updated: string;
+  title: string;
+}
+
+export interface Usage {
+  input: number | null;
+  output: number | null;
+}
+
+export type ThinkingPart = { t: 'thinking'; text: string; ms?: number | null };
+export type TextPart = { t: 'text'; text: string; ms?: number | null };
+export type ToolPart = { t: 'tool'; id: string; name: string; args: string; input: unknown; ms?: number | null };
+export type Part = ThinkingPart | TextPart | ToolPart;
+
+export interface UserBlock {
+  seq: number;
+  kind: 'user';
+  ts: string;
+  text: string;
+  complete: boolean;
+  /** Set when the message came from a scheduled injection. */
+  job?: string;
+  job_name?: string;
+  /** `script` when a scheduled script, not a message, woke the thread. */
+  job_kind?: 'message' | 'script';
+  /** Files the operator attached, by path under the workspace. */
+  attachments?: string[];
+}
+
+export interface SystemBlock {
+  seq: number;
+  kind: 'system';
+  ts: string;
+  text: string;
+  code?: string;
+  complete: boolean;
+}
+
+export interface AssistantBlock {
+  seq: number;
+  kind: 'assistant';
+  ts: string;
+  model?: string;
+  stop?: string;
+  ms?: number;
+  usage?: Usage;
+  complete: boolean;
+  parts: Part[];
+}
+
+export interface ToolBlock {
+  seq: number;
+  kind: 'tool';
+  ts: string;
+  call: string;
+  name: string;
+  ok?: boolean;
+  ms?: number;
+  output: string;
+  complete: boolean;
+}
+
+export type Block = UserBlock | SystemBlock | AssistantBlock | ToolBlock;
+
+/** A shell the service keeps in one of the chat's containers; it outlives the page that looks at it. */
+export interface ShellInfo {
+  id: string;
+  /** The container's short name. */
+  name: string;
+  created: string;
+  exited: boolean;
+}
+
+/** What the next prompt of a thread will hold: the composer's context readout. Tokens are the builder's estimate. */
+export interface ContextReport {
+  /** The model's context window, as configured. */
+  window: number;
+  /** What the prompt may use: the window less the reply and a margin. */
+  budget: number;
+  reply: number;
+  estimated: number;
+  /** Seq of the first block that is in the window verbatim. */
+  from: number;
+  digest_upto: number;
+  /** Input tokens of the newest model call, as the model server counted them. */
+  reported: number | null;
+  parts: Record<'instructions' | 'tools' | 'digest' | 'user' | 'assistant' | 'reasoning' | 'calls' | 'results', number>;
+}
+
+export interface Bootstrap {
+  settings: Settings;
+  chats: ChatMeta[];
+  threads: ThreadMeta[];
+  prompts: PromptMeta[];
+  models: string[];
+  llm_error: string | null;
+  tools: ToolCategory[];
+  jobs: Job[];
+  docker: EngineStatus;
+  secrets: SecretsStatus;
+}
+
+/** One of a chat's containers, as the engine sees it. */
+export interface Container {
+  name: string;
+  id: string;
+  image: string;
+  /** `created`, `running`, `exited`, `restarting`, `paused`, … */
+  state: string;
+  /** The engine's own words: `Up 3 minutes`, `Exited (0) 2 hours ago`. */
+  status: string;
+  /** `workspace` (the agent's own shell) or `service`. */
+  role: string;
+  command: string | null;
+  /** Ports published on the host's 127.0.0.1. */
+  ports: number[];
+  secrets: string[];
+  /** The chat's folder is mounted at /workspace. */
+  workspace: boolean;
+  internet: boolean;
+  thread: string | null;
+  exit_code: number | null;
+}
+
+export interface EngineStatus {
+  ok: boolean;
+  version?: string | null;
+  host?: string;
+  error?: string;
+}
+
+export interface SecretMeta {
+  name: string;
+  description: string;
+  created: string;
+  updated: string;
+}
+
+export interface SecretsStatus {
+  ok: boolean;
+  /** The age public key: what a person seals a file to, to hand it to the service. */
+  public?: string | null;
+  error?: string;
+}
+
+export type SecretKind = 'password' | 'token' | 'hex' | 'ssh-ed25519';
+
+/** A passage the search found, as the model and the page both see it. */
+export interface SearchHit {
+  path: string;
+  title: string;
+  headings: string;
+  first_line: number;
+  last_line: number;
+  score: number;
+  bm25: number;
+  matched: { query: number; words: string[]; mode: string }[];
+  snippet: string;
+  hits_in_file: number;
+  mtime: number;
+}
+
+export interface SearchResults {
+  hits: SearchHit[];
+  files: number;
+  passages: number;
+  /** The stage each query was answered at: and, or, fuzzy or none. */
+  modes: string[];
+  index: { files: number; passages: number; added: number; changed: number; removed: number; skipped: number; rebuilt: boolean };
+  took_ms: number;
+}
+
+export interface WorkspaceEntry {
+  /** Relative to the workspace, with `/`. */
+  path: string;
+  dir: boolean;
+  link: boolean;
+  size: number;
+}
+
+export interface ChatDetail extends ChatMeta {
+  description: string;
+  threads: ThreadMeta[];
+  memory: MemFile[];
+}
+
+export interface ThreadPage {
+  meta: ThreadMeta;
+  blocks: Block[];
+  total: number;
+  has_more: boolean;
+}
+
+export interface BusEvent {
+  type:
+    | 'chat'
+    | 'chat_deleted'
+    | 'thread'
+    | 'thread_deleted'
+    | 'job'
+    | 'job_deleted'
+    | 'prompts'
+    | 'settings'
+    | 'memory'
+    | 'containers'
+    | 'secrets'
+    | 'resync';
+  data: unknown;
+}

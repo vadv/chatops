@@ -1,0 +1,749 @@
+/* The agent's hands as the page shows them: a chat's containers, its workspace tree,
+   and the output a running tool streams into its card. */
+
+/* ---- a running tool's output -------------------------------------------------------- */
+
+.tool-pre.live {
+  padding: 8px 10px;
+  max-height: 220px;
+  border-radius: var(--r-8);
+  background: var(--bg-0);
+  box-shadow: inset 0 0 0 1px var(--line-1);
+}
+
+/* The latest line of a running tool, where its subject was */
+.tool-hint.live-hint {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--fg-2);
+}
+
+/* ---- containers -------------------------------------------------------------------- */
+
+.dot.created {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--fg-4);
+}
+
+.dot.exited {
+  background: var(--fg-4);
+}
+
+.dot.restarting,
+.dot.removing {
+  background: var(--amber);
+  color: var(--amber);
+  animation: pulse-ring 1.6s ease-out infinite;
+}
+
+.dot.paused {
+  background: var(--violet);
+}
+
+.dot.dead {
+  background: var(--red);
+}
+
+.ctr-list {
+  gap: 4px;
+}
+
+.ctr {
+  border-radius: var(--r-10);
+  border: 1px solid var(--line-2);
+  background: var(--bg-2);
+}
+
+.ctr.open {
+  border-color: var(--line-3);
+}
+
+.ctr-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 8px 8px 12px;
+}
+
+.ctr-name {
+  flex: none;
+  max-width: 38%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg-0);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.ctr-name:hover {
+  color: var(--acc);
+}
+
+.ctr-image {
+  flex: 1;
+  min-width: 0;
+  color: var(--fg-2);
+  font-size: 12px;
+}
+
+.ctr-flags {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.flag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--pill);
+  background: var(--bg-4);
+  color: var(--fg-2);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ctr-actions {
+  display: flex;
+  gap: 2px;
+}
+
+.ctr-detail {
+  display: grid;
+  gap: 10px;
+  padding: 4px 12px 12px;
+  border-top: 1px solid var(--line-1);
+  animation: rise var(--t-2) var(--ease-out);
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 14px;
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+
+.facts dt {
+  color: var(--fg-4);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  line-height: 1.7;
+  text-transform: uppercase;
+}
+
+.facts dd {
+  margin: 0;
+  color: var(--fg-1);
+  overflow-wrap: anywhere;
+}
+
+.ctr-log {
+  max-height: 260px;
+  padding: 8px 10px;
+  border-radius: var(--r-8);
+  background: var(--bg-0);
+  box-shadow: inset 0 0 0 1px var(--line-1);
+}
+
+.notice.warn {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: var(--r-10);
+  border: 1px solid var(--amber-line);
+  background: var(--amber-soft);
+  color: var(--amber);
+  font-size: 13px;
+}
+
+.notice.warn svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.notice.warn strong {
+  color: var(--fg-0);
+}
+
+.notice.warn p {
+  margin: 4px 0 0;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.empty.slim {
+  gap: 8px;
+  padding: 18px 12px;
+}
+
+.empty.slim .empty-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+}
+
+.empty.slim h3 {
+  margin: 0;
+  color: var(--fg-0);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.empty.slim p {
+  font-size: 12.5px;
+}
+
+/* ---- the workspace tree ------------------------------------------------------------- */
+
+.ws-tree {
+  gap: 1px;
+  max-height: 420px;
+  overflow-y: auto;
+}
+
+.ws-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: var(--r-8);
+  color: var(--fg-1);
+  text-align: left;
+}
+
+.ws-row svg {
+  flex: none;
+  color: var(--fg-3);
+}
+
+.ws-row:hover,
+.ws-row.active {
+  background: var(--bg-3);
+  color: var(--fg-0);
+}
+
+/* a link: listed, never opened */
+.ws-row.static {
+  color: var(--fg-3);
+  cursor: default;
+}
+
+.ws-row .badge {
+  margin-left: auto;
+}
+
+/* ---- the chat's drawer in a thread -------------------------------------------------- */
+
+.sheet-wide {
+  width: min(560px, 100%);
+}
+
+.sheet-wide .segmented {
+  margin-top: 10px;
+}
+
+.ws-tools {
+  margin-bottom: 8px;
+}
+
+.btn-upload {
+  position: relative;
+  cursor: pointer;
+}
+
+.file-path.memory {
+  color: var(--fg-1);
+}
+
+.badge.dirty {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+/* ---- secrets ------------------------------------------------------------------------- */
+
+.secrets.compact .panel-head h2 {
+  font-size: 13px;
+}
+
+.secrets-key {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.secrets-key code {
+  color: var(--fg-2);
+  overflow-wrap: anywhere;
+}
+
+.secret-list {
+  gap: 4px;
+}
+
+.secret {
+  border-radius: var(--r-10);
+  border: 1px solid var(--line-2);
+  background: var(--bg-2);
+}
+
+.secret-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px 7px 12px;
+}
+
+.secret-name {
+  flex: none;
+  color: var(--fg-0);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.secret-desc {
+  flex: 1;
+  min-width: 0;
+  color: var(--fg-2);
+  font-size: 12px;
+}
+
+.secret-when {
+  color: var(--fg-4);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.secret-actions {
+  display: flex;
+  gap: 2px;
+}
+
+.secret-value {
+  margin: 0;
+  padding: 8px 12px 10px 12px;
+  border-top: 1px solid var(--line-1);
+  border-radius: 0 0 var(--r-10) var(--r-10);
+  background: var(--bg-0);
+  color: var(--acc);
+  font-size: 12.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  animation: rise var(--t-2) var(--ease-out);
+}
+
+.secret-form {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 14px;
+  border-radius: var(--r-10);
+  border: 1px solid var(--line-2);
+  background: var(--bg-2);
+  animation: rise var(--t-2) var(--ease-out);
+}
+
+.secret-form h3 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.secret-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  gap: 12px;
+}
+
+.secret-kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* ---- a shell in a container ---------------------------------------------------------- */
+
+/* ---- the terminal dock -------------------------------------------------------------- */
+
+.tdock {
+  position: relative;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 45vh;
+  background: var(--bg-0);
+  border-top: 1px solid var(--line-2);
+}
+
+/* Over the page under the header: the one place with all the height. */
+.tdock.full {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  height: auto;
+  max-height: none;
+}
+
+/* Collapsed: a strip between the timeline and the composer, one click from back. */
+.tdock-collapsed {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  width: 100%;
+  height: 30px;
+  padding: 0 12px;
+  color: var(--fg-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  background: var(--bg-1);
+  border: 0;
+  border-top: 1px solid var(--line-2);
+}
+
+.tdock-collapsed:hover {
+  color: var(--fg-0);
+  background: var(--bg-2);
+}
+
+.tdock-collapsed-names {
+  color: var(--fg-3);
+  font-weight: 400;
+}
+
+.tdock-collapsed svg:last-child {
+  margin-left: auto;
+}
+
+.tdock-grip {
+  position: absolute;
+  top: -4px;
+  left: 0;
+  right: 0;
+  height: 8px;
+  cursor: row-resize;
+  z-index: 3;
+}
+
+.tdock-grip:hover {
+  background: linear-gradient(to bottom, transparent 3px, var(--acc-line) 3px, var(--acc-line) 5px, transparent 5px);
+}
+
+.tdock-tabs {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  flex: none;
+  padding: 5px 10px 0;
+  background: var(--bg-1);
+  border-bottom: 1px solid var(--line-1);
+}
+
+.tdock-mark {
+  align-self: center;
+  margin: 0 8px 2px 2px;
+  color: var(--fg-3);
+}
+
+.tdock-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 27px;
+  padding: 0 6px 0 10px;
+  border-radius: var(--r-6) var(--r-6) 0 0;
+  color: var(--fg-2);
+  font-size: 12.5px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.tdock-tab:hover {
+  color: var(--fg-0);
+}
+
+.tdock-tab.active {
+  color: var(--fg-0);
+  background: var(--bg-0);
+  box-shadow:
+    inset 0 1px 0 var(--line-2),
+    inset 1px 0 0 var(--line-2),
+    inset -1px 0 0 var(--line-2);
+}
+
+.tdock-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--mint);
+  box-shadow: 0 0 6px var(--mint);
+}
+
+.tdock-dot.off {
+  background: var(--fg-4);
+  box-shadow: none;
+}
+
+.tdock-x {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  color: var(--fg-4);
+}
+
+.tdock-x:hover {
+  color: var(--fg-0);
+  background: var(--bg-5);
+}
+
+.tdock-tabs-fill {
+  flex: 1;
+}
+
+.tdock-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  height: 34px;
+  padding: 0 10px;
+  background: var(--bg-1);
+  border-bottom: 1px solid var(--line-1);
+  color: var(--fg-2);
+  font-size: 12px;
+}
+
+.tdock-state {
+  padding: 1px 6px;
+  border-radius: var(--pill);
+  background: var(--mint-soft);
+  color: var(--mint);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.tdock-state.off {
+  background: var(--bg-4);
+  color: var(--fg-3);
+}
+
+.tdock-name {
+  color: var(--fg-1);
+}
+
+.tdock-cwd,
+.tdock-title {
+  color: var(--fg-3);
+  max-width: 40%;
+}
+
+/* A narrow dock wraps its instruments into a second row instead of losing them
+   past the edge. */
+@media (max-width: 860px) {
+  .tdock-bar {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 34px;
+    row-gap: 2px;
+    padding: 4px 10px;
+  }
+
+  .tdock-tools {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .tdock-cwd {
+    max-width: 100%;
+  }
+}
+
+.tdock-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.tdock-tools-end {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.tdock-find .input {
+  height: 24px;
+  width: 260px;
+  font-size: 12px;
+}
+
+.tdock-font {
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.tdock-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.tdock-term {
+  position: absolute;
+  inset: 0;
+  padding: 4px 4px 4px 12px;
+}
+
+.tdock-term.off {
+  display: none;
+}
+
+.tdock-term .xterm {
+  height: 100%;
+}
+
+.tdock-term .xterm-viewport {
+  scrollbar-color: var(--bg-5) transparent;
+}
+
+.tdock-empty {
+  display: grid;
+  justify-content: center;
+  align-content: center;
+  gap: 10px;
+  height: 100%;
+  text-align: center;
+  color: var(--fg-2);
+  font-size: 12.5px;
+}
+
+/* ---- search over the workspace ------------------------------------------------------ */
+
+.ws-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 0 10px;
+  border-radius: var(--r-10);
+  border: 1px solid var(--line-2);
+  background: var(--bg-1);
+  color: var(--fg-3);
+}
+
+.ws-search:focus-within {
+  border-color: var(--acc-line);
+  box-shadow: 0 0 0 3px var(--acc-soft);
+}
+
+.ws-search .input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+
+.ws-search button {
+  display: grid;
+  place-items: center;
+  color: var(--fg-3);
+}
+
+.ws-search button:hover {
+  color: var(--fg-0);
+}
+
+.ws-results-head {
+  margin-bottom: 6px;
+  color: var(--fg-4);
+  font-size: 11px;
+}
+
+.ws-hits {
+  gap: 4px;
+  margin-bottom: 10px;
+}
+
+.ws-hit {
+  display: grid;
+  gap: 3px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--r-10);
+  border: 1px solid var(--line-2);
+  background: var(--bg-2);
+  color: var(--fg-1);
+  text-align: left;
+  animation: rise var(--t-2) var(--ease-out);
+}
+
+.ws-hit:hover,
+.ws-hit.active {
+  border-color: var(--line-3);
+  background: var(--bg-3);
+}
+
+.ws-hit-path {
+  color: var(--fg-0);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.ws-hit-crumbs {
+  color: var(--fg-3);
+  font-weight: 400;
+}
+
+.ws-hit-lines {
+  color: var(--fg-4);
+  font-size: 11px;
+}
+
+.ws-hit-snippet mark {
+  color: var(--fg);
+}
+
+.ws-hit-snippet {
+  color: var(--fg-2);
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* The service's shared secrets, listed under a chat's own. */
+.secrets-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 4px 0 2px;
+  color: var(--fg-3);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
