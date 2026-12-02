@@ -117,9 +117,22 @@ impl Shells {
 /// Open a shell in one of the chat's containers: the engine's exec with a TTY, the shell
 /// of the container as a login shell, in the chat's folder when it has one. Whatever the
 /// shell prints from now on is kept and relayed, whoever is looking.
-pub async fn open(engine: &Engine, chat: &str, name: &str) -> Result<Arc<Shell>, String> {
+pub async fn open(
+    engine: &Engine,
+    chat: &str,
+    name: &str,
+    owner: Option<(u32, u32)>,
+) -> Result<Arc<Shell>, String> {
     let full = engine.resolve(chat, name).await?;
     let container = engine.find(chat, name).await?.ok_or("no such container")?;
+    // Only the agent's own container: a shell there belongs to the workspace's owner,
+    // so files made by hand and by the agent keep one uid on any host. A service
+    // container keeps its image's user; root is a sudo away in the workspace image.
+    let user = if container.role == crate::docker::ROLE_WORKSPACE {
+        owner.map(|(uid, gid)| format!("{uid}:{gid}"))
+    } else {
+        None
+    };
     let id = crate::ids::ulid();
     // The shell writes its own pid first, then `exec` puts bash in its place: the pid
     // stays the shell's. Dropping stdin does not end a shell on a TTY — it just waits —
@@ -142,15 +155,24 @@ pub async fn open(engine: &Engine, chat: &str, name: &str) -> Result<Arc<Shell>,
                 ]),
                 // `PROMPT_COMMAND` makes bash say where it is before every prompt (OSC 7), so
                 // the page can show the folder; a shell without bash simply says nothing.
-                env: Some(vec![
-                    // UTF-8, so a typed word in any language stays a word: readline in a
-                    // C locale escapes every byte outside ASCII as \NNN.
-                    "LANG=C.UTF-8".to_string(),
-                    "LC_ALL=C.UTF-8".to_string(),
-                    "TERM=xterm-256color".to_string(),
-                    format!("CHAT_CONTAINER={name}"),
-                    format!("PROMPT_COMMAND={}", prompt_command(name)),
-                ]),
+                env: Some({
+                    let mut env = vec![
+                        // UTF-8, so a typed word in any language stays a word: readline in a
+                        // C locale escapes every byte outside ASCII as \NNN.
+                        "LANG=C.UTF-8".to_string(),
+                        "LC_ALL=C.UTF-8".to_string(),
+                        "TERM=xterm-256color".to_string(),
+                        format!("CHAT_CONTAINER={name}"),
+                        format!("PROMPT_COMMAND={}", prompt_command(name)),
+                    ];
+                    if user.is_some() {
+                        // A numeric uid has no home in a stock image; a login bash in the
+                        // workspace image finds the agent's own.
+                        env.push("HOME=/tmp".to_string());
+                    }
+                    env
+                }),
+                user,
                 working_dir: container
                     .workspace
                     .then(|| crate::docker::WORKSPACE_MOUNT.to_string()),

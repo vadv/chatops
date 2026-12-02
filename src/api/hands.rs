@@ -294,12 +294,12 @@ pub async fn file_upload(
     }
     let ws = app.store.workspace(&id);
     ws.ensure().await.map_err(AppError::internal)?;
-    let (clean, size) = ws
-        .write_bytes(&format!("attachments/{name}"), &bytes, true)
+    let written = ws
+        .write_bytes(&format!("attachments/{name}"), &bytes, true, false)
         .await
         .map_err(AppError::bad_request)?;
     app.memory_changed(&id);
-    Ok(Json(json!({ "path": clean, "size": size })))
+    Ok(Json(json!({ "path": written.path, "size": written.size })))
 }
 
 #[derive(Deserialize, Default)]
@@ -347,10 +347,12 @@ pub async fn file_put(
     }
     let ws = app.store.workspace(&id);
     ws.ensure().await.map_err(AppError::internal)?;
-    let (clean, size) = ws
+    let written = ws
         .write(path, &content, true)
         .await
         .map_err(AppError::bad_request)?;
     app.memory_changed(&id);
-    Ok(Json(json!({ "path": clean, "size": size })))
+    Ok(Json(
+        json!({ "path": written.path, "size": written.size, "md5": written.md5 }),
+    ))
 }

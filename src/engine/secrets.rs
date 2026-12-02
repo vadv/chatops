@@ -166,7 +166,13 @@ impl App {
                         &format!("{}/{}", crate::docker::SECRETS_DIR, secret.meta.name),
                         &secret.value,
                         crate::docker::SECRET_MODE,
-                        None,
+                        // The agent reads its secrets itself: they belong to the
+                        // workspace's owner when the container is its own.
+                        if container.role == crate::docker::ROLE_WORKSPACE {
+                            crate::docker::file_owner(&self.store.workspace_dir(chat))
+                        } else {
+                            None
+                        },
                     )
                     .await;
             }

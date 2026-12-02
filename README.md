@@ -62,6 +62,8 @@ setfacl -R -d -m u:vadv:rwX /var/chatopts
 
 A directory the agent deliberately restricts (`mkdir -m 700`, for a backup with
 keys) stays restricted even so — the agent reads it through its container, as root.
+Building for another architecture (`FROM --platform=linux/arm64 …`) needs the
+emulation once: `docker run --privileged --rm tonistiigi/binfmt --install arm64`.
 
 To work on the frontend:
 
@@ -108,13 +110,22 @@ Each chat owns `chats/<id>/workspace/`, the only disk the agent ever sees (it is
 `/workspace` inside its containers). Its memory lives there too, as `memory/`.
 
 The agent's own container is built from the workspace's `Dockerfile` on first
-use; root inside, internet on, so a missing tool is an `apt-get install` away —
-or a Dockerfile edit and a rebuild, which keeps it. Services (`postgres:17`, your
-own tags) run in the background with volumes and published ports. Commands are
-scripts as written, not one-liners to quote. Everything the service makes carries
-the chat's label; the agent never gets the Docker socket, a host path, a device
-or a capability, and containers run with `no-new-privileges`, bounded memory,
-CPU and processes. Each chat has its own network: containers see each other by
+use; internet on, so a missing tool is an install away — or a Dockerfile edit
+and a rebuild, which keeps it. Work in it runs as `agent`, the owner of the
+workspace files, so what is written inside and what the service writes outside
+share one uid on any host; `sudo -n …` gives root for packages, and
+`container_exec(root=true)` is the explicit way to be root. Services
+(`postgres:17`, your own tags) run in the background with volumes and published
+ports, each with its image's own user and `no-new-privileges` (the agent's
+container leaves that flag off so that sudo can work). Commands are scripts as
+written, not one-liners to quote; `grep` and `tail` on `container_exec` trim what
+reaches the model before any cut. A `container_build(content=…)` one-off writes
+to `build/<tag>.Dockerfile`, never over that Dockerfile itself; a Dockerfile
+excluded by `.dockerignore` still reaches the build. `workspace_write` keeps a file's mode on
+overwrite, takes `executable: true` for scripts, and answers with the md5 of
+what is really on disk. Everything the service makes carries the chat's label;
+the agent never gets the Docker socket, a host path, a device or a capability,
+and containers run with bounded memory, CPU and processes. Each chat has its own network: containers see each other by
 name, nothing else, unless a container is given `internet: true`. In plan mode
 the agent reads and lists, but runs nothing. Deleting a chat removes its
 containers, volumes, networks and images.

@@ -43,7 +43,8 @@ pub async fn create(
         .collect();
     let full = engine.resolve(&id, &name).await.map_err(engine_error)?;
     engine.sweep_shells(&full, &keep).await;
-    let shell = crate::shells::open(&engine, &id, &name)
+    let owner = crate::docker::file_owner(&app.store.workspace_dir(&id));
+    let shell = crate::shells::open(&engine, &id, &name, owner)
         .await
         .map_err(engine_error)?;
     app.shells.insert(shell.clone());

@@ -20,21 +20,27 @@ const MAX_DEPTH: usize = 4;
 pub(crate) const OPAQUE: [&str; 5] = [".git", "node_modules", ".venv", "__pycache__", "target"];
 
 /// What a new workspace starts from: an image with the makings of a shell. The agent
-/// adds what it needs and rebuilds — or, being root in there, installs on the spot.
+/// adds what it needs and rebuilds — or installs on the spot with sudo.
 pub const STARTER_DOCKERFILE: &str = "\
 # The tools of this chat's `workspace` container, and the container is the agent's own:
-# root inside, the chat's folder at /workspace. Two ways to get a tool:
+# the chat's folder at /workspace. Commands run as `agent`, the user that owns the
+# workspace files on the host (CHAT_UID / CHAT_GID come from the service), so what is
+# written inside and what is written outside never fight over uids; `sudo` is root
+# when a package wants it. Two ways to get a tool:
 #   1. right here, then rebuild and replace (it survives a remake of the container):
 #        container_build(tag=\"workspace\")
 #        container_run(name=\"workspace\", image=\"workspace\", replace=true)
 #   2. on the spot, in the running container (lost when it is remade):
-#        container_exec(name=\"workspace\", script=\"apt-get update && apt-get install -y <pkg>\")
-# Build arguments CHAT_UID / CHAT_GID name the owner of the workspace files, should a
-# Dockerfile want a user of its own.
+#        container_exec(name=\"workspace\", script=\"sudo apt-get update && sudo apt-get install -y <pkg>\")
 FROM debian:bookworm-slim
+ARG CHAT_UID=1000
+ARG CHAT_GID=1000
 RUN apt-get update && apt-get install -y --no-install-recommends \\
-        ca-certificates curl git python3 python3-pip jq ripgrep less procps openssh-client \\
-    && rm -rf /var/lib/apt/lists/*
+        ca-certificates curl git python3 python3-pip jq ripgrep less procps openssh-client sudo \\
+    && rm -rf /var/lib/apt/lists/* \\
+    && groupadd -f -g ${CHAT_GID} agent \\
+    && useradd -m -o -u ${CHAT_UID} -g ${CHAT_GID} -s /bin/bash agent \\
+    && echo 'agent ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/agent
 WORKDIR /workspace
 CMD [\"sleep\", \"infinity\"]
 ";
@@ -44,6 +50,14 @@ pub const STARTER_DOCKERIGNORE: &str = "\
 memory
 .git
 ";
+
+/// What a finished write left on disk — read back, not assumed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Written {
+    pub path: String,
+    pub size: usize,
+    pub md5: String,
+}
 
 pub struct Workspace {
     root: PathBuf,
@@ -205,30 +219,26 @@ impl Workspace {
         page(bytes, &path, offset, limit)
     }
 
-    /// Put a text file there (up to 256 KiB). Returns its path and size in bytes.
+    /// Put a text file there (up to 256 KiB). Returns what is really on disk.
     pub async fn write(
         &self,
         rel: &str,
         content: &str,
         overwrite: bool,
-    ) -> Result<(String, usize), String> {
-        if content.len() > MAX_WRITE {
-            return Err(format!(
-                "file is {} KiB; the limit for one write is {}",
-                content.len() >> 10,
-                MAX_WRITE >> 10
-            ));
-        }
-        self.write_bytes(rel, content.as_bytes(), overwrite).await
+    ) -> Result<Written, String> {
+        self.write_bytes(rel, content.as_bytes(), overwrite, false)
+            .await
     }
 
     /// Put bytes there: a text file, or an attachment the operator uploaded (up to 32 MiB).
+    /// An overwritten file keeps the mode it had; `executable` adds the x bits.
     pub async fn write_bytes(
         &self,
         rel: &str,
         bytes: &[u8],
         overwrite: bool,
-    ) -> Result<(String, usize), String> {
+        executable: bool,
+    ) -> Result<Written, String> {
         let limit = if overwrite { MAX_ATTACHMENT } else { MAX_WRITE }.max(MAX_WRITE);
         if bytes.len() > limit {
             return Err(format!(
@@ -238,17 +248,82 @@ impl Workspace {
             ));
         }
         let (path, clean) = self.resolve(rel, true).await?;
+        let mut mode = 0o644;
         match tokio::fs::symlink_metadata(&path).await {
             Ok(_) if !overwrite => {
                 return Err(format!("`{clean}` exists; overwrite=true replaces it"));
             }
             Ok(meta) if !meta.is_file() => return Err(format!("`{clean}` is not a regular file")),
-            Ok(_) => {}
+            Ok(meta) => {
+                // The atomic replace makes a new inode: carry the old file's mode over,
+                // or every write of a script would take its x bits away.
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    mode = meta.permissions().mode() & 0o777;
+                }
+                #[cfg(not(unix))]
+                let _ = meta;
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("`{clean}`: {e}")),
         }
-        atomic_write(&path, bytes).await.map_err(|e| e.message)?;
-        Ok((clean, bytes.len()))
+        if executable {
+            mode |= 0o111;
+        }
+        atomic_write(&path, bytes)
+            .await
+            .map_err(|e| self.explain(e.message))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))
+                .await
+                .map_err(|e| self.explain(format!("`{clean}`: {e}")))?;
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
+        // "Wrote" must mean "it is on disk": read it back and answer with what is there.
+        let on_disk = tokio::fs::read(&path)
+            .await
+            .map_err(|e| self.explain(format!("`{clean}`: {e}")))?;
+        if on_disk != bytes {
+            return Err(format!(
+                "`{clean}` is not what was just written (on disk: {} bytes, md5 {:x}); something changed it underneath — read it again before overwriting",
+                on_disk.len(),
+                md5::compute(&on_disk)
+            ));
+        }
+        Ok(Written {
+            path: clean,
+            size: on_disk.len(),
+            md5: format!("{:x}", md5::compute(&on_disk)),
+        })
+    }
+
+    /// A permission failure here is almost always a uid mismatch: a container wrote
+    /// the path as root and the service is not root. Say the way out, not just EACCES.
+    pub fn explain(&self, message: String) -> String {
+        if !message.contains("Permission denied") {
+            return message;
+        }
+        let owner = {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                std::fs::metadata(&self.root)
+                    .map(|m| format!("{}:{}", m.uid(), m.gid()))
+                    .unwrap_or_default()
+            }
+            #[cfg(not(unix))]
+            {
+                String::new()
+            }
+        };
+        format!(
+            "{message} — the path belongs to another uid (a container wrote it as root). On the host: sudo chown -R {owner} {}; or read it through the container with container_exec",
+            self.root.display()
+        )
     }
 
     /// A file's raw bytes, for download or a look at something that is not text.
@@ -427,9 +502,15 @@ mod tests {
             .await
             .unwrap();
         assert!(dockerfile.starts_with("# The tools of this chat's `workspace` container"));
+        // The agent works as the workspace's owner, with sudo for when root is needed;
+        // the image itself forces no USER — exec decides, so files keep one owner.
         assert!(
-            dockerfile.contains("root inside") && !dockerfile.contains("USER agent"),
-            "the agent is root in its own container"
+            dockerfile.contains("useradd") && dockerfile.contains("NOPASSWD"),
+            "an agent user with sudo: {dockerfile}"
+        );
+        assert!(
+            !dockerfile.contains("\nUSER "),
+            "no forced user in the image"
         );
         assert_eq!(
             tokio::fs::read_to_string(ws.root().join(".dockerignore"))
@@ -503,19 +584,53 @@ mod tests {
         let (_dir, ws) = setup().await;
         let err = ws.write("notes/plan.md", "x", false).await.unwrap_err();
         assert!(err.contains("overwrite=true"), "{err}");
-        assert_eq!(
-            ws.write("notes/plan.md", "x", true).await.unwrap(),
-            ("notes/plan.md".into(), 1)
-        );
-        assert_eq!(
-            ws.write("deep/er/new.txt", "made", false).await.unwrap(),
-            ("deep/er/new.txt".into(), 4)
-        );
+        let w = ws.write("notes/plan.md", "x", true).await.unwrap();
+        assert_eq!((w.path.as_str(), w.size), ("notes/plan.md", 1));
+        // The answer says what is on disk, md5 included.
+        assert_eq!(w.md5, format!("{:x}", md5::compute(b"x")));
+        let w = ws.write("deep/er/new.txt", "made", false).await.unwrap();
+        assert_eq!((w.path.as_str(), w.size), ("deep/er/new.txt", 4));
         let err = ws
             .write("big.txt", &"a".repeat(MAX_WRITE + 1), false)
             .await
             .unwrap_err();
         assert!(err.contains("limit"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn writing_keeps_the_mode_and_can_add_the_x_bits() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, ws) = setup().await;
+        ws.write("notes/run.sh", "#!/bin/sh\n", false)
+            .await
+            .unwrap();
+        let w = ws
+            .write_bytes(
+                "notes/run.sh",
+                "#!/bin/sh\necho hi\n".as_bytes(),
+                true,
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(w.md5.len() == 32);
+        let mode = std::fs::metadata(ws.root().join("notes/run.sh"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o755);
+        // An overwrite of an executable file stays executable without being asked.
+        ws.write("notes/run.sh", "#!/bin/sh\necho again\n", true)
+            .await
+            .unwrap();
+        let mode = std::fs::metadata(ws.root().join("notes/run.sh"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o755);
     }
 
     #[cfg(unix)]
@@ -545,7 +660,7 @@ mod tests {
         assert!(!dir.path().join("x").exists());
         // A plain name with dots in it is a plain name.
         assert_eq!(
-            ws.write("notes.d/v1.2.md", "ok", false).await.unwrap().0,
+            ws.write("notes.d/v1.2.md", "ok", false).await.unwrap().path,
             "notes.d/v1.2.md"
         );
     }

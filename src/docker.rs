@@ -4,7 +4,7 @@
 //! without that label is ever listed or touched.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -623,7 +623,14 @@ impl Engine {
                 init: Some(true),
                 // The engine's own capabilities, so that root inside is root and a stock
                 // image (`postgres` switching to its own user) starts as it should.
-                security_opt: Some(vec!["no-new-privileges:true".to_string()]),
+                // no-new-privileges stays on the services; the agent's own container is the
+                // comfortable one: it works as the workspace's owner and sudo takes it to
+                // root, which the no-new-privileges flag would make impossible.
+                security_opt: Some(if spec.role == ROLE_WORKSPACE {
+                    vec![]
+                } else {
+                    vec!["no-new-privileges:true".to_string()]
+                }),
                 pids_limit: Some(PID_LIMIT),
                 memory: Some(MEMORY_BYTES),
                 // No more swap than memory: nothing to swap to.
@@ -684,7 +691,14 @@ impl Engine {
             let _ = docker.remove_container(&id, Some(options)).await;
         };
         if !spec.secrets.is_empty() {
-            let archive = match secrets_archive(&spec.secrets) {
+            let archive = match secrets_archive(
+                &spec.secrets,
+                if spec.role == ROLE_WORKSPACE {
+                    spec.workspace.as_deref().and_then(file_owner)
+                } else {
+                    None
+                },
+            ) {
                 Ok(bytes) => body_full(Bytes::from(bytes)),
                 Err(e) => {
                     cleanup(self.docker.clone(), created.id.clone()).await;
@@ -867,6 +881,9 @@ impl Engine {
             limit,
             cancel,
             on_output,
+            user,
+            grep,
+            tail,
         } = opts;
         // The pid of what runs, for the kill; the script file, for a script on stdin.
         let token = crate::ids::random(8);
@@ -917,6 +934,11 @@ impl Engine {
                 None,
             ),
         };
+        // A numeric uid has no home of its own in a stock image: /tmp always works;
+        // an explicit env still wins over it.
+        if user.is_some() {
+            env_full.push("HOME=/tmp".to_string());
+        }
         env_full.extend(env.iter().map(|(k, v)| format!("{k}={v}")));
         let exec = self
             .docker
@@ -929,6 +951,7 @@ impl Engine {
                     env: Some(env_full),
                     cmd: Some(cmd),
                     working_dir: workdir.map(str::to_string),
+                    user,
                     ..Default::default()
                 },
             )
@@ -963,6 +986,11 @@ impl Engine {
             StartExecResults::Detached => return Err("the command came back detached".into()),
         };
         let mut text = Tail::new(48 * 1024);
+        // `grep` and `tail` are applied line by line as the output arrives, so a
+        // matching line in the middle of a huge output is not lost to the middle cut.
+        let line_wise = grep.is_some() || tail.is_some();
+        let mut pending: Vec<u8> = Vec::new();
+        let mut last: VecDeque<Vec<u8>> = VecDeque::new();
         let mut cut_short = false;
         let deadline = tokio::time::sleep(limit);
         tokio::pin!(deadline);
@@ -972,7 +1000,34 @@ impl Engine {
                     Some(Ok(chunk)) => {
                         let bytes = chunk.into_bytes();
                         on_output(String::from_utf8_lossy(&bytes).into_owned());
-                        text.push(&bytes);
+                        if !line_wise {
+                            text.push(&bytes);
+                            continue;
+                        }
+                        pending.extend_from_slice(&bytes);
+                        let mut start = 0;
+                        for i in 0..pending.len() {
+                            if pending[i] != b'\n' {
+                                continue;
+                            }
+                            let line = &pending[start..=i];
+                            let keep = grep
+                                .as_ref()
+                                .is_none_or(|re| re.is_match(&String::from_utf8_lossy(line)));
+                            if keep {
+                                match tail {
+                                    Some(n) => {
+                                        last.push_back(line.to_vec());
+                                        if last.len() > n {
+                                            last.pop_front();
+                                        }
+                                    }
+                                    None => text.push(line),
+                                }
+                            }
+                            start = i + 1;
+                        }
+                        pending.drain(..start);
                     }
                     Some(Err(e)) => return Err(format!("the stream from the container broke: {}", why(e))),
                     None => break,
@@ -993,9 +1048,32 @@ impl Engine {
             .await
             .ok()
             .and_then(|s| s.exit_code);
+        if line_wise && !pending.is_empty() {
+            // A last line with no newline is a line too.
+            let keep = grep
+                .as_ref()
+                .is_none_or(|re| re.is_match(&String::from_utf8_lossy(&pending)));
+            if keep {
+                match tail {
+                    Some(n) => {
+                        last.push_back(pending.clone());
+                        if last.len() > n {
+                            last.pop_front();
+                        }
+                    }
+                    None => text.push(&pending),
+                }
+            }
+        }
+        let output = if tail.is_some() {
+            let joined: Vec<u8> = last.into_iter().flatten().collect();
+            String::from_utf8_lossy(&joined).into_owned()
+        } else {
+            text.finish()
+        };
         Ok(ExecOutcome {
             exit_code,
-            output: text.finish(),
+            output,
             cut_short,
         })
     }
@@ -1322,10 +1400,12 @@ impl Engine {
         on_output: &mut (dyn FnMut(String) + Send),
     ) -> Result<String, String> {
         let dir = context.to_path_buf();
-        let tarball =
-            tokio::task::spawn_blocking(move || context_tarball(&dir, &NEVER_IN_AN_IMAGE))
-                .await
-                .map_err(|e| e.to_string())??;
+        let dockerfile_name = dockerfile.to_string();
+        let tarball = tokio::task::spawn_blocking(move || {
+            context_tarball(&dir, &NEVER_IN_AN_IMAGE, &dockerfile_name)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
         let mut args = HashMap::new();
         // A Dockerfile can make a user that owns the workspace files the same way the
         // service does, so files written from inside and outside do not fight over uids.
@@ -1459,6 +1539,14 @@ pub struct ExecOptions<'a> {
     pub limit: Duration,
     pub cancel: &'a CancellationToken,
     pub on_output: &'a mut (dyn FnMut(String) + Send),
+    /// Run as this `uid:gid` instead of the image's default user. The agent's own
+    /// container runs as the owner of the workspace files: on a native Linux host
+    /// root inside would otherwise write root-owned files the service cannot touch.
+    pub user: Option<String>,
+    /// Only the matching lines reach the result; the page still sees everything.
+    pub grep: Option<regex::Regex>,
+    /// Only this many last lines reach the result, counted before any middle cut.
+    pub tail: Option<usize>,
 }
 
 /// An absolute path inside a container, split into its folder and its name; nothing
@@ -1585,9 +1673,13 @@ pub(crate) fn file_owner(path: &Path) -> Option<(u32, u32)> {
 }
 
 /// The chat's secrets as a tarball to unpack under `/run`: a `secrets/` directory of
-/// plain files, root's own and closed to everyone else (0600) — what ssh and the other
-/// picky clients insist on.
-pub fn secrets_archive(secrets: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
+/// plain files, closed to everyone but the owner (0600) — what ssh and the other picky
+/// clients insist on. Root's own, unless the agent works as the workspace's owner:
+/// then the files are theirs, or the agent could not read its own secrets.
+pub fn secrets_archive(
+    secrets: &[(String, Vec<u8>)],
+    owner: Option<(u32, u32)>,
+) -> Result<Vec<u8>, String> {
     let mut archive = tar::Builder::new(Vec::new());
     let mut dir = tar::Header::new_gnu();
     dir.set_entry_type(tar::EntryType::Directory);
@@ -1606,6 +1698,10 @@ pub fn secrets_archive(secrets: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String>
         let mut header = tar::Header::new_gnu();
         header.set_size(bytes.len() as u64);
         header.set_mode(SECRET_MODE);
+        if let Some((uid, gid)) = owner {
+            header.set_uid(u64::from(uid));
+            header.set_gid(u64::from(gid));
+        }
         header.set_cksum();
         archive
             .append_data(&mut header, format!("secrets/{name}"), bytes.as_slice())
@@ -1619,7 +1715,7 @@ pub const NEVER_IN_AN_IMAGE: [&str; 1] = ["memory"];
 
 /// The build context: the directory as the engine expects it, minus what `.dockerignore`
 /// leaves out and what must never travel. Symlinks travel as symlinks; nothing outside the directory is read.
-pub fn context_tarball(dir: &Path, never: &[&str]) -> Result<Vec<u8>, String> {
+pub fn context_tarball(dir: &Path, never: &[&str], dockerfile: &str) -> Result<Vec<u8>, String> {
     let walker = ignore::WalkBuilder::new(dir)
         .standard_filters(false)
         .add_custom_ignore_filename(".dockerignore")
@@ -1627,6 +1723,7 @@ pub fn context_tarball(dir: &Path, never: &[&str]) -> Result<Vec<u8>, String> {
         .build();
     let mut archive = tar::Builder::new(Vec::new());
     let mut total = 0usize;
+    let mut packed = HashSet::new();
     for entry in walker {
         let entry = match entry {
             Ok(entry) => entry,
@@ -1680,10 +1777,56 @@ pub fn context_tarball(dir: &Path, never: &[&str]) -> Result<Vec<u8>, String> {
             header.set_size(meta.len());
             header.set_mode(if is_executable(&meta) { 0o755 } else { 0o644 });
             header.set_cksum();
-            let mut file =
-                std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            if rel == ".dockerignore" {
+                // The engine reads this file too: the Dockerfile must survive it,
+                // or a `*` rule makes a build from build/x.Dockerfile impossible.
+                let mut content =
+                    std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                content.extend_from_slice(format!("\n!{dockerfile}\n!.dockerignore\n").as_bytes());
+                header.set_size(content.len() as u64);
+                header.set_cksum();
+                archive
+                    .append_data(&mut header, &rel, content.as_slice())
+                    .map_err(|e| e.to_string())?;
+            } else {
+                let mut file =
+                    std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                archive
+                    .append_data(&mut header, &rel, &mut file)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        packed.insert(rel);
+    }
+    // The .dockerignore itself travels too, with the Dockerfile excepted — also when
+    // it was leaving itself out.
+    if !packed.contains(".dockerignore") {
+        let path = dir.join(".dockerignore");
+        if path.is_file() {
+            let mut content =
+                std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            content.extend_from_slice(format!("\n!{dockerfile}\n!.dockerignore\n").as_bytes());
+            let mut header = tar::Header::new_gnu();
+            header.set_size(content.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
             archive
-                .append_data(&mut header, &rel, &mut file)
+                .append_data(&mut header, ".dockerignore", content.as_slice())
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    // The Dockerfile itself always travels, even when the .dockerignore leaves it out:
+    // a file excluded by a `*` rule is still the file the build was asked for.
+    if !packed.contains(dockerfile) {
+        let path = dir.join(dockerfile);
+        if path.is_file() {
+            let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let mut header = tar::Header::new_gnu();
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            archive
+                .append_data(&mut header, dockerfile, bytes.as_slice())
                 .map_err(|e| e.to_string())?;
         }
     }
@@ -1693,6 +1836,34 @@ pub fn context_tarball(dir: &Path, never: &[&str]) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_dockerfile_and_the_dockerignore_travel_even_when_excluded() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("ctx");
+        std::fs::create_dir_all(root.join("build")).unwrap();
+        std::fs::write(root.join("Dockerfile"), "FROM alpine\n").unwrap();
+        std::fs::write(root.join("build/probe.Dockerfile"), "FROM alpine\n").unwrap();
+        // A `*` rule leaves out even the file the build was asked for, and the rules file.
+        std::fs::write(root.join(".dockerignore"), "*\n").unwrap();
+        let bytes = context_tarball(&root, &[], "build/probe.Dockerfile").unwrap();
+        let mut archive = tar::Archive::new(bytes.as_slice());
+        let mut names = Vec::new();
+        let mut ignore = String::new();
+        for entry in archive.entries().unwrap() {
+            let mut entry = entry.unwrap();
+            let name = entry.path().unwrap().to_string_lossy().to_string();
+            if name == ".dockerignore" {
+                std::io::Read::read_to_string(&mut entry, &mut ignore).unwrap();
+            }
+            names.push(name);
+        }
+        assert!(
+            names.contains(&"build/probe.Dockerfile".to_string()),
+            "{names:?}"
+        );
+        assert!(ignore.contains("!build/probe.Dockerfile"), "{ignore}");
+    }
 
     #[test]
     fn names_are_lowercased_and_scoped_to_the_chat() {
@@ -1750,10 +1921,13 @@ mod tests {
 
     #[test]
     fn secrets_archive_is_a_directory_of_plain_files() {
-        let bytes = secrets_archive(&[
-            ("pg_password".into(), b"s3cret".to_vec()),
-            ("vpn.conf".into(), b"k=".to_vec()),
-        ])
+        let bytes = secrets_archive(
+            &[
+                ("pg_password".into(), b"s3cret".to_vec()),
+                ("vpn.conf".into(), b"k=".to_vec()),
+            ],
+            None,
+        )
         .unwrap();
         let mut archive = tar::Archive::new(bytes.as_slice());
         let mut names = Vec::new();
@@ -1772,8 +1946,8 @@ mod tests {
                 ("secrets/vpn.conf".into(), 0o600)
             ]
         );
-        assert!(secrets_archive(&[("../x".into(), vec![])]).is_err());
-        assert!(secrets_archive(&[(".ssh".into(), vec![])]).is_err());
+        assert!(secrets_archive(&[("../x".into(), vec![])], None).is_err());
+        assert!(secrets_archive(&[(".ssh".into(), vec![])], None).is_err());
     }
 
     /// An image the engine does not have yet is pulled — the common case for the agent,
@@ -1835,6 +2009,9 @@ mod tests {
                     container,
                     Exec::Line(command),
                     ExecOptions {
+                        user: None,
+                        grep: None,
+                        tail: None,
                         env: &[],
                         workdir: None,
                         limit: Duration::from_secs(20),
@@ -1857,6 +2034,9 @@ mod tests {
                     container,
                     what,
                     ExecOptions {
+                        user: None,
+                        grep: None,
+                        tail: None,
                         env: &[],
                         workdir: None,
                         limit: Duration::from_secs(20),
@@ -2004,6 +2184,9 @@ mod tests {
                 &full,
                 Exec::Line("sleep 310"),
                 ExecOptions {
+                    user: None,
+                    grep: None,
+                    tail: None,
                     env: &[],
                     workdir: None,
                     limit: Duration::from_millis(800),
@@ -2025,6 +2208,9 @@ mod tests {
                 &full,
                 Exec::Line("sleep 400"),
                 ExecOptions {
+                    user: None,
+                    grep: None,
+                    tail: None,
                     env: &[],
                     workdir: None,
                     limit: Duration::from_secs(30),
@@ -2050,6 +2236,9 @@ mod tests {
                 "definitely-not-a-container",
                 Exec::Line("true"),
                 ExecOptions {
+                    user: None,
+                    grep: None,
+                    tail: None,
                     env: &[],
                     workdir: None,
                     limit: Duration::from_secs(5),
@@ -2257,7 +2446,7 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink("../../outside.txt", root.join("scripts/link")).unwrap();
 
-        let bytes = context_tarball(&root, &[]).unwrap();
+        let bytes = context_tarball(&root, &[], "Dockerfile").unwrap();
         let mut archive = tar::Archive::new(bytes.as_slice());
         let mut names = Vec::new();
         for entry in archive.entries().unwrap() {

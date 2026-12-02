@@ -212,7 +212,44 @@ fn pairs(value: Option<&Value>) -> Result<Vec<(String, String)>, String> {
         .collect()
 }
 
-async fn run_exec(ctx: &ToolCtx, engine: &Engine, container: &str, args: &Value) -> ToolResult {
+/// Where a build reads its Dockerfile. `content` with no `dockerfile` is a one-off:
+/// a scratch path of its own, never the workspace's own Dockerfile — that file is
+/// the definition of the agent's container.
+fn build_dockerfile(dockerfile: Option<&str>, tag: &str, has_content: bool) -> String {
+    match dockerfile {
+        Some(d) => d.to_string(),
+        None if has_content => format!("build/{tag}.Dockerfile"),
+        None => "Dockerfile".to_string(),
+    }
+}
+
+/// BuildKit's "no active sessions" on a foreign platform is not the registry being
+/// moody: the builder lacks the emulation. Name the way out instead of a retry.
+fn platform_hint(message: &str, content: Option<&str>) -> String {
+    let platform = content
+        .and_then(|c| c.split("--platform=").nth(1))
+        .and_then(|rest| rest.split([' ', '\n', '"', '\t']).next())
+        .filter(|p| p.starts_with("linux/"))
+        .unwrap_or("");
+    if !platform.is_empty()
+        && (message.contains("no active sessions")
+            || message.contains("failed to resolve source metadata"))
+    {
+        return format!(
+            "{message}\n\nThis is the builder not emulating {platform}, not a registry problem. On the Docker host: docker run --privileged --rm tonistiigi/binfmt --install {}",
+            platform.trim_start_matches("linux/")
+        );
+    }
+    message.to_string()
+}
+
+async fn run_exec(
+    ctx: &ToolCtx,
+    engine: &Engine,
+    container: &str,
+    args: &Value,
+    user: Option<String>,
+) -> ToolResult {
     // One of three things to run; the first two need no quoting beyond JSON itself.
     let what = match (tools::arg(args, "script"), tools::arg(args, "path")) {
         (Some(script), None) => Exec::Script(script),
@@ -231,6 +268,14 @@ async fn run_exec(ctx: &ToolCtx, engine: &Engine, container: &str, args: &Value)
     };
     let env = pairs(args.get("env"))?;
     let workdir = tools::arg(args, "workdir");
+    let grep = match tools::arg(args, "grep") {
+        Some(pattern) => Some(regex::Regex::new(pattern).map_err(|e| format!("`grep`: {e}"))?),
+        None => None,
+    };
+    let tail = args
+        .get("tail")
+        .and_then(Value::as_u64)
+        .map(|n| n.clamp(1, 5000) as usize);
     let started = std::time::Instant::now();
     let out = engine
         .exec(
@@ -242,6 +287,9 @@ async fn run_exec(ctx: &ToolCtx, engine: &Engine, container: &str, args: &Value)
                 limit: Duration::from_secs(seconds),
                 cancel: &ctx.cancel,
                 on_output: &mut |piece| ctx.out.push(piece),
+                user,
+                grep,
+                tail,
             },
         )
         .await?;
@@ -362,7 +410,16 @@ pub fn register(r: &mut Registry) {
                 &[
                     ("path", "string", "Relative to the workspace."),
                     ("content", "string", "The whole file."),
-                    ("overwrite", "boolean", "Replace an existing file."),
+                    (
+                        "overwrite",
+                        "boolean",
+                        "Replace an existing file, keeping its mode.",
+                    ),
+                    (
+                        "executable",
+                        "boolean",
+                        "Give the file its x bits (a script to run).",
+                    ),
                 ],
                 &["path", "content"],
             ),
@@ -374,12 +431,23 @@ pub fn register(r: &mut Registry) {
                 .get("overwrite")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let (clean, size) = workspace_of(&ctx)
+            let executable = args
+                .get("executable")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let written = workspace_of(&ctx)
                 .await?
-                .write(path, content, overwrite)
+                .write_bytes(path, content.as_bytes(), overwrite, executable)
                 .await
                 .map_err(shown)?;
-            Ok(format!("Wrote `{clean}` ({size} bytes)."))
+            // What is on disk, not what was asked: a silent non-write cannot read as success.
+            Ok(format!(
+                "Wrote `{}` ({} bytes, md5 {}){}.",
+                written.path,
+                written.size,
+                written.md5,
+                if executable { ", executable" } else { "" }
+            ))
         },
     );
 
@@ -399,7 +467,7 @@ pub fn register(r: &mut Registry) {
                 obj(&[
                     ("tag", "string", "Name of the image within this chat, e.g. \"workspace\" or \"tools\"."),
                     ("dockerfile", "string", "Path of the Dockerfile in the workspace. Default \"Dockerfile\"."),
-                    ("content", "string", "The Dockerfile to write to `dockerfile` before building."),
+                    ("content", "string", "The Dockerfile to write to `dockerfile` first; with no `dockerfile`, a one-off goes to build/<tag>.Dockerfile — the workspace's own Dockerfile is never replaced."),
                 ], &["tag"]),
             )
         },
@@ -409,15 +477,20 @@ pub fn register(r: &mut Registry) {
                 return Err("`tag` must be 1–64 characters of a-z A-Z 0-9 . _ -, starting with a letter or digit".into());
             }
             let ws = workspace_of(&ctx).await?;
-            let dockerfile = tools::arg(&args, "dockerfile").unwrap_or("Dockerfile");
-            if let Some(content) = tools::arg(&args, "content") {
-                ws.write(dockerfile, content, true).await.map_err(shown)?;
+            let content = tools::arg(&args, "content");
+            // `content` with no `dockerfile` is a one-off probe or a scratch image: it goes
+            // to a scratch file of its own, never over the workspace's own Dockerfile —
+            // that file defines the agent's container and losing it costs the image.
+            let dockerfile = build_dockerfile(tools::arg(&args, "dockerfile"), tag, content.is_some());
+            if let Some(content) = content {
+                ws.write(&dockerfile, content, true).await.map_err(shown)?;
             }
             let engine = engine(&ctx).await?;
             let full = docker::image_tag(&ctx.chat_id, tag);
             let log = engine
-                .build(&ctx.chat_id, tag, ws.root(), dockerfile, &mut |line| ctx.out.push(line))
-                .await?;
+                .build(&ctx.chat_id, tag, ws.root(), &dockerfile, &mut |line| ctx.out.push(line))
+                .await
+                .map_err(|e| platform_hint(&e, content))?;
             let end: String = log.chars().rev().take(2_000).collect::<Vec<_>>().into_iter().rev().collect();
             Ok(format!("Built `{full}`. Run it with container_run(name=…, image=\"{tag}\").\n\nEnd of the build log:\n{end}"))
         },
@@ -557,6 +630,9 @@ pub fn register(r: &mut Registry) {
                     ("timeout_s", "integer", "Seconds to wait before killing it, 1–600. Default 120."),
                     ("workdir", "string", "Directory to run in. The image's own by default."),
                     ("env", "object", "Environment variables for this command only."),
+                    ("root", "boolean", "Only for your own container: run as root instead of the workspace's owner. sudo works too."),
+                    ("grep", "string", "A regex; only the matching lines reach you (the page sees everything)."),
+                    ("tail", "integer", "Only this many last lines reach you, 1–5000. Counted before any cut."),
                 ], &[]),
             )
         },
@@ -567,7 +643,23 @@ pub fn register(r: &mut Registry) {
                 workspace_container(&ctx, &engine).await?;
             }
             let full = engine.resolve(&ctx.chat_id, name).await?;
-            run_exec(&ctx, &engine, &full, &args).await
+            // Your own container works as the owner of the workspace files: what it writes
+            // and what the service writes share one uid, on any host. root: true opts out.
+            let root = args.get("root").and_then(Value::as_bool).unwrap_or(false);
+            // Only the agent's own container: a service keeps its image's user — its
+            // volumes are its own. The workspace's owner rules the workspace alone.
+            let is_workspace = engine
+                .find(&ctx.chat_id, name)
+                .await?
+                .map(|c| c.role == docker::ROLE_WORKSPACE)
+                .unwrap_or(name == WORKSPACE_CONTAINER);
+            let user = if is_workspace && !root {
+                docker::file_owner(&ctx.app.store.workspace_dir(&ctx.chat_id))
+                    .map(|(uid, gid)| format!("{uid}:{gid}"))
+            } else {
+                None
+            };
+            run_exec(&ctx, &engine, &full, &args, user).await
         },
     );
 
@@ -822,10 +914,10 @@ pub fn register(r: &mut Registry) {
                     let (full, clean) = ws.resolve(path, false).await.map_err(shown)?;
                     let bytes = tokio::fs::read(&full)
                         .await
-                        .map_err(|e| format!("`{clean}`: {e}"))?;
+                        .map_err(|e| ws.explain(format!("`{clean}`: {e}")))?;
                     tokio::fs::remove_file(&full)
                         .await
-                        .map_err(|e| format!("`{clean}`: {e}"))?;
+                        .map_err(|e| ws.explain(format!("`{clean}`: {e}")))?;
                     (bytes, Some(clean))
                 }
                 (Some(_), Some(_)) => return Err("give one of `value` or `path`".into()),
@@ -937,7 +1029,8 @@ pub fn prompt_section(policy: &crate::store::ToolPolicy) -> Option<&'static str>
          They see nothing else unless started with `internet: true`; ports are published on the \
          host's `127.0.0.1`.\n\n\
          - `workspace` is your own container: `container_exec(\"workspace\", \"<shell line>\")` runs a \
-         command there. It is built from `workspace/Dockerfile` the first time. A tool it lacks: add \
+         command there, as `agent`, the owner of the workspace files — `sudo -n …` when root \
+         is needed (a package on the spot). The container is built from `workspace/Dockerfile` the first time. A tool it lacks: add \
          it to the Dockerfile, `container_build(tag=\"workspace\")`, then `container_run(name=\"workspace\", \
          image=\"workspace\", replace=true)`.\n\
          - Something long-running: start it in the background inside the container and read its log \
@@ -957,6 +1050,37 @@ pub fn prompt_section(policy: &crate::store::ToolPolicy) -> Option<&'static str>
 mod tests {
     use super::*;
     use crate::engine::App;
+
+    #[test]
+    fn a_one_off_build_never_touches_the_workspaces_own_dockerfile() {
+        assert_eq!(
+            build_dockerfile(None, "tools", true),
+            "build/tools.Dockerfile"
+        );
+        assert_eq!(build_dockerfile(None, "workspace", false), "Dockerfile");
+        assert_eq!(
+            build_dockerfile(Some("build/x.Dockerfile"), "tools", true),
+            "build/x.Dockerfile"
+        );
+    }
+
+    #[test]
+    fn a_foreign_platform_build_failure_names_the_emulation_not_the_registry() {
+        let hinted = platform_hint(
+            "failed to resolve source metadata for docker.io/library/debian:bookworm-slim: no active sessions",
+            Some("FROM --platform=linux/arm64 debian:bookworm-slim\n"),
+        );
+        assert!(
+            hinted.contains("tonistiigi/binfmt --install arm64"),
+            "{hinted}"
+        );
+        assert!(hinted.contains("not a registry problem"));
+        assert_eq!(
+            platform_hint("no active sessions", None),
+            "no active sessions"
+        );
+    }
+
     use crate::{ids, store, tools::ToolCtx};
     use serde_json::json;
     use tokio_util::sync::CancellationToken;
@@ -1148,7 +1272,16 @@ mod tests {
             out.contains("exit code 0") && out.contains("# Plan") && out.contains("writable"),
             "{out}"
         );
-        assert!(out.contains("root"), "root in its own container: {out}");
+        // Not root: the workspace's owner, so writes from inside and outside agree.
+        let (uid, gid) = docker::file_owner(&app.store.workspace_dir(&chat.id)).unwrap();
+        let ids = call(
+            "container_exec",
+            json!({ "name": "workspace", "command": "id -u; id -g" }),
+        )
+        .await
+        .unwrap();
+        assert!(ids.contains(&format!("{uid}")), "uid {uid} in {ids}");
+        assert!(ids.contains(&format!("{gid}")), "gid {gid} in {ids}");
         let written = call(
             "container_exec",
             json!({ "name": "workspace", "command": "echo from-inside > /workspace/inside.txt" }),
@@ -1208,7 +1341,7 @@ mod tests {
         assert!(err.contains("no `/opt/chat/nope`"), "{err}");
 
         // ---- root with the engine's capabilities: a package goes in on the spot
-        let out = call("container_exec", json!({ "name": "workspace", "script": "apt-get update -qq && apt-get install -y -qq tree >/dev/null && tree -L 1 /workspace | head -3", "timeout_s": 300 })).await.unwrap();
+        let out = call("container_exec", json!({ "name": "workspace", "script": "sudo -n apt-get update -qq && sudo -n apt-get install -y -qq tree >/dev/null && tree -L 1 /workspace | head -3", "timeout_s": 300 })).await.unwrap();
         assert!(
             out.contains("exit code 0") && out.contains("/workspace"),
             "{out}"
