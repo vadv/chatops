@@ -253,7 +253,7 @@ impl Tail {
     }
 
     /// The kept text, with a line saying how much was left out.
-    pub fn finish(self) -> String {
+    pub fn finish(&self) -> String {
         let back_from = self
             .total
             .saturating_sub(self.back.len())
@@ -295,6 +295,16 @@ pub struct RunSpec {
     pub volumes: Vec<(String, String)>,
     pub internet: bool,
     pub thread: Option<String>,
+}
+
+/// Everything one build needs, the same for the engine's API and for the CLI fallback.
+struct BuildSpec<'a> {
+    chat: &'a str,
+    tag: &'a str,
+    context: &'a Path,
+    dockerfile: &'a str,
+    args: &'a HashMap<String, String>,
+    labels: &'a HashMap<String, String>,
 }
 
 pub struct Engine {
@@ -1465,36 +1475,137 @@ impl Engine {
             (LABEL_MANAGED.to_string(), "true".to_string()),
             (LABEL_CHAT.to_string(), chat.to_string()),
         ]);
-        let options = q::BuildImageOptionsBuilder::default()
-            .dockerfile(dockerfile)
-            .t(&image_tag(chat, tag))
-            .buildargs(&args)
-            .labels(&tags)
-            // BuildKit: cache mounts and secret mounts in Dockerfiles need it.
-            .version(q::BuilderVersion::BuilderBuildKit)
-            .build();
-        let mut stream =
-            self.docker
-                .build_image(options, None, Some(body_full(Bytes::from(tarball))));
-        let mut log = Tail::new(48 * 1024);
-        let mut seen = HashSet::new();
-        while let Some(item) = stream.next().await {
-            match item {
-                Ok(info) => {
-                    if let Some(err) = info.error_detail {
-                        let mut message = err.message.unwrap_or_else(|| "the build failed".into());
-                        message = message.trim().to_string();
-                        return Err(format!("{message}\n\nLast output:\n{}", log.finish()));
+        // BuildKit on a loaded or freshly restarted engine sometimes answers "no active
+        // sessions" mid-metadata — a transient of its own, on any platform. One retry,
+        // and the failure that remains is the real one.
+        for attempt in 0..2 {
+            let options = q::BuildImageOptionsBuilder::default()
+                .dockerfile(dockerfile)
+                .t(&image_tag(chat, tag))
+                .buildargs(&args)
+                .labels(&tags)
+                // BuildKit: cache mounts and secret mounts in Dockerfiles need it.
+                .version(q::BuilderVersion::BuilderBuildKit)
+                .build();
+            let mut stream = self.docker.build_image(
+                options,
+                None,
+                Some(body_full(Bytes::from(tarball.clone()))),
+            );
+            let mut log = Tail::new(48 * 1024);
+            let mut seen = HashSet::new();
+            let mut failure: Option<String> = None;
+            while let Some(item) = stream.next().await {
+                match item {
+                    Ok(info) => {
+                        if let Some(err) = info.error_detail {
+                            let message = err.message.unwrap_or_else(|| "the build failed".into());
+                            failure = Some(format!(
+                                "{}\n\nLast output:\n{}",
+                                message.trim(),
+                                log.finish()
+                            ));
+                            break;
+                        }
+                        for line in build_lines(info, &mut seen) {
+                            on_output(line.clone());
+                            log.push(line.as_bytes());
+                        }
                     }
-                    for line in build_lines(info, &mut seen) {
-                        on_output(line.clone());
-                        log.push(line.as_bytes());
+                    Err(e) => {
+                        failure = Some(format!("{}\n\nLast output:\n{}", why(e), log.finish()));
+                        break;
                     }
                 }
-                Err(e) => return Err(format!("{}\n\nLast output:\n{}", why(e), log.finish())),
             }
+            let Some(message) = failure else {
+                return Ok(log.finish());
+            };
+            if attempt == 0 && message.contains("no active sessions") {
+                on_output("BuildKit lost its session; trying once more…".to_string());
+                tokio::time::sleep(Duration::from_millis(800)).await;
+                continue;
+            }
+            if message.contains("no active session") {
+                // Docker 28's BuildKit cannot resolve a cold base image's metadata
+                // without a gRPC session, which only the CLI speaks. The engine API
+                // stays the way; on this failure the CLI does the build instead.
+                on_output("This engine's BuildKit cannot fetch the base metadata over the API; building with the docker CLI…".to_string());
+                return self
+                    .build_via_cli(
+                        &BuildSpec {
+                            chat,
+                            tag,
+                            context,
+                            dockerfile,
+                            args: &args,
+                            labels: &tags,
+                        },
+                        on_output,
+                    )
+                    .await;
+            }
+            return Err(message);
         }
-        Ok(log.finish())
+        unreachable!()
+    }
+
+    /// The same build through the host's `docker` CLI: its session handling is what an
+    /// older BuildKit needs for a cold registry lookup. Same context, tag, args, labels.
+    async fn build_via_cli(
+        &self,
+        spec: &BuildSpec<'_>,
+        on_output: &mut (dyn FnMut(String) + Send),
+    ) -> Result<String, String> {
+        let BuildSpec {
+            chat,
+            tag,
+            context,
+            dockerfile,
+            args,
+            labels,
+        } = spec;
+        let mut cmd = tokio::process::Command::new("docker");
+        cmd.arg("build")
+            .arg("--file")
+            // The CLI resolves a relative -f against ITS working directory, not the
+            // context: give it the absolute path or it reads somebody else's Dockerfile.
+            .arg(context.join(dockerfile))
+            .arg("--tag")
+            .arg(image_tag(chat, tag));
+        for (k, v) in args.iter() {
+            cmd.arg("--build-arg").arg(format!("{k}={v}"));
+        }
+        for (k, v) in labels.iter() {
+            cmd.arg("--label").arg(format!("{k}={v}"));
+        }
+        cmd.arg(context);
+        let output = cmd
+            .output()
+            .await
+            .map_err(|e| format!("the docker CLI is not there either: {e}"))?;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        on_output(text.clone());
+        let end: String = text
+            .chars()
+            .rev()
+            .take(2_000)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        if output.status.success() {
+            Ok(end)
+        } else {
+            Err(format!(
+                "the CLI build failed too:
+{end}"
+            ))
+        }
     }
 
     pub async fn images(&self, chat: &str) -> Result<Vec<Image>, String> {
@@ -2039,6 +2150,34 @@ mod tests {
 
     /// Everything above, against a real engine. Off unless `CHAT_DOCKER_TEST=1`: it
     /// needs Docker on this machine and the public image `alpine:3`.
+    /// A cold base image (an old tag, never built on this host) is the case Docker 28's
+    /// BuildKit cannot do over the API: "no active sessions". The CLI fallback must
+    /// carry it. Off unless CHAT_TEST_BUILD_BASE names such a base; a real engine.
+    #[tokio::test]
+    async fn a_cold_base_builds_through_the_cli_fallback() {
+        let Ok(base) = std::env::var("CHAT_TEST_BUILD_BASE") else {
+            return;
+        };
+        let host =
+            std::env::var("DOCKER_HOST").unwrap_or_else(|_| "unix:///var/run/docker.sock".into());
+        let engine = Engine::connect(&host).await.unwrap();
+        let chat = crate::ids::ulid();
+        let dir = tempfile::tempdir().unwrap();
+        let context = dir.path().join("ctx");
+        std::fs::create_dir_all(&context).unwrap();
+        std::fs::write(
+            context.join("Dockerfile"),
+            format!("FROM {base}\nRUN echo cold-ok\n"),
+        )
+        .unwrap();
+        let log = engine
+            .build(&chat, "cold", &context, "Dockerfile", &mut |_| {})
+            .await
+            .unwrap();
+        assert!(!log.is_empty());
+        let _ = engine.remove_image(&image_tag(&chat, "cold")).await;
+    }
+
     #[tokio::test]
     async fn a_real_engine_builds_runs_executes_and_forgets() {
         use crate::ids;
