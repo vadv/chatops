@@ -48,6 +48,21 @@ machine, start with `--data-dir` pointing at it, and it is the same service —
 containers are made again on the engine there when the agent first needs them.
 Nothing is kept elsewhere.
 
+**Deploying on a Linux host** (a systemd unit as an ordinary user, the data directory
+owned by them): remember that root inside a container is root on a native Linux
+Docker host — files the agent writes from its containers arrive root-owned, and
+the service cannot write into them (on macOS, OrbStack maps them to you and hides
+this). Give the data directory a default ACL once, so later root-created files and
+folders stay writable by the service's user:
+
+```sh
+setfacl -R -m u:vadv:rwX /var/chatopts
+setfacl -R -d -m u:vadv:rwX /var/chatopts
+```
+
+A directory the agent deliberately restricts (`mkdir -m 700`, for a backup with
+keys) stays restricted even so — the agent reads it through its container, as root.
+
 To work on the frontend:
 
 ```sh
