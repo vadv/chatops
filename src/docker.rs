@@ -81,6 +81,12 @@ pub fn egress_network(chat: &str) -> String {
     format!("{}-egress", network(chat))
 }
 
+/// The network a published port lives on. The chat's own network is internal and has
+/// no route anywhere; this one exists only when a container asks for a port.
+pub fn publish_network(chat: &str) -> String {
+    format!("{}-pub", network(chat))
+}
+
 pub fn volume_name(chat: &str, name: &str) -> String {
     format!("chat-{}-{name}", slug(chat))
 }
@@ -492,7 +498,7 @@ impl Engine {
                 )),
             }
         }
-        for net in [network(chat), egress_network(chat)] {
+        for net in [network(chat), egress_network(chat), publish_network(chat)] {
             match self.docker.remove_network(&net).await {
                 Ok(()) => done.push(format!("network {net}")),
                 Err(e) if is_not_found(&e) => {}
@@ -563,6 +569,9 @@ impl Engine {
         if spec.internet {
             self.ensure_network(chat, true).await?;
         }
+        if !spec.ports.is_empty() {
+            self.ensure_publish_network(chat).await?;
+        }
 
         let full = container_name(chat, &spec.name);
         let mut mounts = Vec::new();
@@ -619,6 +628,14 @@ impl Engine {
             env: Some(env),
             labels: Some(label_map),
             working_dir: spec.workspace.as_ref().map(|_| WORKSPACE_MOUNT.to_string()),
+            // The binding alone is not enough for every engine: name the ports exposed
+            // too, or a native Docker never assigns the published host port.
+            exposed_ports: (!spec.ports.is_empty()).then(|| {
+                spec.ports
+                    .iter()
+                    .map(|p| format!("{p}/tcp"))
+                    .collect::<Vec<_>>()
+            }),
             host_config: Some(HostConfig {
                 init: Some(true),
                 // The engine's own capabilities, so that root inside is root and a stock
@@ -726,13 +743,21 @@ impl Engine {
                 why_at("starting it", e)
             ));
         }
+        // The other networks join after the start, with a lower claim on the route:
+        // the isolated one for the names, the publishable one for the ports.
+        let mut join = Vec::new();
         if spec.internet {
-            // And the chat's own network, where the others reach it by name. Joining a
-            // network can only fail on an engine bug; the container runs either way.
+            join.push(network(chat));
+        }
+        if !spec.ports.is_empty() {
+            join.push(publish_network(chat));
+        }
+        for net in join {
+            // Joining a network can only fail on an engine bug; the container runs either way.
             let _ = self
                 .docker
                 .connect_network(
-                    &network(chat),
+                    &net,
                     NetworkConnectRequest {
                         container: full.clone(),
                         endpoint_config: Some(EndpointSettings {
@@ -827,13 +852,36 @@ impl Engine {
         }
     }
 
+    /// The networks of a chat. `network(chat)` is **internal**: no default route at
+    /// all, so even a host that NATs everything outbound cannot leak a container on
+    /// it. `publish_network(chat)` carries the published ports (no masquerade);
+    /// `egress_network(chat)` is the way out when a container asks for the internet.
     async fn ensure_network(&self, chat: &str, egress: bool) -> Result<(), String> {
         let name = if egress {
             egress_network(chat)
         } else {
             network(chat)
         };
-        match self.docker.inspect_network(&name, None).await {
+        self.ensure_network_kind(chat, &name, !egress, !egress)
+            .await
+    }
+
+    /// The publishable network: created the first time a container of the chat asks
+    /// for a port. On a host that NATs everything, a container on it may still reach
+    /// out — a published service is a service; the isolated network is the strict one.
+    async fn ensure_publish_network(&self, chat: &str) -> Result<(), String> {
+        self.ensure_network_kind(chat, &publish_network(chat), false, true)
+            .await
+    }
+
+    async fn ensure_network_kind(
+        &self,
+        chat: &str,
+        name: &str,
+        internal: bool,
+        no_masquerade: bool,
+    ) -> Result<(), String> {
+        match self.docker.inspect_network(name, None).await {
             Ok(_) => return Ok(()),
             Err(e) if is_not_found(&e) => {}
             Err(e) => return Err(why(e)),
@@ -843,13 +891,13 @@ impl Engine {
         net_labels.remove(LABEL_ROLE);
         net_labels.insert(LABEL_MANAGED.to_string(), "true".into());
         let request = NetworkCreateRequest {
-            name: name.clone(),
+            name: name.to_string(),
             driver: Some("bridge".to_string()),
             labels: Some(net_labels),
-            // The chat's own network is a bridge without masquerading: its containers see
-            // each other and can publish ports on the host, but reach neither the internet
-            // nor the host's own services — an internal network could not publish ports.
-            options: (!egress).then(|| {
+            internal: internal.then_some(true),
+            // No masquerading where there must be none (the isolated and the publishable
+            // networks); the egress network keeps the NAT — it IS the way out.
+            options: no_masquerade.then(|| {
                 HashMap::from([(
                     "com.docker.network.bridge.enable_ip_masquerade".to_string(),
                     "false".to_string(),

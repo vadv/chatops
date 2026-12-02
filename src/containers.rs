@@ -1377,7 +1377,17 @@ mod tests {
             out.contains("exit code 0") && out.lines().nth(1).is_some_and(|l| l.contains('.')),
             "the service answers to its name: {out}"
         );
-        let out = call("container_exec", json!({ "name": "srv", "command": "wget -qO- -T 3 http://1.1.1.1/ >/dev/null 2>&1 && echo online || echo offline" })).await.unwrap();
+        // No internet unless asked, on ANY host: a container with no published ports
+        // sits on an internal network — no default route at all, so a host that NATs
+        // everything outbound cannot leak it either. (A published service lives on the
+        // publishable network; a host that NATs everything can still carry it out.)
+        call(
+            "container_run",
+            json!({ "name": "isolated", "image": "alpine:3", "command": "sleep 120" }),
+        )
+        .await
+        .unwrap();
+        let out = call("container_exec", json!({ "name": "isolated", "command": "wget -qO- -T 3 http://1.1.1.1/ >/dev/null 2>&1 && echo online || echo offline" })).await.unwrap();
         assert!(out.contains("offline"), "no internet unless asked: {out}");
 
         // ---- listing, logs, lifecycle
@@ -1401,21 +1411,28 @@ mod tests {
                 .unwrap()
                 .contains("stopped")
         );
-        assert!(
-            call("container_list", json!({}))
-                .await
-                .unwrap()
-                .contains("srv\texited")
-        );
+        // A busy engine can show the new state a beat later: wait for it, on either
+        // side of a stop and a start, instead of reading once and hoping.
+        async fn wait_state<F, Fut>(call: &F, what: &str)
+        where
+            F: Fn(&'static str, Value) -> Fut,
+            Fut: std::future::Future<Output = Result<String, String>>,
+        {
+            let mut shown = String::new();
+            for _ in 0..50 {
+                shown = call("container_list", json!({})).await.unwrap();
+                if shown.contains(what) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            panic!("never saw {what}: {shown}");
+        }
+        wait_state(&call, "srv\texited").await;
         call("container_start", json!({ "name": "srv" }))
             .await
             .unwrap();
-        assert!(
-            call("container_list", json!({}))
-                .await
-                .unwrap()
-                .contains("srv\trunning")
-        );
+        wait_state(&call, "srv\trunning").await;
         call("container_remove", json!({ "name": "srv" }))
             .await
             .unwrap();

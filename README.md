@@ -125,8 +125,11 @@ excluded by `.dockerignore` still reaches the build. `workspace_write` keeps a f
 overwrite, takes `executable: true` for scripts, and answers with the md5 of
 what is really on disk. Everything the service makes carries the chat's label;
 the agent never gets the Docker socket, a host path, a device or a capability,
-and containers run with bounded memory, CPU and processes. Each chat has its own network: containers see each other by
-name, nothing else, unless a container is given `internet: true`. In plan mode
+and containers run with bounded memory, CPU and processes. Each chat has its own networks: an internal one with no default
+route at all — the containers see each other by name, and no host NAT can leak
+it — plus a publishable one the moment a port is asked for (on a host that NATs
+everything, a published service may still reach out), and an egress one for a
+container given `internet: true`. In plan mode
 the agent reads and lists, but runs nothing. Deleting a chat removes its
 containers, volumes, networks and images.
 
