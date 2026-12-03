@@ -155,6 +155,8 @@ export interface ThreadMeta {
   chat: string;
   title: string;
   status: ThreadStatus;
+  /** The named server this thread asks; nothing means the service's own endpoint. */
+  provider?: string | null;
   /** What the running turn is busy with; absent when idle. */
   phase?: string | null;
   created: string;

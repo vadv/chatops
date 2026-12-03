@@ -579,9 +579,20 @@ export function ThreadView({ id }: { id: string }) {
               disabled={state.connection !== 'live' && state.blocks.length === 0}
               promptId={chat?.prompt}
               onPromptChange={chat && ((prompt) => api.patchChat(chat.id, { prompt }).catch((err) => toast(messageOf(err), 'error')))}
+              provider={state.meta?.provider}
               model={global.settings?.model}
               contextStamp={state.blocks.at(-1)?.seq ?? 0}
               onModelChange={(model) => api.saveSettings({ model }).catch((err) => toast(messageOf(err), 'error'))}
+              onProviderChange={async (name) => {
+                // Rethrown so the composer can put its chip back: a chip left showing a server
+                // the service refused would be a lie until the page was reloaded.
+                try {
+                  await api.patchThread(id, { provider: name ?? '' });
+                } catch (err) {
+                  toast(messageOf(err), 'error');
+                  throw err;
+                }
+              }}
               canSchedule
               onSent={toBottom}
             />

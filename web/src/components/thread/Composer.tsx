@@ -1,7 +1,7 @@
 // Message input. Enter sends, Shift+Enter breaks the line, Esc stops the running turn.
 // Drafts survive navigation: one per thread, for as long as the tab lives.
 
-import { ArrowUp, CalendarClock, ChevronDown, Check, Cpu, Paperclip, Sparkles, Square, StepForward, X, Zap } from 'lucide-react';
+import { ArrowUp, CalendarClock, ChevronDown, Check, Cpu, Paperclip, Server, Sparkles, Square, StepForward, X, Zap } from 'lucide-react';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { api, messageOf } from '../../lib/api';
 import type { Delivery } from '../../lib/types';
@@ -48,6 +48,18 @@ const IMAGE = /^image\/(jpeg|png|gif|webp)$/i;
 // Enter sends on a keyboard; a touch screen has the send button, Enter makes a new line.
 const COARSE = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
 
+/** Point the thread at a server. The chip changes at once and goes back if the service says
+ * no: a chip showing a choice the service refused is the same lie as a stale one. */
+function pick(
+  name: string | null,
+  onChange: (name: string | null) => Promise<void> | void,
+  previous: string | null,
+  setChoice: (name: string | null) => void,
+) {
+  setChoice(name);
+  void Promise.resolve(onChange(name)).catch(() => setChoice(previous));
+}
+
 export function Composer({
   thread,
   running,
@@ -55,9 +67,11 @@ export function Composer({
   chat,
   promptId,
   model,
+  provider,
   contextStamp,
   onPromptChange,
   onModelChange,
+  onProviderChange,
   canSchedule,
   onSent,
 }: {
@@ -73,6 +87,9 @@ export function Composer({
   contextStamp?: number;
   onPromptChange?: (id: string) => void;
   onModelChange?: (model: string) => void;
+  /** The named server this thread asks, or nothing to follow the service. */
+  provider?: string | null;
+  onProviderChange?: (name: string | null) => void;
   /** When true and something is typed, offer to put it on a schedule instead of sending it. */
   canSchedule?: boolean;
   onSent?: () => void;
@@ -88,6 +105,17 @@ export function Composer({
   const fileInput = useRef<HTMLInputElement>(null);
   // Images stay for the thread, like a draft, until they are sent or removed.
   useEffect(() => setAttached([]), [thread]);
+
+  // Which server this thread asks. Seeded from the thread's own record, so a reload shows
+  // what is really set rather than the service default.
+  const [providerChoice, setProviderChoice] = useState<string | null>(provider ?? null);
+  useEffect(() => setProviderChoice(provider ?? null), [thread, provider]);
+
+  const providers = state.settings?.providers ?? [];
+  const chosen = providers.find((p) => p.name === providerChoice);
+  // The chip has to name the model that will actually answer: a thread pointed at its own
+  // server is not using the service's model, and showing that one would be a lie.
+  const shownModel = chosen?.model?.trim() ? chosen.model : model;
   const prompts = state.prompts;
   const models = state.models;
   const prompt = prompts.find((p) => p.id === promptId);
@@ -286,6 +314,54 @@ export function Composer({
                 ))}
               </Menu>
             )}
+            {providers.length > 0 && onProviderChange && (
+              <Menu
+                label="Server"
+                align="left"
+                drop="up"
+                panelClassName="opt-pop"
+                summary={
+                  <span
+                    className="composer-chip opens"
+                    data-tip={chosen ? `This thread asks ${chosen.name}` : 'Which server answers this thread'}
+                  >
+                    <Server size={12} />
+                    <span className="ellipsis">{chosen ? chosen.name : 'service'}</span>
+                    <ChevronDown size={11} className="chev" />
+                  </span>
+                }
+              >
+                <div className="menu-note">Which server answers this thread. Nothing else changes.</div>
+                <button
+                  type="button"
+                  className={cx('menu-item', !chosen && 'current')}
+                  onClick={() => pick(null, onProviderChange, providerChoice, setProviderChoice)}
+                >
+                  <span className="opt-mark">{!chosen && <Check size={12} />}</span>
+                  <span className="opt-text">
+                    <span className="opt-title">Follow the service</span>
+                  </span>
+                </button>
+                {providers.map((p) => (
+                  <button
+                    key={p.name}
+                    type="button"
+                    className={cx('menu-item', p.name === providerChoice && 'current')}
+                    onClick={() => pick(p.name, onProviderChange, providerChoice, setProviderChoice)}
+                  >
+                    <span className="opt-mark">{p.name === providerChoice && <Check size={12} />}</span>
+                    <span className="opt-text">
+                      <span className="opt-title">{p.name}</span>
+                      <span className="opt-sub mono">
+                        {p.model || 'the service model'}
+                        {p.key_hint ? ` · key ${p.key_hint}` : ' · no key'}
+                      </span>
+                    </span>
+                  </button>
+                ))}
+              </Menu>
+            )}
+
             {model && onModelChange && models.length > 0 && (
               <Menu
                 label="Model"
@@ -295,7 +371,7 @@ export function Composer({
                 summary={
                   <span className="composer-chip opens">
                     <Cpu size={12} />
-                    <span className="ellipsis">{model}</span>
+                    <span className="ellipsis">{shownModel}</span>
                     <ChevronDown size={11} className="chev" />
                   </span>
                 }
@@ -314,7 +390,7 @@ export function Composer({
             {model && !(onModelChange && models.length > 0) && (
               <span className="composer-chip" data-tip="Model">
                 <Cpu size={12} />
-                <span className="ellipsis">{model}</span>
+                <span className="ellipsis">{shownModel}</span>
               </span>
             )}
           </div>

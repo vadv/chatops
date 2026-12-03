@@ -328,6 +328,16 @@ button.chip:hover {
   color: var(--acc);
 }
 
+/* A second line under a menu entry: which model, which key. The detail decides the choice, so
+   it belongs on the entry rather than behind a hover. */
+.menu-item .opt-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-3);
+  font-size: 11.5px;
+}
+
 .menu-item .menu-count {
   margin-left: auto;
   color: var(--fg-4);

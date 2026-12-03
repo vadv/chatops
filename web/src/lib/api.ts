@@ -219,7 +219,8 @@ export const api = {
   stop: (id: string) => call<void>('POST', `/threads/${id}/stop`),
   retry: (id: string) => call<{ queued: boolean; id: string }>('POST', `/threads/${id}/retry`),
   cancelQueued: (id: string, queuedId: string) => call<void>('DELETE', `/threads/${id}/queue/${queuedId}`),
-  patchThread: (id: string, patch: { title?: string; status?: string }) => call<ThreadMeta>('PATCH', `/threads/${id}`, patch),
+  patchThread: (id: string, patch: { title?: string; status?: string; provider?: string }) =>
+    call<ThreadMeta>('PATCH', `/threads/${id}`, patch),
   deleteThread: (id: string) => call<void>('DELETE', `/threads/${id}`),
 
   jobs: () => call<{ jobs: Job[] }>('GET', '/jobs'),
