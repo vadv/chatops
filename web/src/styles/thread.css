@@ -51,6 +51,9 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  /* The view keeps its place by the explicit anchor in ThreadView; the browser's own
+     scroll anchoring would compensate a second time for the same change. */
+  overflow-anchor: none;
 }
 
 .thread-wait {

@@ -149,6 +149,13 @@ export function ThreadView({ id }: { id: string }) {
   const streaming = last !== undefined && !last.complete && (last.kind === 'assistant' || last.kind === 'tool');
   const retryable = !running && last?.kind === 'system' && last.code !== undefined && RETRYABLE.has(last.code);
 
+  // Whether the finished turn's reasoning stays open. Latched ONCE, at the turn's
+  // end, from where the reader then was — never from the scroll position afterwards:
+  // a reasoning block that opens or folds because the reader scrolled moves the very
+  // text under their eyes (this was the "a tick up throws me to the start" bug).
+  const [keepOpen, setKeepOpen] = useState(false);
+  const wasRunning = useRef(false);
+
   const [editing, setEditing] = useState(false);
   /** The reader is away from the bottom while the stream goes on. */
   const [jump, setJump] = useState(false);
@@ -265,6 +272,24 @@ export function ThreadView({ id }: { id: string }) {
     };
   }, [letGo]);
 
+  // The turn ended: if the reader is away up in the reasoning, do not fold it under them.
+  useEffect(() => {
+    if (running) {
+      wasRunning.current = true;
+      return;
+    }
+    if (wasRunning.current) {
+      wasRunning.current = false;
+      setKeepOpen(!stick.current);
+    }
+  }, [running]);
+
+  // Back at the bottom and following again: the finished turn may fold now — the fold
+  // cannot throw the reader anywhere, they are at the end already.
+  useEffect(() => {
+    if (!running && !jump && keepOpen) setKeepOpen(false);
+  }, [running, jump, keepOpen]);
+
   function onScroll() {
     const el = scroller.current;
     if (!el) return;
@@ -300,6 +325,15 @@ export function ThreadView({ id }: { id: string }) {
       </div>
     );
   }
+
+  // The blocks of the turn in play: what came after the message that started it.
+  // Reasoning older than that is history — folded unless the reader opened it by hand.
+  const turnStart = (() => {
+    for (let i = state.blocks.length - 1; i >= 0; i--) {
+      if (state.blocks[i].kind === 'user') return state.blocks[i].seq;
+    }
+    return 0;
+  })();
 
   const older = state.total > state.blocks.length ? state.total - state.blocks.length : 0;
   const empty = state.blocks.length === 0 && queue.length === 0;
@@ -485,8 +519,10 @@ export function ThreadView({ id }: { id: string }) {
                             showThinking={showThinking}
                             liveOutput={state.live}
                             chat={state.meta?.chat}
-                            // The turn over folds the reasoning — unless the reader is up in it.
-                            turnLive={running || jump}
+                            // Only the turn in play: the reader scrolling never reopens
+                            // the reasoning of older turns, and a finished turn folds by the
+                            // latched decision above, not by where the reader scrolls now.
+                            turnLive={b.seq > turnStart && (running || keepOpen)}
                           />
                         </Row>
                       );
