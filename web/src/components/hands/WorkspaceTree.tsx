@@ -20,6 +20,28 @@ function foldersOf(path: string): string[] {
 
 const LOOKS_LIKE_CODE = /Dockerfile|\.sh$|\.py$|\.ya?ml$|\.toml$|\.json$|\.rs$|\.ts$|\.js$/;
 
+/** The listing as a real tree: each path once, a parent right before its children,
+ *  folders before files, siblings by name — whatever order the walk answered in. */
+export function orderTree(entries: WorkspaceEntry[]): WorkspaceEntry[] {
+  const byPath = new Map<string, WorkspaceEntry>();
+  for (const e of entries) if (!byPath.has(e.path)) byPath.set(e.path, e);
+  return [...byPath.values()].sort((a, b) => {
+    const as = a.path.split('/');
+    const bs = b.path.split('/');
+    const n = Math.min(as.length, bs.length);
+    for (let i = 0; i < n; i++) {
+      if (as[i] === bs[i]) continue;
+      // A folder ahead of a file at the same level, then the names.
+      const aDir = i < as.length - 1 || a.dir;
+      const bDir = i < bs.length - 1 || b.dir;
+      if (aDir !== bDir) return aDir ? -1 : 1;
+      return as[i].localeCompare(bs[i], undefined, { sensitivity: 'base' });
+    }
+    // One path contains the other: the parent stands first.
+    return as.length - bs.length;
+  });
+}
+
 /** A snippet with the words that found it marked `**so**` by the API, emphasized here. */
 function Emph({ text }: { text: string }) {
   return <>{text.split('**').map((part, i) => (i % 2 ? <mark key={i}>{part}</mark> : part))}</>;
@@ -116,7 +138,7 @@ export function WorkspaceTree({
 
   const visible = useMemo(
     () =>
-      (entries ?? []).filter((entry) => {
+      orderTree(entries ?? []).filter((entry) => {
         // A collapsed folder hides what is inside it, folders included.
         for (const folder of foldersOf(entry.path)) {
           if (collapsed[folder] && folder !== entry.path) return false;
