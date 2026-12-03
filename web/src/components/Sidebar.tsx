@@ -342,7 +342,7 @@ export function Sidebar({ onHelp }: { onHelp: () => void }) {
           }
         >
           <div className="menu-title">Model provider</div>
-          <div className="menu-note">A thread picks its own server above its composer. This is the one a new thread starts on.</div>
+          <div className="menu-note">What a new thread starts on.</div>
           {(providers?.providers ?? []).map((p) => (
             <div key={p.name} className={cx('menu-item', p.name === providers?.default && 'current')}>
               <span className="opt-mark">{p.name === providers?.default && <Check size={12} />}</span>

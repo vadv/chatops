@@ -16,7 +16,7 @@ export function EmptyThread({ onPick }: { onPick: (text: string) => void }) {
         <MessageSquare size={20} />
       </div>
       <h1>Start a thread</h1>
-      <p>One model session with its own context. It keeps working after you leave this page; close it when you are done with it.</p>
+      <p>It keeps working after you leave this page. Close it when you are done.</p>
       <div className="starters">
         {STARTERS.map(([title, text]) => (
           <button type="button" key={title} className="starter" onClick={() => onPick(text)}>

@@ -294,7 +294,7 @@ export function Composer({
                   </span>
                 }
               >
-                <div className="menu-note">System prompt of this chat, from the next turn on.</div>
+                <div className="menu-note">From the next turn on.</div>
                 {prompts.map((p) => (
                   <button
                     key={p.id}
@@ -399,7 +399,7 @@ export function Composer({
                   </span>
                 }
               >
-                <div className="menu-note">The agent is busy. This message enters:</div>
+                <div className="menu-note">This message enters:</div>
                 {DELIVERY.map(([id, title, desc]) => (
                   <button key={id} type="button" className={cx('menu-item', delivery === id && 'current')} onClick={() => setDelivery(id)}>
                     <span className="opt-mark">{delivery === id && <Check size={12} />}</span>

@@ -139,7 +139,7 @@ export function InjectionForm({
           </div>
         </Field>
       ) : (
-        <Field label="Message to inject" hint="what the thread is asked, as if you had typed it">
+        <Field label="Message to inject" hint="as if you had typed it">
           <textarea
             className="input"
             rows={4}

@@ -203,7 +203,7 @@ impl ProviderConfig {
                     note: None,
                 };
             }
-            let gone = format!("Provider `{name}` is gone from the settings.");
+            let gone = format!("Provider `{name}` no longer exists.");
             return match self.default_provider() {
                 Some(d) => Resolved::Found {
                     provider: d.clone(),

@@ -282,7 +282,7 @@ export function Model() {
         keeps the saved one — only a typed key replaces it, and only an empty one removes it.
       </p>
 
-      {cards.length === 0 && <p className="inline-error">No providers yet. Until there is one, no thread has anything to ask.</p>}
+      {cards.length === 0 && <p className="inline-error">No providers yet — a thread has nothing to ask without one.</p>}
 
       <ul className="provider-rows">
         {cards.map((c) => {
@@ -430,7 +430,7 @@ export function Model() {
               {(c.error || c.models) && (
                 <div className="provider-test">
                   {c.error && <p className="inline-error">{c.error}</p>}
-                  {c.models && c.models.length === 0 && <p className="panel-note">The server answered, and named no models.</p>}
+                  {c.models && c.models.length === 0 && <p className="panel-note">The server named no models.</p>}
                   {c.models && c.models.length > 0 && (
                     <>
                       <p className="panel-note">
