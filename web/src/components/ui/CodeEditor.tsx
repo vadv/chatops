@@ -264,7 +264,14 @@ export function CodeEditor({
     });
     const created = new EditorView({ state, parent: host.current });
     view.current = created;
+    // The window opens with a pop animation and the webfonts land late: measuring only
+    // at birth can leave the CodeMirror thinking its viewport is a few lines tall, so
+    // the document renders cut off with a blank area where the rest should be. Measure
+    // again on the next frame and once the open animation has settled.
+    requestAnimationFrame(() => created.requestMeasure());
+    const settle = window.setTimeout(() => created.requestMeasure(), 260);
     return () => {
+      window.clearTimeout(settle);
       created.destroy();
       view.current = null;
     };
