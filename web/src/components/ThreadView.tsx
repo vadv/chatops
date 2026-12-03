@@ -526,6 +526,7 @@ export function ThreadView({ id }: { id: string }) {
                             // the reasoning of older turns, and a finished turn folds by the
                             // latched decision above, not by where the reader scrolls now.
                             turnLive={b.seq > turnStart && (running || keepOpen)}
+                            turnRunning={running}
                           />
                         </Row>
                       );

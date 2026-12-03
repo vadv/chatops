@@ -462,6 +462,13 @@
     var(--shadow-1);
 }
 
+/* a call the process died on: nothing more will arrive, so it is not waiting */
+.tool.interrupted {
+  box-shadow:
+    inset 3px 0 0 var(--fg-3),
+    var(--shadow-1);
+}
+
 .tool-head {
   display: flex;
   align-items: center;
@@ -516,6 +523,10 @@
 
 .tool.fail .tool-state {
   color: var(--red);
+}
+
+.tool.interrupted .tool-state {
+  color: var(--fg-2);
 }
 
 .tool-head .chev {
