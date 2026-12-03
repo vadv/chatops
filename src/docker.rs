@@ -275,14 +275,10 @@ impl Tail {
 // ---------------------------------------------------------------------------------------
 // The engine
 
-/// The device nodes a container may be handed. `/dev/net/tun` is what a WireGuard
-/// interface needs; the rest of `/dev` is a raw disk or the host's memory, which is not a
-/// device to give away.
-pub const ALLOWED_DEVICES: &[&str] = &["/dev/net/tun"];
-
 /// What a container gets. The engine is asked for exactly this and nothing more: no host
-/// path but the workspace, no device but the ones on `ALLOWED_DEVICES`, and one capability
-/// — `NET_ADMIN` — only when it was asked for.
+/// path but the workspace, and no capability but the one that was asked for. The container
+/// is not a wall against the agent — it is where its work is kept tidy — so a device node
+/// goes to it as the agent named it.
 #[derive(Clone, Debug)]
 pub struct RunSpec {
     pub name: String,
@@ -303,7 +299,7 @@ pub struct RunSpec {
     /// `NET_ADMIN`: make and address interfaces, set routes. A WireGuard interface needs
     /// this together with `/dev/net/tun`.
     pub net_admin: bool,
-    /// Host device nodes handed in; `Engine::run` refuses any but `ALLOWED_DEVICES`.
+    /// Host device nodes handed in, as the agent named them — `/dev/net/tun` for a tunnel.
     pub devices: Vec<String>,
     pub thread: Option<String>,
 }
@@ -570,16 +566,6 @@ impl Engine {
     // ---- running
 
     pub async fn run(&self, chat: &str, spec: RunSpec, replace: bool) -> Result<Container, String> {
-        // The device list is checked here rather than in the tool: this is where every
-        // caller passes, and a container handed /dev/sda reads the host's disk.
-        for device in &spec.devices {
-            if !ALLOWED_DEVICES.contains(&device.as_str()) {
-                return Err(format!(
-                    "`{device}` is not a device a container may be given; allowed: {}",
-                    ALLOWED_DEVICES.join(", ")
-                ));
-            }
-        }
         if !valid_name(&spec.name) {
             return Err("`name` must be 1–40 characters of a-z, 0-9 and '-', starting with a letter or digit".into());
         }

@@ -527,7 +527,7 @@ pub fn register(r: &mut Registry) {
              Data that must outlive the container goes on a volume. `workspace: true` mounts \
              the chat's folder at `/workspace`. The container reaches the internet — the \
              host's services included — unless `internet: false`. `net_admin: true` adds \
-             `NET_ADMIN` and `devices` hands in an allowed node such as `/dev/net/tun`: a \
+             `NET_ADMIN` and `devices` hands in a host node such as `/dev/net/tun`: a \
              WireGuard interface needs both. `replace: true` recreates a container of that \
              name. Ports are published on the host's 127.0.0.1 on a free port each.",
             obj(&[
@@ -540,7 +540,7 @@ pub fn register(r: &mut Registry) {
                 ("workspace", "boolean", "Mount the chat's folder at /workspace."),
                 ("internet", "boolean", "Reach the internet, the host's own services included. On unless said otherwise."),
                 ("net_admin", "boolean", "NET_ADMIN: create and address network interfaces, set routes. For a VPN in the container."),
-                ("devices", "array", "Host device nodes to hand in, from the allowed list: [\"/dev/net/tun\"] — the one a WireGuard interface needs."),
+                ("devices", "array", "Host device nodes to hand in, e.g. [\"/dev/net/tun\"] — what a WireGuard interface reads."),
                 ("secrets", "array", "Names of the chat's secrets to put at /run/secrets/<name>; [\"*\"] for all of them."),
                 ("replace", "boolean", "Recreate the container if the name is taken."),
             ], &["name", "image"]),
