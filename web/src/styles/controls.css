@@ -1036,6 +1036,15 @@ button.chip:hover {
   min-height: 0;
 }
 
+/* CodeMirror's own theme caps the scroller at 60vh for editors sitting in a form, and its
+   generated class has the same weight as the `fill` theme that lifts the cap — so which
+   one wins is a matter of stylesheet order, and a window's editor stopped short of its own
+   footer. This outranks both. */
+.code-editor.fill .cm-scroller {
+  max-height: none;
+  height: 100%;
+}
+
 /* A field's name, with the way into the editor beside it. */
 .field-label-row {
   display: flex;
