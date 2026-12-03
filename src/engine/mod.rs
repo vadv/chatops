@@ -65,10 +65,13 @@ const FALLBACK_PROMPT: &str = "You are a helpful assistant.";
 
 /// Appended to the chat's own system prompt. Explains the parts of the context the
 /// service assembles, and how to reach the rest through tools.
+/// Nothing in here may vary from call to call: this block is the head of the cached prefix
+/// of every request, so one changing byte makes the server re-read the whole prompt. The
+/// wall clock belongs at the end of the request instead, where it costs a few tokens.
 const RUNTIME: &str = "\
 ## Runtime
 
-Now: {now} (UTC). Chat `{chat_id}` — {chat_title}. Thread `{thread_id}` — {thread_title}.
+Chat `{chat_id}` — {chat_title}. Thread `{thread_id}` — {thread_title}.
 
 {mode}
 

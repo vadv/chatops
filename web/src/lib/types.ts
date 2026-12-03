@@ -187,6 +187,8 @@ export interface MemFile {
 export interface Usage {
   input: number | null;
   output: number | null;
+  /** How much of the input the server served from its prefix cache. */
+  cached?: number | null;
 }
 
 export type ThinkingPart = { t: 'thinking'; text: string; ms?: number | null };

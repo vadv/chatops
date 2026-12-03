@@ -426,6 +426,7 @@ pub(super) async fn build_context(
                 blocks: &inner.blocks,
                 digest_upto: inner.meta.digest_upto,
                 budget_tokens: settings.prompt_budget(),
+                now: ids::now_rfc3339(),
             })
         };
         match built.uncovered {
@@ -475,6 +476,7 @@ pub async fn context_report(app: &App, id: &str) -> Result<serde_json::Value, Ap
             blocks: &inner.blocks,
             digest_upto: inner.meta.digest_upto,
             budget_tokens: settings.prompt_budget(),
+            now: ids::now_rfc3339(),
         });
         // The input count of the newest model call, as the model server reported it.
         let reported = inner.blocks.iter().rev().find_map(|b| {
@@ -552,7 +554,6 @@ pub(super) async fn system_prompt(
     };
     let runtime = RUNTIME
         .replace("{mode}", mode)
-        .replace("{now}", &ids::now_rfc3339())
         .replace("{chat_id}", &chat.id)
         .replace("{chat_title}", &chat.title)
         .replace("{thread_id}", &meta.id)
@@ -776,6 +777,38 @@ fn derive_title(inner: &mut Inner) {
 mod tests {
     use super::*;
     use crate::engine::testkit::*;
+
+    /// The wall clock must not sit in the system prompt. That block is the head of the
+    /// cached prefix of every request: one changing second there and the model server
+    /// re-reads the whole prompt — library text, chat note, memory index, digest — on every
+    /// step of every turn, and the operator pays for the entire context each time.
+    #[tokio::test]
+    async fn the_system_prompt_carries_no_clock() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::for_tests(dir.path()).await;
+        let chat = app
+            .store
+            .create_chat_with("Incidents", "default", crate::store::MODE_PLAN, vec![])
+            .await
+            .unwrap();
+        let h = app.create_thread(&chat.id, None).await.unwrap();
+
+        let prompt = system_prompt(&app, &chat, &h.meta()).await;
+        assert!(
+            !prompt.contains("Now:"),
+            "the clock is back in the cached prefix"
+        );
+        // A stamp like `2026-12-03T21:00:00.000Z` always shows up as digit-T-digit.
+        let stamped = prompt
+            .as_bytes()
+            .windows(3)
+            .any(|w| w[1] == b'T' && w[0].is_ascii_digit() && w[2].is_ascii_digit());
+        assert!(!stamped, "a wall-clock stamp sits in the system prompt");
+        assert!(
+            prompt.contains(&h.id),
+            "the thread still says which thread it is"
+        );
+    }
 
     #[tokio::test]
     async fn the_chat_note_follows_the_library_prompt_into_the_system_prompt() {

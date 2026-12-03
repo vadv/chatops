@@ -30,6 +30,10 @@ pub struct Ctx<'a> {
     /// Last block seq already folded into the digest.
     pub digest_upto: u64,
     pub budget_tokens: usize,
+    /// Wall clock for this call. It goes at the end of the request, never in the system
+    /// prompt: a timestamp at the front changes every second, and a changed prefix means
+    /// the server re-reads the whole prompt from scratch on every single call.
+    pub now: String,
 }
 
 pub struct Built {
@@ -68,6 +72,24 @@ pub fn estimate(text: &str) -> usize {
 }
 
 pub fn build(ctx: &Ctx) -> Built {
+    let mut built = assemble(ctx);
+    // The volatile line goes last. Everything before it — system prompt, digest, the whole
+    // transcript — stays byte-identical call after call, which is what lets the server reuse
+    // its prefix cache instead of re-reading tens of thousands of tokens every step.
+    if !ctx.now.is_empty() {
+        let line = format!("[service] Now: {} (UTC).", ctx.now);
+        built.tokens += estimate(&line) + 8;
+        built.tally.system += estimate(&line) + 8;
+        // A system message, not a user one: the operator's own words are what the transcript
+        // shows as theirs, and a service line must not impersonate one. Anything that reads
+        // the request from the end (the mock provider counts tool results back to the last
+        // user turn) keeps working only while the tail is not a user message.
+        built.messages.push(Msg::System(line));
+    }
+    built
+}
+
+fn assemble(ctx: &Ctx) -> Built {
     // A turn starts at every user message; leading service notices join the first turn.
     let mut starts: Vec<usize> = ctx
         .blocks
@@ -473,7 +495,53 @@ mod tests {
             blocks,
             digest_upto: 0,
             budget_tokens: budget,
+            now: String::new(),
         }
+    }
+
+    fn ctx_at<'b>(blocks: &'b [Block], budget: usize, now: &str) -> Ctx<'b> {
+        Ctx {
+            system: "sys".into(),
+            blocks,
+            digest_upto: 0,
+            budget_tokens: budget,
+            now: now.into(),
+        }
+    }
+
+    /// Everything except the closing clock line must be byte-identical between two calls.
+    /// That is what lets a model server reuse its prefix cache: one changing byte near the
+    /// head makes it re-read the whole prompt from scratch on every step of every turn, and
+    /// the operator pays for the entire context each time.
+    #[test]
+    fn only_the_closing_clock_line_moves_between_calls() {
+        let blocks = tool_turn(&[40, 40]);
+        let a = build(&ctx_at(&blocks, 4_096, "2026-12-03T21:00:00+00:00"));
+        let b = build(&ctx_at(&blocks, 4_096, "2026-12-03T21:00:07+00:00"));
+
+        let head = |m: &[Msg]| match m.first() {
+            Some(Msg::System(s)) => s.clone(),
+            other => panic!("no system prompt: {other:?}"),
+        };
+        assert_eq!(
+            head(&a.messages),
+            head(&b.messages),
+            "the head of the cached prefix must not move"
+        );
+
+        let last = |m: &[Msg]| match m.last() {
+            Some(Msg::System(s)) => s.clone(),
+            other => panic!("no closing line: {other:?}"),
+        };
+        let ta = last(&a.messages);
+        let tb = last(&b.messages);
+        assert!(ta.contains("21:00:00"), "{ta}");
+        assert!(tb.contains("21:00:07"), "{tb}");
+
+        // The clock is the only difference, and it sits last: everything before it, the
+        // system prompt and the whole transcript, is the same request byte for byte.
+        let body = |m: &[Msg]| format!("{:?}", &m[..m.len() - 1]);
+        assert_eq!(body(&a.messages), body(&b.messages));
     }
 
     fn roles(messages: &[Msg]) -> Vec<&'static str> {

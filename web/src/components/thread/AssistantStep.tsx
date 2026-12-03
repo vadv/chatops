@@ -21,8 +21,11 @@ function StepMeta({ block }: { block: AssistantBlock }) {
   const bits: string[] = [];
   if (block.stop && block.stop !== 'stop' && block.stop !== 'tool_calls') bits.push(block.stop);
   if (block.ms !== undefined) bits.push(duration(block.ms));
-  const { input, output } = block.usage ?? {};
+  const { input, output, cached } = block.usage ?? {};
   if (input != null || output != null) bits.push(`${input ?? '–'} → ${output ?? '–'} tok`);
+  // How much of the input the server served from its prefix cache. A 0 next to a large input
+  // means the whole prompt was re-read, which is exactly what the operator pays for.
+  if (cached != null) bits.push(`${cached} cached`);
   if (!bits.length) return null;
   return (
     <div className="step-meta">
