@@ -177,6 +177,16 @@ export function Model() {
   }
 
   async function save() {
+    // A row without a name is refused by the service, which can only name a row that has one.
+    // Say which row it is and put the caret in it, rather than pointing at a word on screen.
+    const unnamed = cards.findIndex((c) => !c.name.trim());
+    if (unnamed >= 0) {
+      const field = document.querySelectorAll<HTMLInputElement>('.provider-name')[unnamed];
+      field?.scrollIntoView({ block: 'center' });
+      field?.focus();
+      toast(`Provider ${unnamed + 1} has no name — a thread picks a server by its name.`, 'error');
+      return;
+    }
     for (const c of cards) {
       const body = bodyOf(c.extra_body);
       if (body.error) {
