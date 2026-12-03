@@ -878,6 +878,10 @@
   }
 
   .home-grid {
+    /* Two columns never fit a phone: the right one has a 300px floor, so below about
+       503px the grid kept its width and the hero, the composer and the suggestion pills
+       were cut off mid-word. One column, stacked. */
+    grid-template-columns: 1fr;
     padding: 18px 14px 32px;
   }
 
