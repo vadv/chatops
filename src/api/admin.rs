@@ -339,6 +339,44 @@ mod tests {
     /// model used to leave the composer promising 1M, and the context builder filled
     /// towards a number the server would never accept.
     #[tokio::test]
+    async fn rewriting_the_provider_rows_without_a_key_keeps_the_stored_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::for_tests(dir.path()).await;
+        let mut settings = app.settings().await;
+        settings.providers = vec![ProviderPreset {
+            name: "local".into(),
+            url: "http://192.168.0.10:8080/v1".into(),
+            key: Secret(Some("sk-local-3348".into())),
+            model: "qwen".into(),
+            vision: true,
+            context: None,
+            max_tokens: None,
+        }];
+        app.save_settings(settings).await.unwrap();
+
+        // The operator edits the row's numbers and saves. No key in the payload.
+        let mut p = patch(None, None);
+        p.providers = Some(vec![ProviderPatch {
+            name: "local".into(),
+            url: "http://192.168.0.10:8080/v1".into(),
+            model: "qwen".into(),
+            vision: true,
+            key: None,
+            context: Some(262_144),
+            max_tokens: Some(32_768),
+        }]);
+        let _ = put_settings(State(app.clone()), Json(p)).await.unwrap();
+        let shown = app.settings_api().await;
+        let preset = &shown["providers"][0];
+        assert_eq!(preset["context"], 262_144);
+        assert_eq!(
+            preset["key_hint"],
+            serde_json::json!("…3348"),
+            "saving a row without a key must not eat the stored one: {shown}"
+        );
+    }
+
+    #[tokio::test]
     async fn switching_a_provider_carries_its_window_and_never_invents_one() {
         let dir = tempfile::tempdir().unwrap();
         let app = App::for_tests(dir.path()).await;

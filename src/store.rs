@@ -758,6 +758,17 @@ impl Store {
             }
             meta = with_key;
         }
+        // A named provider's key is dropped by serialization just like the main one, so
+        // without this it would live only in memory: the first restart would leave every
+        // preset pointing at an endpoint it can no longer authenticate to, with nothing on
+        // screen saying the key had gone. The file is 0600 and already holds `llm_key`.
+        if let Some(Value::Array(rows)) = meta.get_mut("providers") {
+            for (row, preset) in rows.iter_mut().zip(&settings.providers) {
+                if let (Some(obj), Some(key)) = (row.as_object_mut(), preset.key.get()) {
+                    obj.insert("key".into(), json!(key));
+                }
+            }
+        }
         let path = self.settings_path();
         self.write_meta(&path, &meta, &body).await?;
         // The file may hold a key: nobody else on the machine needs to read it.
@@ -830,7 +841,7 @@ pub fn sanitize_rel(input: &str) -> Result<PathBuf, AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Secret;
+    use crate::config::{ProviderPreset, Secret};
 
     async fn store() -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();
@@ -992,6 +1003,43 @@ mod tests {
         let back = store.load_settings(Settings::default()).await.unwrap();
         assert_eq!(back.context, 8_192);
         assert!(back.max_tokens < back.context);
+    }
+
+    /// A restart must not quietly disarm a named provider. Preset keys are skipped by
+    /// serialization, so they used to live only in memory: after a restart the preset still
+    /// pointed at its endpoint but could no longer authenticate to it, and nothing on screen
+    /// said the key had gone.
+    #[tokio::test]
+    async fn a_named_providers_key_survives_a_restart() {
+        let (_dir, store) = store().await;
+        let settings = Settings {
+            llm_url: "http://192.168.0.10:8080/v1".into(),
+            model: "qwen".into(),
+            providers: vec![ProviderPreset {
+                name: "local".into(),
+                url: "http://192.168.0.10:8080/v1".into(),
+                key: Secret(Some("sk-local-3348".into())),
+                model: "qwen".into(),
+                vision: true,
+                context: Some(262_144),
+                max_tokens: Some(32_768),
+            }],
+            ..Settings::default()
+        };
+        store.save_settings(&settings).await.unwrap();
+
+        let back = store.load_settings(Settings::default()).await.unwrap();
+        assert_eq!(back.providers[0].context, Some(262_144));
+        assert_eq!(
+            back.providers[0].key.get(),
+            Some("sk-local-3348"),
+            "the preset must still be able to reach its own server"
+        );
+        // In the file, which is 0600 — and still not in any serialization of the struct.
+        assert!(
+            !serde_json::to_string(&back).unwrap().contains("3348"),
+            "the key must not leak into the API"
+        );
     }
 
     #[tokio::test]
