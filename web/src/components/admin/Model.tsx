@@ -48,12 +48,14 @@ export function Model() {
     // service, an edited one keeps the operator's work until they save.
     const clean = key === '' && !dropKey && (draft === null || draft === applied.current) && providers === appliedRows.current;
     if (!clean) return;
-    const rows = (s.providers ?? []).map(({ name, url, model, key_hint, vision }) => ({
+    const rows = (s.providers ?? []).map(({ name, url, model, key_hint, vision, context, max_tokens }) => ({
       name,
       url,
       model,
       key_hint,
       vision,
+      context: context ?? undefined,
+      max_tokens: max_tokens ?? undefined,
     }));
     applied.current = s;
     appliedRows.current = rows;
@@ -396,6 +398,28 @@ export function Model() {
                     placeholder={p.key === undefined && p.key_hint ? `key ${p.key_hint}` : 'key (optional)'}
                     value={p.key ?? ''}
                     onChange={(e) => setRow({ key: e.target.value })}
+                  />
+                  {/* The window belongs to the server, so it travels with the preset: without
+                      it a switch leaves the old number in place and the ctx chip lies. */}
+                  <input
+                    className="input mono"
+                    type="number"
+                    min={1024}
+                    step={1024}
+                    placeholder="context window"
+                    data-tip="What this server really allocates. Applied when you switch to this provider; empty leaves the current number alone."
+                    value={p.context ?? ''}
+                    onChange={(e) => setRow({ context: e.target.value ? Number(e.target.value) : undefined })}
+                  />
+                  <input
+                    className="input mono"
+                    type="number"
+                    min={1}
+                    step={1024}
+                    placeholder="reply cap"
+                    data-tip="Upper bound for one reply on this server."
+                    value={p.max_tokens ?? ''}
+                    onChange={(e) => setRow({ max_tokens: e.target.value ? Number(e.target.value) : undefined })}
                   />
                 </div>
               </div>

@@ -9,6 +9,9 @@ export interface Provider {
   vision: boolean;
   /** The last characters of the stored key; null when there is none. The key itself never reaches the browser. */
   key_hint: string | null;
+  /** The window this server really allocates; null when the preset does not know it. */
+  context: number | null;
+  max_tokens: number | null;
 }
 
 /** A providers-list row as the admin form sends it; an absent key keeps the stored one. */
@@ -18,6 +21,9 @@ export interface ProviderRow {
   model: string;
   key?: string;
   vision?: boolean;
+  /** Absent keeps the stored number, so renaming a row cannot drop its window. */
+  context?: number;
+  max_tokens?: number;
 }
 
 export interface Settings {

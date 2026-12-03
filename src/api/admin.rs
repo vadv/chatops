@@ -83,6 +83,11 @@ pub struct ProviderPatch {
     /// A new key: empty removes the stored one, absent keeps it.
     #[serde(default)]
     pub key: Option<String>,
+    /// Absent keeps the stored number, so editing a row's name never drops its window.
+    #[serde(default)]
+    pub context: Option<usize>,
+    #[serde(default)]
+    pub max_tokens: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -180,6 +185,15 @@ pub async fn put_settings(
             settings.llm_key = preset.key;
         }
         settings.vision = preset.vision;
+        // The window travels with the server it belongs to. Switching from a 1M router to
+        // a 256K local model used to leave the chip promising 1M, and the context builder
+        // filled towards a number the server would never accept.
+        if let Some(c) = preset.context {
+            settings.context = c;
+        }
+        if let Some(m) = preset.max_tokens {
+            settings.max_tokens = m;
+        }
     }
     if let Some(v) = patch.llm_url {
         settings.llm_url = v;
@@ -219,12 +233,15 @@ pub async fn put_settings(
                         .map(|o| o.key.clone())
                         .unwrap_or_default(),
                 };
+                let stored = old.iter().find(|o| o.name == name);
                 ProviderPreset {
                     name,
                     url: r.url,
                     key,
                     model: r.model,
                     vision: r.vision,
+                    context: r.context.or_else(|| stored.and_then(|s| s.context)),
+                    max_tokens: r.max_tokens.or_else(|| stored.and_then(|s| s.max_tokens)),
                 }
             })
             .collect();
@@ -270,6 +287,8 @@ mod tests {
                 key: Secret(Some("sk-router-4f2b50".into())),
                 model: "glm-5.3".into(),
                 vision: true,
+                context: None,
+                max_tokens: None,
             },
             ProviderPreset {
                 name: "local".into(),
@@ -277,6 +296,8 @@ mod tests {
                 key: Secret(None),
                 model: "llama3".into(),
                 vision: false,
+                context: None,
+                max_tokens: None,
             },
         ];
         app.save_settings(settings).await.unwrap();
@@ -311,6 +332,63 @@ mod tests {
         let shown = app.settings_api().await.to_string();
         assert!(shown.contains(r#""key_hint":"…2b50""#), "{shown}");
         assert!(!shown.contains("sk-router-4f2b50"), "{shown}");
+    }
+
+    /// Which server is active decides how much context the agent assembles, so the
+    /// window has to travel with the preset. Switching from a 1M router to a 256K local
+    /// model used to leave the composer promising 1M, and the context builder filled
+    /// towards a number the server would never accept.
+    #[tokio::test]
+    async fn switching_a_provider_carries_its_window_and_never_invents_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::for_tests(dir.path()).await;
+        let mut settings = app.settings().await;
+        settings.llm_url = "https://router.example/v1".into();
+        settings.context = 1_048_576;
+        settings.max_tokens = 131_072;
+        settings.providers = vec![
+            ProviderPreset {
+                name: "big".into(),
+                url: "https://router.example/v1".into(),
+                key: Secret(None),
+                model: "glm".into(),
+                vision: false,
+                context: None,
+                max_tokens: None,
+            },
+            ProviderPreset {
+                name: "local".into(),
+                url: "http://192.168.0.10:8080/v1".into(),
+                key: Secret(None),
+                model: "qwen".into(),
+                vision: true,
+                context: Some(262_144),
+                max_tokens: Some(32_768),
+            },
+        ];
+        app.save_settings(settings).await.unwrap();
+
+        let mut to_local = patch(None, None);
+        to_local.use_provider = Some("local".into());
+        let _ = put_settings(State(app.clone()), Json(to_local))
+            .await
+            .unwrap();
+        let saved = app.settings().await;
+        assert_eq!(saved.context, 262_144, "the window belongs to the server");
+        assert_eq!(saved.max_tokens, 32_768);
+
+        // Back to a preset that knows nothing about its window: the operator's numbers
+        // stay where they are rather than being reset to a default nobody asked for.
+        let mut to_big = patch(None, None);
+        to_big.use_provider = Some("big".into());
+        let _ = put_settings(State(app.clone()), Json(to_big))
+            .await
+            .unwrap();
+        assert_eq!(
+            app.settings().await.context,
+            262_144,
+            "a preset with no known window leaves the number alone"
+        );
     }
 
     #[tokio::test]

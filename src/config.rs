@@ -113,6 +113,14 @@ pub struct ProviderPreset {
     /// This model has eyes of its own.
     #[serde(default)]
     pub vision: bool,
+    /// Context window this server actually allocates. `None` means the preset does not
+    /// know it, and a switch then leaves the operator's number alone rather than making
+    /// one up: a window the server will not honour is worse than no window at all.
+    #[serde(default)]
+    pub context: Option<usize>,
+    /// Upper bound for one reply on this server.
+    #[serde(default)]
+    pub max_tokens: Option<usize>,
 }
 
 /// Runtime settings, editable from the admin UI and stored in `<data>/settings.md`.
