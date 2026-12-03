@@ -3,7 +3,7 @@
 // A key goes in and never comes out. The form never pretends to hold one: it shows the hint the
 // service offers, and an edit that leaves the field empty keeps what is saved.
 
-import { Plus, RefreshCw, Save, Trash2 } from 'lucide-react';
+import { Copy, Plus, RefreshCw, Save, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api, messageOf } from '../../lib/api';
 import { confirm } from '../../lib/confirm';
@@ -69,6 +69,32 @@ const blank = (): Card => ({
   extra_body: '{}',
   images: false,
   mock: false,
+  key: '',
+  dropKey: false,
+  keyHint: null,
+  models: null,
+  error: null,
+  testing: false,
+});
+
+/** A name the list does not already use: a clone that arrived a duplicate would only be refused
+ *  when it was saved, which is the worst moment to learn it. */
+export function copyName(name: string, taken: string[]): string {
+  const base = (name.trim() || 'provider').replace(/ copy( \d+)?$/, '');
+  const held = new Set(taken.map((n) => n.trim()));
+  for (let i = 1; i <= taken.length + 1; i++) {
+    const candidate = i === 1 ? `${base} copy` : `${base} copy ${i}`;
+    if (!held.has(candidate)) return candidate;
+  }
+  return `${base} copy ${taken.length + 1}`;
+}
+
+/** The same server and the same numbers, a name of its own, and no key: the browser never held
+ *  one, and on save the service hands back the key that belongs to the URL. */
+const cloneCard = (c: Card, taken: string[]): Card => ({
+  ...c,
+  id: uid(),
+  name: copyName(c.name, taken),
   key: '',
   dropKey: false,
   keyHint: null,
@@ -161,6 +187,23 @@ export function Model() {
   const patch = (id: string, changes: Partial<Card>) =>
     setForm((f) => ({ ...f, cards: f.cards.map((c) => (c.id === id ? { ...c, ...changes } : c)) }));
 
+  /** A copy lands under its original rather than at the end of the list: the two belong together. */
+  const clone = (id: string) =>
+    setForm((f) => {
+      const at = f.cards.findIndex((x) => x.id === id);
+      if (at < 0) return f;
+      const next = [...f.cards];
+      next.splice(
+        at + 1,
+        0,
+        cloneCard(
+          f.cards[at],
+          f.cards.map((x) => x.name),
+        ),
+      );
+      return { ...f, cards: next };
+    });
+
   async function test(c: Card) {
     const body = bodyOf(c.extra_body);
     if (body.error) {
@@ -244,6 +287,14 @@ export function Model() {
       <ul className="provider-rows">
         {cards.map((c) => {
           const isDefault = c.name.trim() !== '' && c.name.trim() === defaultName;
+          // A row at a URL the service already holds a key for needs none typed: the credential
+          // belongs to the server, not the label, so a clone arrives with it. Say so, or the
+          // operator pastes the same key into one more field. Never the row's own saved self, and
+          // never a server that never had a key to give.
+          const keyFrom =
+            !c.keyHint && !c.key.trim()
+              ? saved?.providers.find((p) => p.name !== c.name.trim() && p.base_url === c.base_url.trim() && p.key_hint)
+              : undefined;
           return (
             <li key={c.id} className={cx('provider-row', isDefault && 'active')}>
               <div className="provider-row-main">
@@ -262,6 +313,7 @@ export function Model() {
                     Make default
                   </Button>
                 )}
+                <IconButton label="Copy this provider into a new row" size="s" icon={<Copy size={13} />} onClick={() => clone(c.id)} />
                 <IconButton
                   label="Ask this server which models it runs"
                   size="s"
@@ -351,7 +403,17 @@ export function Model() {
                 </label>
               </div>
 
-              <Field label="API key" hint={c.keyHint ? `saved · ${c.keyHint}` : 'none saved'} as="div">
+              <Field
+                label="API key"
+                as="div"
+                hint={
+                  c.keyHint
+                    ? `saved · ${c.keyHint}`
+                    : keyFrom
+                      ? `the same server as ${keyFrom.name} — its saved key is used on save`
+                      : 'none saved'
+                }
+              >
                 <div className="row-actions">
                   <input
                     className="input code"
