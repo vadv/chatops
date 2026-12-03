@@ -69,16 +69,19 @@ export interface ToolPolicy {
 }
 
 /** When a message to a busy agent enters the conversation. */
-export type Delivery = 'step' | 'turn' | 'interrupt';
+export type Delivery = 'queue' | 'interrupt';
 
 export interface Queued {
   id: string;
   ts: string;
   text: string;
-  /** `step` (the next step boundary), `turn` (when the agent is free), `interrupt`. */
+  /** `queue` (the default) or `interrupt` (cut the running turn short). */
+
   when?: Delivery;
   /** Set when the message comes from a scheduled injection rather than a person. */
   job?: { id: string; name: string } | null;
+  /** Files it carries, by path under the workspace. */
+  attachments?: string[];
 }
 
 /** A scheduled injection: a message put into a thread on a schedule. */

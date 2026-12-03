@@ -1,7 +1,7 @@
 // Message input. Enter sends, Shift+Enter breaks the line, Esc stops the running turn.
 // Drafts survive navigation: one per thread, for as long as the tab lives.
 
-import { ArrowUp, CalendarClock, ChevronDown, Check, Cpu, Hourglass, Paperclip, Sparkles, Square, StepForward, X, Zap } from 'lucide-react';
+import { ArrowUp, CalendarClock, ChevronDown, Check, Cpu, Paperclip, Sparkles, Square, StepForward, X, Zap } from 'lucide-react';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { api, messageOf } from '../../lib/api';
 import type { Delivery } from '../../lib/types';
@@ -16,22 +16,23 @@ const drafts = new Map<string, string>();
 
 /** What a message to a busy agent can ask for. */
 const DELIVERY: ReadonlyArray<readonly [Delivery, string, string]> = [
-  ['step', 'Next step', 'It joins the conversation at the next step of the running turn.'],
-  ['turn', 'When free', 'It waits until the current turn is over, then starts a new one.'],
-  ['interrupt', 'Interrupt', 'The running turn stops and this message takes the floor at once.'],
+  ['queue', 'Queue', 'It joins the conversation at the next step, after the ones ahead of it.'],
+  ['interrupt', 'Interrupt', 'The running turn stops and this message is the next thing said.'],
 ];
 
 const DELIVERY_ICON: Record<Delivery, ReactNode> = {
-  step: <StepForward size={12} />,
-  turn: <Hourglass size={12} />,
+  queue: <StepForward size={12} />,
   interrupt: <Zap size={12} />,
 };
 
 /** Lets other parts of the page (the empty-thread suggestions) put text in the composer. */
 export const composerFill = new EventTarget();
 
-export function putInComposer(thread: string, text: string) {
-  composerFill.dispatchEvent(new CustomEvent('fill', { detail: text }));
+/** What a fill carries: the text, plus files already sitting in the workspace. */
+type Fill = { text: string; attachments: string[] };
+
+export function putInComposer(thread: string, text: string, attachments: string[] = []) {
+  composerFill.dispatchEvent(new CustomEvent<Fill>('fill', { detail: { text, attachments } }));
   drafts.set(thread, text);
 }
 
@@ -81,8 +82,8 @@ export function Composer({
   const [attached, setAttached] = useState<Pending[]>([]);
   const [uploading, setUploading] = useState(0);
   // How to deliver while the agent is busy; the default is the next step, as always.
-  const [delivery, setDelivery] = useState<Delivery>('step');
-  useEffect(() => setDelivery('step'), [thread]);
+  const [delivery, setDelivery] = useState<Delivery>('queue');
+  useEffect(() => setDelivery('queue'), [thread]);
   const ref = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   // Images stay for the thread, like a draft, until they are sent or removed.
@@ -97,14 +98,39 @@ export function Composer({
 
   useEffect(() => {
     const onFill = (e: Event) => {
-      const detail = (e as CustomEvent<string>).detail;
-      setText(detail);
-      drafts.set(thread, detail);
+      const { text: fill, attachments } = (e as CustomEvent<Fill>).detail;
+
+      setText(fill);
+      drafts.set(thread, fill);
+
       ref.current?.focus();
+      // A message taken back out of the queue carries images that are already in the
+      // workspace. Fetching them back is the difference between "take it back" and
+      // "take the text back and quietly lose the files".
+      if (chat) {
+        for (const path of attachments) {
+          api.workspaceFileRaw(chat, path).then(
+            (blob) =>
+              setAttached((all) =>
+                all.some((a) => a.path === path)
+                  ? all
+                  : [
+                      ...all,
+                      {
+                        path,
+                        name: path.split('/').pop() ?? path,
+                        url: URL.createObjectURL(blob),
+                      },
+                    ],
+              ),
+            (err) => toast(messageOf(err), 'error'),
+          );
+        }
+      }
     };
     composerFill.addEventListener('fill', onFill);
     return () => composerFill.removeEventListener('fill', onFill);
-  }, [thread]);
+  }, [thread, chat]);
 
   function change(value: string) {
     setText(value);

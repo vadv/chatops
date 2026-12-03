@@ -21,6 +21,7 @@ import {
   TriangleAlert,
   User,
   Wrench,
+  Zap,
   ZapOff,
 } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -36,7 +37,7 @@ import { navigate } from '../lib/router';
 import { jobsForThread, useStoreState } from '../lib/store';
 import { resultsByCall, threadStore, useThread } from '../lib/thread';
 import { toast } from '../lib/toasts';
-import type { AssistantBlock, Block, Queued } from '../lib/types';
+import type { AssistantBlock, Block } from '../lib/types';
 import { Markdown } from './Markdown';
 import { Documents, openDocuments } from './hands/Documents';
 import { ShellButton } from './hands/ShellButton';
@@ -45,6 +46,8 @@ import { Injections, openInjections } from './injections/Injections';
 import { AssistantStep } from './thread/AssistantStep';
 import { AttachedImage } from './thread/Attachment';
 import { Composer, putInComposer } from './thread/Composer';
+import { QueueCard } from './thread/QueueCard';
+
 import { EmptyThread } from './thread/EmptyThread';
 import { DigestChip, StatusInstrument } from './thread/Instruments';
 import { Button, Empty, Hamburger, InlineRename, Menu, Modal, PolicyControl, Spinner, policyOf } from './ui';
@@ -56,6 +59,8 @@ const NOTICE_ICON: Record<string, ReactNode> = {
   compaction: <Layers size={11} />,
   stopped: <Square size={10} />,
   interrupted: <ZapOff size={11} />,
+  // A turn cut short for a message is not the same truth as a restart cutting it.
+  cut: <Zap size={11} />,
 };
 
 /** One line of the timeline: a time, a mark on the rail, and what happened. */
@@ -91,23 +96,6 @@ function stepMark(block: AssistantBlock): { mark: string; icon: ReactNode } {
   if (first?.t === 'thinking') return { mark: 'thinking', icon: <Brain size={12} /> };
   if (first?.t === 'tool') return { mark: 'tool', icon: <Wrench size={11} /> };
   return { mark: '', icon: <Sparkles size={12} /> };
-}
-
-function QueuedRow({ item, onCancel }: { item: Queued; onCancel: () => void }) {
-  return (
-    <Row ts={item.ts} kind="user" mark="queued" icon={<Square size={9} />} live>
-      <div className="user-msg ghost">
-        <span className="ghost-tag">
-          queued{item.job ? ` · ${item.job.name}` : ''}
-          {item.when === 'turn' ? ' · when free' : item.when === 'interrupt' ? ' · interrupts' : ''}
-        </span>
-        {item.text}
-        <button type="button" className="ghost-x" onClick={onCancel} aria-label="Withdraw" data-tip="Withdraw">
-          ×
-        </button>
-      </div>
-    </Row>
-  );
 }
 
 function DigestDialog({ open, id, onClose }: { open: boolean; id: string; onClose: () => void }) {
@@ -535,14 +523,6 @@ export function ThreadView({ id }: { id: string }) {
                   }
                 })}
 
-                {queue.map((item) => (
-                  <QueuedRow
-                    key={item.id}
-                    item={item}
-                    onCancel={() => api.cancelQueued(id, item.id).catch((err) => toast(messageOf(err), 'error'))}
-                  />
-                ))}
-
                 {running && !streaming && (
                   <Row ts={last?.ts ?? ''} kind="work" mark="work" icon={<span className="pulse" />} live>
                     <div className="working">
@@ -577,6 +557,19 @@ export function ThreadView({ id }: { id: string }) {
               <TerminalDock chat={state.meta.chat} thread={id} />
             </Suspense>
           )}
+
+          <QueueCard
+            queue={queue}
+            onCancel={(qid) => api.cancelQueued(id, qid).catch((err) => toast(messageOf(err), 'error'))}
+            onWithdraw={(item) => {
+              // Back out of the queue and into the composer, where it can be rewritten.
+              api
+                .cancelQueued(id, item.id)
+                .then(() => putInComposer(id, item.text, item.attachments ?? []))
+
+                .catch((err) => toast(messageOf(err), 'error'));
+            }}
+          />
 
           {!closed && (
             <Composer

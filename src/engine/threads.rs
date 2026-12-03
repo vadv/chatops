@@ -70,6 +70,7 @@ impl App {
                 blocks,
                 queue: queue.into(),
                 cancel: None,
+                stop_reason: None,
                 phase: None,
                 tx,
             }),
@@ -152,7 +153,7 @@ impl App {
         h: &Arc<ThreadHandle>,
         text: String,
     ) -> Result<Posted, AppError> {
-        self.post_message_with(h, text, Vec::new(), crate::store::Delivery::Step)
+        self.post_message_with(h, text, Vec::new(), crate::store::Delivery::Queue)
             .await
     }
 
@@ -222,9 +223,9 @@ impl App {
         if start_turn {
             turn::kick(self.clone(), h.clone());
         } else if when == crate::store::Delivery::Interrupt {
-            // The runner seals what it was writing; the kick loop sees the interrupt
-            // at the front of the queue and gives it the floor right after the stop.
-            self.stop(h);
+            // The runner seals what it was writing and records why it stopped, so the
+            // kick loop hands this message the floor right after the cut.
+            h.request_stop(super::thread::StopReason::Interrupt);
         }
         Ok(posted)
     }
@@ -250,9 +251,7 @@ impl App {
 
     /// Ask the running turn to stop at the first opportunity.
     pub fn stop(&self, h: &ThreadHandle) {
-        if let Some(cancel) = h.cancel_token() {
-            cancel.cancel();
-        }
+        h.request_stop(super::thread::StopReason::User);
     }
 
     pub async fn patch_thread(
@@ -264,9 +263,7 @@ impl App {
         if let Some(status) = status {
             match status.as_str() {
                 CLOSED => {
-                    if let Some(cancel) = h.cancel_token() {
-                        cancel.cancel();
-                    }
+                    h.request_stop(super::thread::StopReason::User);
                     // Let the runner seal what it was writing, then park the thread.
                     let _permit = h.gate.lock().await;
                     let mut inner = h.lock();

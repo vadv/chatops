@@ -12,7 +12,10 @@ pub(crate) fn kick(app: Arc<App>, h: Arc<ThreadHandle>) {
             return;
         }
         loop {
-            let items: Vec<Queued> = take_one(h.as_ref()).into_iter().collect();
+            // Everything waiting starts one turn together. Taking one at a time meant
+            // that a thread coming back after a restart with three undelivered messages
+            // asked the model three separate questions.
+            let items = take_pending(h.as_ref());
             if items.is_empty() {
                 break;
             }
@@ -21,13 +24,10 @@ pub(crate) fn kick(app: Arc<App>, h: Arc<ThreadHandle>) {
             }
             match run_turn(&app, &h).await {
                 Outcome::Done => {}
-                Outcome::Stopped | Outcome::Failed(_) => {
-                    // A message that asked to interrupt takes the floor right after the
-                    // stop it caused; a plain stop leaves the rest waiting, as before.
-                    if !front_is_interrupt(h.as_ref()) {
-                        break;
-                    }
-                }
+                // A message that cut the turn short takes the floor right after the cut
+                // it caused. A plain stop leaves the rest waiting, as before.
+                Outcome::Stopped(StopReason::Interrupt) => {}
+                Outcome::Stopped(StopReason::User) | Outcome::Failed(_) => break,
             }
         }
         app.bus
@@ -38,46 +38,36 @@ pub(crate) fn kick(app: Arc<App>, h: Arc<ThreadHandle>) {
 enum Outcome {
     /// The model gave a final answer; carry on with whatever is queued.
     Done,
-    Stopped,
+    Stopped(StopReason),
+
     Failed(String),
 }
 
-/// The next message waiting to start a turn, if any. Announced as delivered.
-pub(super) fn take_one(h: &ThreadHandle) -> Option<Queued> {
-    let mut inner = h.lock();
-    let item = inner.queue.pop_front();
-    if item.is_some() {
-        let remaining: Vec<Queued> = inner.queue.iter().cloned().collect();
-        emit(&mut inner, "queue", json!({ "queue": remaining }));
-    }
-    item
+/// Say why the turn ended, and hand the reason back to the loop that decides
+/// whether anything runs next.
+async fn stop_outcome(h: &ThreadHandle) -> Outcome {
+    let reason = h.take_stop_reason().unwrap_or(StopReason::User);
+    // A distinct code, not just distinct words: the transcript, the UI and the tests
+    // all key off it, and an interrupt that reported "stopped" was indistinguishable
+    // from the operator pressing Stop.
+    let (code, text) = match reason {
+        StopReason::User => ("stopped", "Stopped by user."),
+        StopReason::Interrupt => ("cut", "Turn cut short for a new message."),
+    };
+    notice(h, code, text).await.ok();
+    Outcome::Stopped(reason)
 }
 
-/// What the front of the queue wants, if it wants the turn cut short.
-fn front_is_interrupt(h: &ThreadHandle) -> bool {
-    h.lock()
-        .queue
-        .front()
-        .is_some_and(|q| q.when == crate::store::Delivery::Interrupt)
-}
-
-/// The messages that asked for a step boundary, for the middle of a turn. The ones
-/// marked "when free" or "interrupt" keep waiting for their own moment, in order.
-pub(super) fn take_all(h: &ThreadHandle) -> Vec<Queued> {
+/// Everything waiting, in the order it arrived, for a step boundary.
+///
+/// Draining by delivery mode used to reorder the conversation: a message typed
+/// later could be taken ahead of one typed earlier, so the transcript order was
+/// not the order the operator typed. One rule now — arrival order.
+pub(super) fn take_pending(h: &ThreadHandle) -> Vec<Queued> {
     let mut inner = h.lock();
-    let mut items = Vec::new();
-    let mut kept = std::collections::VecDeque::new();
-    for q in inner.queue.drain(..) {
-        if q.when == crate::store::Delivery::Step {
-            items.push(q);
-        } else {
-            kept.push_back(q);
-        }
-    }
-    inner.queue = kept;
+    let items: Vec<Queued> = inner.queue.drain(..).collect();
     if !items.is_empty() {
-        let remaining: Vec<Queued> = inner.queue.iter().cloned().collect();
-        emit(&mut inner, "queue", json!({ "queue": remaining }));
+        emit(&mut inner, "queue", json!({ "queue": [] }));
     }
     items
 }
@@ -196,7 +186,8 @@ async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &Cancellation
     loop {
         if !first {
             // Step boundary: messages queued meanwhile can now enter the transcript.
-            let items = take_all(h);
+            let items = take_pending(h);
+
             if let Err(e) = deliver(app, h, items).await {
                 return Outcome::Failed(e.message);
             }
@@ -218,15 +209,11 @@ async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &Cancellation
             }
         };
         if cancel.is_cancelled() {
-            notice(h, "stopped", "Stopped by user.").await.ok();
-            return Outcome::Stopped;
+            return stop_outcome(h).await;
         }
         match step.stop {
             Stop::Failed(message) => return Outcome::Failed(message),
-            Stop::Cancelled => {
-                notice(h, "stopped", "Stopped by user.").await.ok();
-                return Outcome::Stopped;
-            }
+            Stop::Cancelled => return stop_outcome(h).await,
             Stop::Done => {}
         }
         if step.calls.is_empty() {
@@ -243,8 +230,7 @@ async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &Cancellation
             return Outcome::Failed(e.message);
         }
         if cancel.is_cancelled() {
-            notice(h, "stopped", "Stopped by user.").await.ok();
-            return Outcome::Stopped;
+            return stop_outcome(h).await;
         }
     }
 }
@@ -970,8 +956,13 @@ mod tests {
         assert!(h.queue().is_empty());
     }
 
+    /// The invariant that was broken when the queue was drained by delivery mode: a
+    /// message typed later could be taken ahead of one typed earlier, so the
+    /// transcript order was not the order the operator typed. Nothing here mixes
+    /// delivery classes any more, which is the point — this fails the moment anyone
+    /// reintroduces a rule about *which* queued message goes first.
     #[tokio::test]
-    async fn a_message_marked_when_free_waits_for_the_turn_to_end() {
+    async fn queued_messages_enter_the_transcript_in_the_order_they_were_sent() {
         let dir = tempfile::tempdir().unwrap();
         let app = App::for_tests(dir.path()).await;
         let chat = app
@@ -989,29 +980,34 @@ mod tests {
                 .any(|b| b.kind == Kind::Assistant && !b.complete))
             .await
         );
-        let second = app
-            .post_message_with(
-                &h,
-                "when you are free".into(),
-                Vec::new(),
-                crate::store::Delivery::Turn,
-            )
-            .await
-            .unwrap();
-        assert!(second.queued, "a turn is running");
+        for text in ["alpha", "bravo", "charlie"] {
+            app.post_message(&h, text.into()).await.unwrap();
+        }
+        assert_eq!(h.queue().len(), 3, "all three wait behind the running turn");
 
-        // Two turns run to their final answers; the message enters BETWEEN them, never
-        // at a step boundary inside the first one.
-        assert!(wait_until(Duration::from_secs(90), || answered(&h, 2)).await);
-        let blocks = h.blocks();
-        let first_final = blocks.iter().position(is_final).unwrap();
-        let second_user = blocks
-            .iter()
-            .position(|b| b.text() == "when you are free")
-            .unwrap();
         assert!(
-            second_user > first_final,
-            "a when-free message enters after the running turn, not at its step boundary"
+            wait_until(Duration::from_secs(90), || {
+                let blocks = h.blocks();
+                ["alpha", "bravo", "charlie"].iter().all(|t| {
+                    blocks
+                        .iter()
+                        .any(|b| b.kind == Kind::User && b.text() == *t)
+                })
+            })
+            .await,
+            "every queued message eventually enters"
+        );
+        let blocks = h.blocks();
+        let at = |t: &str| {
+            blocks
+                .iter()
+                .position(|b| b.kind == Kind::User && b.text() == t)
+                .unwrap_or(usize::MAX)
+        };
+        let (a, b, c) = (at("alpha"), at("bravo"), at("charlie"));
+        assert!(
+            a < b && b < c,
+            "the transcript keeps the order they were typed in, got {a} {b} {c}"
         );
         assert!(h.queue().is_empty());
     }
@@ -1062,17 +1058,23 @@ mod tests {
             .await
         );
         let blocks = h.blocks();
-        let stopped = blocks
+        let cut = blocks
             .iter()
-            .position(|b| b.kind == Kind::System && b.attrs["code"].as_str() == Some("stopped"))
-            .expect("the first turn was stopped");
+            .position(|b| b.kind == Kind::System && b.attrs["code"].as_str() == Some("cut"))
+            .expect("the first turn was cut short");
+        assert!(
+            !blocks
+                .iter()
+                .any(|b| b.kind == Kind::System && b.attrs["code"].as_str() == Some("stopped")),
+            "an interrupt is not the operator pressing Stop, and must not be recorded as one"
+        );
         let takeover = blocks
             .iter()
             .position(|b| b.text() == "take over now")
             .unwrap();
         assert!(
-            takeover > stopped,
-            "the interrupt lands right after the stop"
+            takeover > cut,
+            "the interrupt lands right after the cut it caused"
         );
         assert!(h.queue().is_empty());
     }
@@ -1150,14 +1152,34 @@ mod tests {
 
             let mut meta = h.meta();
             meta.status = RUNNING.into();
-            let queue = vec![Queued {
-                when: crate::store::Delivery::Step,
-                id: "q1".into(),
-                ts: "2026-11-30T10:00:02.000Z".into(),
-                text: "queued before the crash".into(),
-                job: None,
-                attachments: Vec::new(),
-            }];
+            // Three undelivered messages, the worst case for a crash: they must come
+            // back as one question to the model, not three.
+            let queue = vec![
+                Queued {
+                    when: crate::store::Delivery::Queue,
+                    id: "q1".into(),
+                    ts: "2026-11-30T10:00:02.000Z".into(),
+                    text: "one before the crash".into(),
+                    job: None,
+                    attachments: Vec::new(),
+                },
+                Queued {
+                    when: crate::store::Delivery::Queue,
+                    id: "q2".into(),
+                    ts: "2026-11-30T10:00:03.000Z".into(),
+                    text: "two before the crash".into(),
+                    job: None,
+                    attachments: Vec::new(),
+                },
+                Queued {
+                    when: crate::store::Delivery::Queue,
+                    id: "q3".into(),
+                    ts: "2026-11-30T10:00:04.000Z".into(),
+                    text: "three before the crash".into(),
+                    job: None,
+                    attachments: Vec::new(),
+                },
+            ];
             app.store.write_thread_state(&meta, &queue).await.unwrap();
         }
 
@@ -1174,12 +1196,40 @@ mod tests {
         );
         assert_eq!(h.meta().title, "kept title");
 
-        // The queued message resumes on its own.
-        assert!(wait_until(Duration::from_secs(30), || answered(&h, 1)).await);
+        // All three resume, in the order they were sent, and the model is asked once.
         assert!(
-            h.blocks()
+            wait_until(Duration::from_secs(30), || {
+                let blocks = h.blocks();
+                [
+                    "one before the crash",
+                    "two before the crash",
+                    "three before the crash",
+                ]
                 .iter()
-                .any(|b| b.text() == "queued before the crash")
+                .all(|t| blocks.iter().any(|b| b.text() == *t))
+                    // And wait for the reply: without this the count below is read
+                    // before the model has answered anything.
+                    && blocks.iter().any(is_final)
+            })
+            .await,
+            "every undelivered message enters the transcript"
+        );
+        let blocks = h.blocks();
+        let at = |t: &str| {
+            blocks
+                .iter()
+                .position(|b| b.text() == t)
+                .unwrap_or(usize::MAX)
+        };
+        assert!(
+            at("one before the crash") < at("two before the crash")
+                && at("two before the crash") < at("three before the crash"),
+            "they keep the order they were sent in"
+        );
+        assert_eq!(
+            blocks.iter().filter(|b| is_final(b)).count(),
+            1,
+            "three waiting messages are one turn, not three model calls"
         );
         let (_, disk) = app
             .store

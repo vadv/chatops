@@ -551,7 +551,7 @@ impl App {
                 return Err(AppError::conflict("thread is closed"));
             }
             inner.queue.push_back(Queued {
-                when: crate::store::Delivery::Step,
+                when: crate::store::Delivery::Queue,
                 id: ids::ulid(),
                 ts: ids::now_rfc3339(),
                 text,

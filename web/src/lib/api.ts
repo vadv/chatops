@@ -204,7 +204,7 @@ export const api = {
   blocksBefore: (id: string, before: number, limit = 100) =>
     call<{ blocks: Block[]; has_more: boolean }>('GET', `/threads/${id}/blocks?before=${before}&limit=${limit}`),
   /** `attachments`: files already under the chat's attachments/, by path. */
-  postMessage: (id: string, text: string, attachments: string[] = [], when: Delivery = 'step') =>
+  postMessage: (id: string, text: string, attachments: string[] = [], when: Delivery = 'queue') =>
     call<{ queued: boolean; id: string }>(
       'POST',
       `/threads/${id}/messages`,

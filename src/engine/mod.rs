@@ -51,7 +51,7 @@ mod threads;
 mod turn;
 
 pub use thread::ThreadHandle;
-pub(super) use thread::{Inner, emit, emit_status};
+pub(super) use thread::{Inner, StopReason, emit, emit_status};
 pub use turn::{context_report, human_len};
 
 /// Events buffered per subscriber before it is told to resync.
@@ -498,7 +498,7 @@ mod tests {
             (vec!["/etc/passwd".to_string()], "an absolute path"),
         ] {
             let Err(err) = app
-                .post_message_with(&h, "look".into(), attached, crate::store::Delivery::Step)
+                .post_message_with(&h, "look".into(), attached, crate::store::Delivery::Queue)
                 .await
             else {
                 panic!("{why}: accepted");
@@ -511,7 +511,7 @@ mod tests {
                 &h,
                 "look at this".into(),
                 vec!["attachments/shot.png".to_string(), " ".to_string()],
-                crate::store::Delivery::Step,
+                crate::store::Delivery::Queue,
             )
             .await
             .unwrap();
@@ -526,7 +526,7 @@ mod tests {
         assert_eq!(user.text, "look at this");
         // An empty message with nothing attached is still nothing.
         assert!(
-            app.post_message_with(&h, "  ".into(), vec![], crate::store::Delivery::Step)
+            app.post_message_with(&h, "  ".into(), vec![], crate::store::Delivery::Queue)
                 .await
                 .is_err()
         );

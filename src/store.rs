@@ -136,15 +136,26 @@ pub struct ThreadMeta {
 }
 
 /// When a message sent to a busy agent enters the conversation.
+///
+/// Two verbs, not three modes. There is no "wait until the agent is free" option,
+/// because that is not a choice the operator can make: it is simply what already
+/// happens when the turn ends before the next step boundary. Offering it as a
+/// per-message switch meant offering a setting whose consequences nobody could
+/// predict or check after the fact.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Delivery {
-    /// At the next step boundary of the running turn — the default.
+    /// At the next step boundary, in the order it arrived — the default.
+    ///
+    /// Aliases, not a migration: state files already on disk carry the old names,
+    /// and a queue record that fails to read takes the whole thread down with it,
+    /// because `load_thread` propagates the error. Both old names meant "put it in
+    /// the queue" as far as the operator could tell.
     #[default]
-    Step,
-    /// When the agent is free again: after the current turn is over.
-    Turn,
-    /// Cut the running turn short and take the floor at once.
+    #[serde(alias = "step")]
+    #[serde(alias = "turn")]
+    Queue,
+    /// Cut the running turn short so this message is the next thing said.
     Interrupt,
 }
 
@@ -154,7 +165,9 @@ pub struct Queued {
     pub id: String,
     pub ts: String,
     pub text: String,
-    /// The moment it asked for. Old records predate the field: they are `step`.
+    /// The moment it asked for. Records that predate the field, and records naming
+    /// the removed modes, are all `Queue`.
+
     #[serde(default)]
     pub when: Delivery,
     /// Set when the message comes from a scheduled injection rather than a person.
@@ -843,6 +856,20 @@ mod tests {
         assert_eq!(store.list_prompts().await.len(), 2);
     }
 
+    #[test]
+    fn a_queued_record_naming_a_removed_delivery_mode_still_loads() {
+        // State files on disk predate the two-verb delivery. A record that fails to
+        // read is not a cosmetic problem: load_thread propagates the error, and the
+        // whole thread stops opening.
+        for old in ["step", "turn", "queue"] {
+            let q: Queued = serde_json::from_str(&format!(
+                r#"{{"id":"q1","ts":"2026-11-30T10:00:00.000Z","text":"x","when":"{old}"}}"#
+            ))
+            .unwrap_or_else(|e| panic!("{old}: {e}"));
+            assert_eq!(q.when, Delivery::Queue, "{old} must still load");
+        }
+    }
+
     #[tokio::test]
     async fn thread_state_round_trips_with_queue() {
         let (_dir, store) = store().await;
@@ -861,7 +888,7 @@ mod tests {
         store.create_thread(&meta, "NONCE12345").await.unwrap();
 
         let queue = vec![Queued {
-            when: Delivery::Step,
+            when: Delivery::Queue,
             id: "q1".into(),
             ts: ids::now_rfc3339(),
             text: "also check mem".into(),

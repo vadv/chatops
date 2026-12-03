@@ -783,6 +783,165 @@
   color: var(--fg-3);
 }
 
+/* ---- the queue: what is waiting, and in what order ---------------------------------- */
+
+/* A panel of its own above the composer, not rows loose in the transcript: the
+   transcript is the record, this is the waiting room. */
+.queue-card {
+  margin: 0 28px 6px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-10);
+  background: var(--bg-2);
+  box-shadow: var(--shadow-1);
+  overflow: hidden;
+}
+
+.queue-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  background: none;
+  color: var(--fg-2);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.queue-head:hover {
+  background: var(--bg-1);
+}
+
+.queue-caret {
+  flex: none;
+  color: var(--fg-3);
+  transition: transform var(--t-1) var(--ease);
+}
+
+.queue-caret.open {
+  transform: rotate(90deg);
+}
+
+/* Capped so a long queue cannot push the conversation off screen. */
+.queue-list {
+  max-height: 10rem;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0 4px 4px;
+  list-style: none;
+}
+
+.queue-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 5px 6px;
+  border-radius: var(--r-8);
+}
+
+.queue-item:hover {
+  background: var(--bg-1);
+}
+
+/* Status is an icon, not a colour alone: "next" and "later" have to be
+   distinguishable without relying on two shades of grey. */
+.queue-mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  padding-top: 2px;
+  color: var(--fg-3);
+}
+
+.queue-mark.next {
+  color: var(--acc);
+}
+
+.queue-mark.cuts {
+  color: var(--amber);
+}
+
+.queue-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.queue-text {
+  color: var(--fg-1);
+  overflow-wrap: break-word;
+}
+
+.queue-text em {
+  color: var(--fg-3);
+}
+
+.queue-note,
+.queue-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.queue-tag,
+.queue-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-6);
+  color: var(--fg-3);
+  font-size: 11px;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Revealed on hover, but kept visible while focused — an opacity-0 button is still
+   focusable, and a keyboard user would be typing blind. */
+.queue-actions {
+  display: flex;
+  gap: 2px;
+  flex: none;
+  opacity: 0;
+  transition: opacity var(--t-1) var(--ease);
+}
+
+.queue-item:hover .queue-actions,
+.queue-item:focus-within .queue-actions,
+.queue-actions:focus-within {
+  opacity: 1;
+}
+
+.queue-actions .icon-btn {
+  color: var(--fg-3);
+}
+
+.queue-actions .icon-btn:hover {
+  color: var(--fg-1);
+}
+
+.queue-x {
+  line-height: 1;
+}
+
+.flip {
+  transform: rotate(180deg);
+}
+
+@media (max-width: 600px) {
+  .queue-card {
+    margin-inline: 12px;
+  }
+}
+
 /* ---- composer ----------------------------------------------------------------------- */
 
 .composer {
