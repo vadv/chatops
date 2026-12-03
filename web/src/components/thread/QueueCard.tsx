@@ -1,6 +1,5 @@
 import { useState } from 'react';
-import { ChevronRight, Circle, CircleDot, Clock, Paperclip, Zap } from 'lucide-react';
-
+import { ChevronDown, Clock, CornerUpLeft, Paperclip, Trash2, Zap } from 'lucide-react';
 import type { Queued } from '../../lib/types';
 import { cx } from '../../lib/cx';
 import { Collapsible, IconButton } from '../ui';
@@ -8,17 +7,19 @@ import { Collapsible, IconButton } from '../ui';
 /**
  * What is waiting to be said, in the order it will be said.
  *
- * The shape is borrowed from ZCode's queue card (itself a fork of vercel/ai-elements),
- * because it solves the honest-display problem well: a panel of its own above the
- * composer rather than rows loose in the transcript, a count readable at a glance,
- * status carried by an icon and not by colour alone, and a height cap so twenty waiting
- * messages cannot push the conversation off screen.
+ * It borrows two things from the rest of this app rather than inventing a widget. State
+ * is a bar inset into the left edge, the way a tool card says running / ok / fail — no
+ * extra column, no layout shift. And the rows are the operator's own words, so they wear
+ * the operator's own blue, faintly, the way a sent message does; a queued one is the same
+ * object not yet lit.
  *
- * Two things are done differently. Its row actions are `opacity: 0` until you hover, so
- * a keyboard user can focus a button they cannot see; ours stay visible while focused.
- * And it keeps delivered items, struck through, in the same list — here a delivered
- * message becomes an ordinary transcript row instead, because the transcript is the
- * record and this panel is only the waiting room.
+ * The panel has no frame of its own. It sits on the composer's own gradient, so the two
+ * read as one device: what is waiting, and what you are typing.
+ *
+ * The shape of the list — a count, a fold, a height cap, actions that appear when you get
+ * near them — is borrowed from ZCode's queue panel (a fork of vercel/ai-elements). Its
+ * hover-only actions are `opacity: 0`, which leaves a keyboard user able to focus a button
+ * they cannot see; ours stay visible while focused.
  */
 export function QueueCard({
   queue,
@@ -27,32 +28,32 @@ export function QueueCard({
 }: {
   queue: Queued[];
   onCancel: (id: string) => void;
-  /** Put the text back into the composer to be rewritten. */
   /** Take it out of the queue and back to the person typing. */
   onWithdraw: (item: Queued) => void;
 }) {
   const [open, setOpen] = useState(true);
   if (queue.length === 0) return null;
+  // One message does not need a heading explaining that there is one message.
+  const many = queue.length > 1;
 
   return (
     <section className="queue-card" aria-label={`${queue.length} queued`}>
-      <button type="button" className="queue-head" onClick={() => setOpen(!open)} aria-expanded={open}>
-        <ChevronRight size={12} className={cx('queue-caret', open && 'open')} />
-        <span>
-          {queue.length} {queue.length === 1 ? 'message' : 'messages'} queued
-        </span>
-      </button>
+      {many && (
+        <button type="button" className="queue-head" onClick={() => setOpen(!open)} aria-expanded={open}>
+          <ChevronDown size={12} className={cx('queue-caret', !open && 'closed')} />
+          <span>
+            {queue.length} {queue.length === 1 ? 'message' : 'messages'} queued
+          </span>
+        </button>
+      )}
 
       <Collapsible open={open}>
         <ul className="queue-list">
           {queue.map((item, i) => {
             const cuts = item.when === 'interrupt';
             return (
-              <li key={item.id} className="queue-item">
-                <span className={cx('queue-mark', cuts ? 'cuts' : i === 0 && 'next')}>
-                  {cuts ? <Zap size={11} /> : i === 0 ? <CircleDot size={11} /> : <Circle size={11} />}
-                  <span className="sr-only">{cuts ? 'cuts in front' : i === 0 ? 'next' : 'waiting'}</span>
-                </span>
+              <li key={item.id} className={cx('queue-item', cuts ? 'cuts' : i === 0 ? 'next' : 'later')}>
+                <span className="sr-only">{cuts ? 'cuts in front' : i === 0 ? 'next' : 'waiting'}</span>
 
                 <div className="queue-body">
                   <span className="queue-text">{item.text || <em>no text</em>}</span>
@@ -64,7 +65,7 @@ export function QueueCard({
                         </span>
                       )}
                       {cuts && (
-                        <span className="queue-tag">
+                        <span className="queue-tag cut">
                           <Zap size={10} /> stops the current turn
                         </span>
                       )}
@@ -83,13 +84,8 @@ export function QueueCard({
                 </div>
 
                 <span className="queue-actions">
-                  <IconButton
-                    label="Take it back"
-                    size="s"
-                    icon={<ChevronRight size={12} className="flip" />}
-                    onClick={() => onWithdraw(item)}
-                  />
-                  <IconButton label="Drop it" size="s" danger icon={<span className="queue-x">×</span>} onClick={() => onCancel(item.id)} />
+                  <IconButton label="Take it back" size="s" icon={<CornerUpLeft size={13} />} onClick={() => onWithdraw(item)} />
+                  <IconButton label="Drop it" size="s" danger icon={<Trash2 size={13} />} onClick={() => onCancel(item.id)} />
                 </span>
               </li>
             );

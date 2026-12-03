@@ -783,97 +783,153 @@
   color: var(--fg-3);
 }
 
-/* ---- the queue: what is waiting, and in what order ---------------------------------- */
+/* ---- the queue: the operator's own words, waiting to be said ------------------------ */
 
-/* A panel of its own above the composer, not rows loose in the transcript: the
-   transcript is the record, this is the waiting room. */
+/* No frame of its own. The rows sit on the composer's own gradient, so the tray and the
+   input read as one device rather than two boxes stacked on each other. */
 .queue-card {
-  margin: 0 28px 6px;
-  border: 1px solid var(--line-2);
-  border-radius: var(--r-10);
-  background: var(--bg-2);
-  box-shadow: var(--shadow-1);
-  overflow: hidden;
+  width: 100%;
+  max-width: var(--content);
+  margin: 0 auto;
+  padding: 0 29px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .queue-head {
-  display: flex;
+  display: inline-flex;
+  align-self: flex-start;
   align-items: center;
-  gap: 6px;
-  width: 100%;
-  padding: 7px 10px;
-  border: 0;
+  gap: 4px;
+  margin-left: 3px;
+  padding: 2px 9px 2px 5px;
+  border: 1px solid var(--line-1);
+  border-radius: var(--pill);
   background: none;
-  color: var(--fg-2);
+  color: var(--fg-3);
   font: inherit;
-  font-size: 12.5px;
-  text-align: left;
+  font-size: 11px;
+  letter-spacing: 0.02em;
   cursor: pointer;
+  transition:
+    color var(--t-1) var(--ease),
+    border-color var(--t-1) var(--ease);
 }
 
 .queue-head:hover {
-  background: var(--bg-1);
+  color: var(--fg-2);
+  border-color: var(--line-2);
 }
 
 .queue-caret {
   flex: none;
-  color: var(--fg-3);
   transition: transform var(--t-1) var(--ease);
 }
 
-.queue-caret.open {
-  transform: rotate(90deg);
+.queue-caret.closed {
+  transform: rotate(-90deg);
 }
 
-/* Capped so a long queue cannot push the conversation off screen. */
 .queue-list {
-  max-height: 10rem;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 11rem;
   overflow-y: auto;
   margin: 0;
-  padding: 0 4px 4px;
+  padding: 1px 0 0;
   list-style: none;
 }
 
+/* A queued message is the operator's own words that have not entered the conversation
+   yet, so it is the same bubble as a sent one and simply unlit: less of the blue, a
+   quieter edge. The tail sits at the bottom left, the way a line comes from the person
+   typing rather than from the agent. */
 .queue-item {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 5px 6px;
-  border-radius: var(--r-8);
+  /* A message, not a form field: it hugs a readable measure instead of spanning the
+     page, so a queue of them still reads as things someone typed. */
+  width: fit-content;
+  max-width: min(64ch, 100%);
+  padding: 8px 10px 8px 12px;
+  border: 1px solid color-mix(in oklab, var(--blue) 13%, var(--line-1));
+  border-radius: 4px var(--r-14) var(--r-14) var(--r-14);
+  background: color-mix(in oklab, var(--blue) 4%, var(--bg-2));
+  /* the state is a bar inset in the left edge, the way a tool card says its state:
+     no extra column, nothing shifts as the state changes */
+  box-shadow:
+    inset 3px 0 0 var(--fg-4),
+    var(--shadow-1);
+  animation: rise var(--t-2) var(--ease-out);
+  transition:
+    border-color var(--t-1) var(--ease),
+    background var(--t-1) var(--ease),
+    transform var(--t-1) var(--ease);
 }
 
 .queue-item:hover {
-  background: var(--bg-1);
+  border-color: color-mix(in oklab, var(--blue) 26%, var(--line-2));
+  background: color-mix(in oklab, var(--blue) 7%, var(--bg-2));
+  transform: translateY(-1px);
 }
 
-/* Status is an icon, not a colour alone: "next" and "later" have to be
-   distinguishable without relying on two shades of grey. */
-.queue-mark {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  padding-top: 2px;
-  color: var(--fg-3);
+.queue-item.next {
+  box-shadow:
+    inset 3px 0 0 var(--blue),
+    var(--shadow-1);
+  /* The one that goes next is the one about to be read, so waiting has a direction
+     instead of being a still image. The global reduced-motion guard stops it. */
+  animation:
+    rise var(--t-2) var(--ease-out),
+    queue-breathe 2.6s var(--ease) infinite;
 }
 
-.queue-mark.next {
-  color: var(--acc);
+.queue-item.later {
+  box-shadow:
+    inset 3px 0 0 var(--fg-3),
+    var(--shadow-1);
 }
 
-.queue-mark.cuts {
-  color: var(--amber);
+/* The bar and the edge say "this one cuts"; a whole slab of amber would outshout the
+   notices below it, which are the same kind of fact and are barely tinted at all. */
+.queue-item.cuts {
+  border-color: var(--amber-line);
+  background: color-mix(in oklab, var(--amber) 6%, var(--bg-2));
+  box-shadow:
+    inset 3px 0 0 var(--amber),
+    var(--shadow-1);
+}
+
+@keyframes queue-breathe {
+  0%,
+  100% {
+    box-shadow:
+      inset 3px 0 0 var(--blue),
+      var(--shadow-1);
+  }
+
+  50% {
+    box-shadow:
+      inset 3px 0 0 color-mix(in oklab, var(--blue) 30%, transparent),
+      var(--shadow-1);
+  }
 }
 
 .queue-body {
   display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
   flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
 }
 
 .queue-text {
-  color: var(--fg-1);
+  color: var(--fg-0);
+  font-size: 14px;
+  line-height: 1.5;
   overflow-wrap: break-word;
 }
 
@@ -893,29 +949,40 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 1px 5px;
+  max-width: 100%;
+  padding: 1px 7px;
   border: 1px solid var(--line-2);
-  border-radius: var(--r-6);
+  border-radius: var(--pill);
   color: var(--fg-3);
   font-size: 11px;
-  max-width: 100%;
-  overflow: hidden;
   white-space: nowrap;
+  overflow: hidden;
   text-overflow: ellipsis;
 }
 
-/* Revealed on hover, but kept visible while focused — an opacity-0 button is still
-   focusable, and a keyboard user would be typing blind. */
+/* the same amber the "stopped" notice wears, because it is the same kind of fact */
+.queue-tag.cut {
+  color: var(--amber);
+  border-color: var(--amber-line);
+  background: color-mix(in oklab, var(--amber) 8%, transparent);
+}
+
+.queue-file {
+  background: var(--bg-3);
+}
+
+/* Revealed on hover, but kept visible while focused: an opacity-0 button is still
+   focusable, and a keyboard user would otherwise type blind. Touch has no hover, so
+   there they are always shown. */
 .queue-actions {
   display: flex;
-  gap: 2px;
   flex: none;
+  gap: 2px;
   opacity: 0;
   transition: opacity var(--t-1) var(--ease);
 }
 
 .queue-item:hover .queue-actions,
-.queue-item:focus-within .queue-actions,
 .queue-actions:focus-within {
   opacity: 1;
 }
@@ -928,17 +995,15 @@
   color: var(--fg-1);
 }
 
-.queue-x {
-  line-height: 1;
+@media (hover: none) {
+  .queue-actions {
+    opacity: 1;
+  }
 }
 
-.flip {
-  transform: rotate(180deg);
-}
-
-@media (max-width: 600px) {
+@media (max-width: 860px) {
   .queue-card {
-    margin-inline: 12px;
+    padding-inline: 13px;
   }
 }
 
