@@ -1058,6 +1058,24 @@
   }
 }
 
+/* Below a phone's width the call's arguments share their row with the duration and the
+   state and get about sixty pixels left — unreadable. They take a line of their own. */
+@media (max-width: 600px) {
+  .tool-head {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .tool-hint {
+    flex: 1 1 100%;
+    order: 9;
+  }
+
+  .tool-state {
+    margin-left: auto;
+  }
+}
+
 /* ---- images the operator attaches ----------------------------------------------------- */
 
 .composer-attachments {
