@@ -401,6 +401,43 @@ impl App {
             .or_else(|| self.cfg.llm_key.clone())
     }
 
+    /// The settings one thread should run on: the service defaults with that thread's own
+    /// provider applied. The second value is what the operator has to be told — a thread
+    /// naming a server that no longer exists says so, instead of quietly answering from
+    /// somewhere else.
+    pub async fn settings_for(
+        &self,
+        meta: &crate::store::ThreadMeta,
+    ) -> (Settings, Option<String>) {
+        let settings = self.settings().await;
+        let Some(name) = meta.provider.as_deref() else {
+            return (settings, None);
+        };
+        let Some(preset) = settings.providers.iter().find(|p| p.name == name) else {
+            return (
+                settings,
+                Some(format!(
+                    "Provider `{name}` is no longer in the settings; answering from the service default."
+                )),
+            );
+        };
+        let mut resolved = settings.clone();
+        resolved.llm_url = preset.url.clone();
+        resolved.llm_key = preset.key.clone();
+        if !preset.model.trim().is_empty() {
+            resolved.model = preset.model.clone();
+        }
+        resolved.vision = preset.vision;
+        if let Some(c) = preset.context {
+            resolved.context = c;
+        }
+        if let Some(m) = preset.max_tokens {
+            resolved.max_tokens = m;
+        }
+        resolved.normalize();
+        (resolved, None)
+    }
+
     /// The model backend for the current settings.
     pub async fn provider(&self, settings: &Settings) -> Result<Box<dyn Provider>, AppError> {
         if settings.is_mock() {
@@ -461,15 +498,131 @@ mod tests {
             .await
             .unwrap();
         let h = app.create_thread(&chat.id, None).await.unwrap();
-        app.patch_thread(&h, Some("renamed".into()), Some("closed".into()))
+        app.patch_thread(&h, Some("renamed".into()), Some("closed".into()), None)
             .await
             .unwrap();
         assert!(app.post_message(&h, "nope".into()).await.is_err());
         assert_eq!(h.meta().title, "renamed");
-        app.patch_thread(&h, None, Some("idle".into()))
+        app.patch_thread(&h, None, Some("idle".into()), None)
             .await
             .unwrap();
         assert!(app.post_message(&h, "back".into()).await.is_ok());
+    }
+
+    /// Which server a thread talks to is the operator's choice for that thread, so it has to
+    /// outlive the turn and the process. A name that is not a known server is refused on the
+    /// spot rather than accepted and then silently ignored every turn.
+    #[tokio::test]
+    async fn a_thread_keeps_its_provider_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let thread_id = {
+            let app = App::for_tests(dir.path()).await;
+            let chat = app
+                .store
+                .create_chat_with("Ops", "default", crate::store::MODE_PLAN, vec![])
+                .await
+                .unwrap();
+            let mut settings = app.settings().await;
+            settings.providers.push(crate::config::ProviderPreset {
+                name: "second".into(),
+                url: "http://other.example/v1".into(),
+                key: crate::config::Secret::default(),
+                model: "m2".into(),
+                vision: false,
+                context: None,
+                max_tokens: None,
+            });
+            app.save_settings(settings).await.unwrap();
+
+            let h = app.create_thread(&chat.id, None).await.unwrap();
+            app.patch_thread(&h, None, None, Some("second".into()))
+                .await
+                .unwrap();
+            assert_eq!(h.meta().provider.as_deref(), Some("second"));
+            assert!(
+                app.patch_thread(&h, None, None, Some("ghost".into()))
+                    .await
+                    .is_err(),
+                "an unknown provider must be refused, not stored"
+            );
+
+            // Back to the service default.
+            app.patch_thread(&h, None, None, Some("".into()))
+                .await
+                .unwrap();
+            assert_eq!(h.meta().provider, None);
+            app.patch_thread(&h, None, None, Some("second".into()))
+                .await
+                .unwrap();
+            h.id.clone()
+        };
+
+        let app = App::for_tests(dir.path()).await;
+        let h = app.thread(&thread_id).await.unwrap();
+        assert_eq!(
+            h.meta().provider.as_deref(),
+            Some("second"),
+            "the choice survives the restart"
+        );
+    }
+
+    /// Which server a thread asks decides its model, its eyes and its window. A server the
+    /// thread named that no longer exists is reported, not quietly swapped for another.
+    #[tokio::test]
+    async fn a_threads_provider_decides_the_endpoint_and_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::for_tests(dir.path()).await;
+        let chat = app
+            .store
+            .create_chat_with("Ops", "default", crate::store::MODE_PLAN, vec![])
+            .await
+            .unwrap();
+        let mut settings = app.settings().await;
+        settings.context = 200_000;
+        settings.max_tokens = 4_096;
+        settings.providers.push(crate::config::ProviderPreset {
+            name: "small".into(),
+            url: "mock".into(),
+            key: crate::config::Secret::default(),
+            model: "tiny".into(),
+            vision: true,
+            context: Some(8_192),
+            max_tokens: Some(1_024),
+        });
+        app.save_settings(settings).await.unwrap();
+        let default_model = app.settings().await.model.clone();
+
+        let h = app.create_thread(&chat.id, None).await.unwrap();
+        let (follow, warn) = app.settings_for(&h.meta()).await;
+        assert_eq!(follow.model, default_model, "no choice means the default");
+        assert!(warn.is_none());
+
+        app.patch_thread(&h, None, None, Some("small".into()))
+            .await
+            .unwrap();
+        let (own, warn) = app.settings_for(&h.meta()).await;
+        assert_eq!(own.model, "tiny", "the thread asks its own server");
+        assert!(own.vision);
+        assert_eq!(own.context, 8_192, "with that server's window");
+        assert_eq!(own.max_tokens, 1_024);
+        assert_eq!(
+            app.settings().await.context,
+            200_000,
+            "and the service default is left alone"
+        );
+        assert!(warn.is_none());
+
+        // The server is removed from under the thread.
+        let mut cleared = app.settings().await;
+        cleared.providers.clear();
+        app.save_settings(cleared).await.unwrap();
+        let (back, warn) = app.settings_for(&h.meta()).await;
+        let said = warn.expect("a vanished provider must be reported, not swapped silently");
+        assert!(said.contains("small"), "{said}");
+        assert_eq!(
+            back.model, default_model,
+            "and it falls back to the default"
+        );
     }
 
     /// A message carries what the operator attached — only files that are really under

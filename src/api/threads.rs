@@ -120,6 +120,10 @@ pub struct ThreadPatch {
     pub title: Option<String>,
     #[serde(default)]
     pub status: Option<String>,
+    /// Which named provider this thread should talk to. An empty string puts it back on the
+    /// service default; absent leaves the choice as it is.
+    #[serde(default)]
+    pub provider: Option<String>,
 }
 
 pub async fn patch(
@@ -128,7 +132,8 @@ pub async fn patch(
     Json(body): Json<ThreadPatch>,
 ) -> ApiResult<Json<Value>> {
     let handle = app.thread(&id).await?;
-    app.patch_thread(&handle, body.title, body.status).await?;
+    app.patch_thread(&handle, body.title, body.status, body.provider)
+        .await?;
     Ok(Json(handle.meta_api()))
 }
 

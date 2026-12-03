@@ -173,7 +173,12 @@ async fn run_turn(app: &Arc<App>, h: &Arc<ThreadHandle>) -> Outcome {
 }
 
 async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &CancellationToken) -> Outcome {
-    let settings = app.settings().await;
+    // The thread decides which server answers it, so the whole turn — provider, context
+    // budget, sampling — follows that choice rather than the service default.
+    let (settings, provider_warning) = app.settings_for(&h.meta()).await;
+    if let Some(warn) = provider_warning {
+        notice(h, "provider", &warn).await.ok();
+    }
     let provider = match app.provider(&settings).await {
         Ok(p) => p,
         Err(e) => {
@@ -461,8 +466,10 @@ pub(super) async fn build_context(
 pub async fn context_report(app: &App, id: &str) -> Result<serde_json::Value, AppError> {
     let h = app.thread(id).await?;
     let chat = app.store.read_chat_meta(&h.chat_id).await?;
-    let settings = app.settings().await;
     let meta = h.meta();
+    // The readout has to describe the server this thread will actually ask, not whichever one
+    // the service uses elsewhere: the ctx chip is a promise about a specific window.
+    let (settings, _) = app.settings_for(&meta).await;
     let system = system_prompt(app, &chat, &meta).await;
     let digest = if meta.digest_upto > 0 {
         app.store

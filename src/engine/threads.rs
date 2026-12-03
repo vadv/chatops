@@ -117,6 +117,7 @@ impl App {
             updated: now,
             digest_upto: 0,
             last_error: None,
+            provider: None,
         };
         self.store.create_thread(&meta, &ids::nonce()).await?;
         let h = self.load_thread(chat_id, &meta.id).await?;
@@ -272,6 +273,7 @@ impl App {
         h: &Arc<ThreadHandle>,
         title: Option<String>,
         status: Option<String>,
+        provider: Option<String>,
     ) -> Result<(), AppError> {
         if let Some(status) = status {
             match status.as_str() {
@@ -300,6 +302,20 @@ impl App {
         if let Some(title) = title {
             let mut inner = h.lock();
             inner.meta.title = title.trim().to_string();
+            inner.meta.updated = ids::now_rfc3339();
+            emit_status(&mut inner);
+        }
+        if let Some(provider) = provider {
+            let name = provider.trim().to_string();
+            if !name.is_empty() {
+                let settings = self.settings().await;
+                if !settings.providers.iter().any(|p| p.name == name) {
+                    return Err(AppError::bad_request(format!("no such provider: {name}")));
+                }
+            }
+            let mut inner = h.lock();
+            // An empty name means follow the service default again.
+            inner.meta.provider = (!name.is_empty()).then_some(name);
             inner.meta.updated = ids::now_rfc3339();
             emit_status(&mut inner);
         }

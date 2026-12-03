@@ -133,6 +133,10 @@ pub struct ThreadMeta {
     pub digest_upto: u64,
     #[serde(default)]
     pub last_error: Option<String>,
+    /// Which named provider this thread talks to; None follows the service default. It lives
+    /// with the thread so the next turn, and the next restart, ask the same server.
+    #[serde(default)]
+    pub provider: Option<String>,
 }
 
 /// When a message sent to a busy agent enters the conversation.
@@ -909,6 +913,7 @@ mod tests {
             updated: now,
             digest_upto: 0,
             last_error: None,
+            provider: None,
         };
         store.create_thread(&meta, "NONCE12345").await.unwrap();
 
@@ -1195,6 +1200,7 @@ mod tests {
             updated: crate::ids::now_rfc3339(),
             digest_upto: 0,
             last_error: None,
+            provider: None,
         };
         store.create_thread(&meta, "nonce").await.unwrap();
         let listed = store.list_threads(&chat.id).await;
