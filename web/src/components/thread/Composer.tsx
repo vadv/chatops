@@ -1,9 +1,10 @@
 // Message input. Enter sends, Shift+Enter breaks the line, Esc stops the running turn.
 // Drafts survive navigation: one per thread, for as long as the tab lives.
 
-import { ArrowUp, CalendarClock, ChevronDown, Check, Cpu, Paperclip, Square, Sparkles, X } from 'lucide-react';
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { ArrowUp, CalendarClock, ChevronDown, Check, Cpu, Hourglass, Paperclip, Sparkles, Square, StepForward, X, Zap } from 'lucide-react';
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { api, messageOf } from '../../lib/api';
+import type { Delivery } from '../../lib/types';
 import { cx } from '../../lib/cx';
 import { useStoreState } from '../../lib/store';
 import { toast } from '../../lib/toasts';
@@ -12,6 +13,19 @@ import { ContextInfo } from './ContextInfo';
 import { openNewInjection } from '../injections/Injections';
 
 const drafts = new Map<string, string>();
+
+/** What a message to a busy agent can ask for. */
+const DELIVERY: ReadonlyArray<readonly [Delivery, string, string]> = [
+  ['step', 'Next step', 'It joins the conversation at the next step of the running turn.'],
+  ['turn', 'When free', 'It waits until the current turn is over, then starts a new one.'],
+  ['interrupt', 'Interrupt', 'The running turn stops and this message takes the floor at once.'],
+];
+
+const DELIVERY_ICON: Record<Delivery, ReactNode> = {
+  step: <StepForward size={12} />,
+  turn: <Hourglass size={12} />,
+  interrupt: <Zap size={12} />,
+};
 
 /** Lets other parts of the page (the empty-thread suggestions) put text in the composer. */
 export const composerFill = new EventTarget();
@@ -66,6 +80,9 @@ export function Composer({
   const [text, setText] = useState(() => drafts.get(thread) ?? '');
   const [attached, setAttached] = useState<Pending[]>([]);
   const [uploading, setUploading] = useState(0);
+  // How to deliver while the agent is busy; the default is the next step, as always.
+  const [delivery, setDelivery] = useState<Delivery>('step');
+  useEffect(() => setDelivery('step'), [thread]);
   const ref = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   // Images stay for the thread, like a draft, until they are sent or removed.
@@ -131,7 +148,7 @@ export function Composer({
     drafts.delete(thread);
     setAttached([]);
     try {
-      await api.postMessage(thread, message, paths);
+      await api.postMessage(thread, message, paths, delivery);
       onSent?.();
     } catch (err) {
       setText(message);
@@ -294,7 +311,33 @@ export function Composer({
                 </>
               )}
             </span>
-            {running ? (
+            {running && (text.trim() || attached.length > 0) && (
+              <Menu
+                label="When to deliver it"
+                align="right"
+                drop="up"
+                panelClassName="opt-pop"
+                summary={
+                  <span className="composer-chip opens" data-tip="The agent is busy: when this message enters">
+                    {DELIVERY_ICON[delivery]}
+                    <span>{DELIVERY.find(([id]) => id === delivery)?.[1]}</span>
+                    <ChevronDown size={11} className="chev" />
+                  </span>
+                }
+              >
+                <div className="menu-note">The agent is busy. This message enters:</div>
+                {DELIVERY.map(([id, title, desc]) => (
+                  <button key={id} type="button" className={cx('menu-item', delivery === id && 'current')} onClick={() => setDelivery(id)}>
+                    <span className="opt-mark">{delivery === id && <Check size={12} />}</span>
+                    <span className="opt-text">
+                      <span className="opt-title">{title}</span>
+                      <span className="opt-desc">{desc}</span>
+                    </span>
+                  </button>
+                ))}
+              </Menu>
+            )}
+            {running && (
               <button
                 type="button"
                 className="send stop"
@@ -304,11 +347,12 @@ export function Composer({
               >
                 <Square size={13} fill="currentColor" />
               </button>
-            ) : (
+            )}
+            {(!running || text.trim() || attached.length > 0) && (
               <button
                 type="button"
                 className="send"
-                data-tip="Send (Enter)"
+                data-tip={running ? `Send — ${DELIVERY.find(([id]) => id === delivery)?.[1]}` : 'Send (Enter)'}
                 aria-label="Send"
                 disabled={disabled || uploading > 0 || (!text.trim() && attached.length === 0)}
                 onClick={() => void send()}

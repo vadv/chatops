@@ -19,8 +19,15 @@ pub(crate) fn kick(app: Arc<App>, h: Arc<ThreadHandle>) {
             if deliver(&app, &h, items).await.is_err() {
                 break;
             }
-            if !matches!(run_turn(&app, &h).await, Outcome::Done) {
-                break;
+            match run_turn(&app, &h).await {
+                Outcome::Done => {}
+                Outcome::Stopped | Outcome::Failed(_) => {
+                    // A message that asked to interrupt takes the floor right after the
+                    // stop it caused; a plain stop leaves the rest waiting, as before.
+                    if !front_is_interrupt(h.as_ref()) {
+                        break;
+                    }
+                }
             }
         }
         app.bus
@@ -46,12 +53,31 @@ pub(super) fn take_one(h: &ThreadHandle) -> Option<Queued> {
     item
 }
 
-/// Every message waiting, for a step boundary in the middle of a turn.
+/// What the front of the queue wants, if it wants the turn cut short.
+fn front_is_interrupt(h: &ThreadHandle) -> bool {
+    h.lock()
+        .queue
+        .front()
+        .is_some_and(|q| q.when == crate::store::Delivery::Interrupt)
+}
+
+/// The messages that asked for a step boundary, for the middle of a turn. The ones
+/// marked "when free" or "interrupt" keep waiting for their own moment, in order.
 pub(super) fn take_all(h: &ThreadHandle) -> Vec<Queued> {
     let mut inner = h.lock();
-    let items: Vec<Queued> = inner.queue.drain(..).collect();
+    let mut items = Vec::new();
+    let mut kept = std::collections::VecDeque::new();
+    for q in inner.queue.drain(..) {
+        if q.when == crate::store::Delivery::Step {
+            items.push(q);
+        } else {
+            kept.push_back(q);
+        }
+    }
+    inner.queue = kept;
     if !items.is_empty() {
-        emit(&mut inner, "queue", json!({ "queue": [] }));
+        let remaining: Vec<Queued> = inner.queue.iter().cloned().collect();
+        emit(&mut inner, "queue", json!({ "queue": remaining }));
     }
     items
 }
@@ -945,6 +971,113 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_message_marked_when_free_waits_for_the_turn_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::for_tests(dir.path()).await;
+        let chat = app
+            .store
+            .create_chat_with("c", "default", crate::store::MODE_ACT, vec![])
+            .await
+            .unwrap();
+        let h = app.create_thread(&chat.id, None).await.unwrap();
+
+        app.post_message(&h, "first question".into()).await.unwrap();
+        assert!(
+            wait_until(Duration::from_secs(30), || h
+                .blocks()
+                .iter()
+                .any(|b| b.kind == Kind::Assistant && !b.complete))
+            .await
+        );
+        let second = app
+            .post_message_with(
+                &h,
+                "when you are free".into(),
+                Vec::new(),
+                crate::store::Delivery::Turn,
+            )
+            .await
+            .unwrap();
+        assert!(second.queued, "a turn is running");
+
+        // Two turns run to their final answers; the message enters BETWEEN them, never
+        // at a step boundary inside the first one.
+        assert!(wait_until(Duration::from_secs(90), || answered(&h, 2)).await);
+        let blocks = h.blocks();
+        let first_final = blocks.iter().position(is_final).unwrap();
+        let second_user = blocks
+            .iter()
+            .position(|b| b.text() == "when you are free")
+            .unwrap();
+        assert!(
+            second_user > first_final,
+            "a when-free message enters after the running turn, not at its step boundary"
+        );
+        assert!(h.queue().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_interrupt_message_cuts_the_turn_and_takes_the_floor() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::for_tests(dir.path()).await;
+        let chat = app
+            .store
+            .create_chat_with("c", "default", crate::store::MODE_ACT, vec![])
+            .await
+            .unwrap();
+        let h = app.create_thread(&chat.id, None).await.unwrap();
+
+        app.post_message(&h, "long running please".into())
+            .await
+            .unwrap();
+        assert!(
+            wait_until(Duration::from_secs(30), || h
+                .blocks()
+                .iter()
+                .any(|b| b.kind == Kind::Assistant && !b.complete))
+            .await
+        );
+        app.post_message_with(
+            &h,
+            "take over now".into(),
+            Vec::new(),
+            crate::store::Delivery::Interrupt,
+        )
+        .await
+        .unwrap();
+
+        // The running turn is stopped, and the interrupting message starts its own turn
+        // right after the stop — without waiting for any step or turn boundary.
+        assert!(
+            wait_until(Duration::from_secs(60), || h
+                .blocks()
+                .iter()
+                .any(|b| b.text() == "take over now"))
+            .await
+        );
+        assert!(
+            wait_until(Duration::from_secs(60), || is_final(
+                &h.blocks().last().unwrap().clone()
+            ))
+            .await
+        );
+        let blocks = h.blocks();
+        let stopped = blocks
+            .iter()
+            .position(|b| b.kind == Kind::System && b.attrs["code"].as_str() == Some("stopped"))
+            .expect("the first turn was stopped");
+        let takeover = blocks
+            .iter()
+            .position(|b| b.text() == "take over now")
+            .unwrap();
+        assert!(
+            takeover > stopped,
+            "the interrupt lands right after the stop"
+        );
+        assert!(h.queue().is_empty());
+    }
+
+    #[tokio::test]
     async fn stop_interrupts_a_running_turn_and_leaves_the_file_consistent() {
         let dir = tempfile::tempdir().unwrap();
         let app = App::for_tests(dir.path()).await;
@@ -1018,6 +1151,7 @@ mod tests {
             let mut meta = h.meta();
             meta.status = RUNNING.into();
             let queue = vec![Queued {
+                when: crate::store::Delivery::Step,
                 id: "q1".into(),
                 ts: "2026-11-30T10:00:02.000Z".into(),
                 text: "queued before the crash".into(),

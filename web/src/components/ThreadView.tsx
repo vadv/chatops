@@ -97,7 +97,10 @@ function QueuedRow({ item, onCancel }: { item: Queued; onCancel: () => void }) {
   return (
     <Row ts={item.ts} kind="user" mark="queued" icon={<Square size={9} />} live>
       <div className="user-msg ghost">
-        <span className="ghost-tag">queued{item.job ? ` · ${item.job.name}` : ''}</span>
+        <span className="ghost-tag">
+          queued{item.job ? ` · ${item.job.name}` : ''}
+          {item.when === 'turn' ? ' · when free' : item.when === 'interrupt' ? ' · interrupts' : ''}
+        </span>
         {item.text}
         <button type="button" className="ghost-x" onClick={onCancel} aria-label="Withdraw" data-tip="Withdraw">
           ×

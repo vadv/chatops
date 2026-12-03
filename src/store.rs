@@ -135,12 +135,28 @@ pub struct ThreadMeta {
     pub last_error: Option<String>,
 }
 
+/// When a message sent to a busy agent enters the conversation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Delivery {
+    /// At the next step boundary of the running turn — the default.
+    #[default]
+    Step,
+    /// When the agent is free again: after the current turn is over.
+    Turn,
+    /// Cut the running turn short and take the floor at once.
+    Interrupt,
+}
+
 /// A user message accepted while a turn was running; it enters the transcript when delivered.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Queued {
     pub id: String,
     pub ts: String,
     pub text: String,
+    /// The moment it asked for. Old records predate the field: they are `step`.
+    #[serde(default)]
+    pub when: Delivery,
     /// Set when the message comes from a scheduled injection rather than a person.
     #[serde(default)]
     pub job: Option<JobRef>,
@@ -845,6 +861,7 @@ mod tests {
         store.create_thread(&meta, "NONCE12345").await.unwrap();
 
         let queue = vec![Queued {
+            when: Delivery::Step,
             id: "q1".into(),
             ts: ids::now_rfc3339(),
             text: "also check mem".into(),

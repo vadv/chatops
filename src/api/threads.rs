@@ -67,6 +67,9 @@ pub struct NewMessage {
     /// Files already in the chat's workspace under `attachments/`.
     #[serde(default)]
     pub attachments: Vec<String>,
+    /// `step` (default), `turn` (when the agent is free), or `interrupt` (cut the turn).
+    #[serde(default)]
+    pub when: crate::store::Delivery,
 }
 
 pub async fn post_message(
@@ -76,7 +79,7 @@ pub async fn post_message(
 ) -> ApiResult<(StatusCode, Json<Posted>)> {
     let handle = app.thread(&id).await?;
     let posted = app
-        .post_message_with(&handle, body.text, body.attachments)
+        .post_message_with(&handle, body.text, body.attachments, body.when)
         .await?;
     Ok((StatusCode::ACCEPTED, Json(posted)))
 }

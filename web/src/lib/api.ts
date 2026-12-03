@@ -2,6 +2,7 @@
 // so the UI can ask for one.
 
 import type {
+  Delivery,
   Block,
   Bootstrap,
   ChatDetail,
@@ -203,8 +204,12 @@ export const api = {
   blocksBefore: (id: string, before: number, limit = 100) =>
     call<{ blocks: Block[]; has_more: boolean }>('GET', `/threads/${id}/blocks?before=${before}&limit=${limit}`),
   /** `attachments`: files already under the chat's attachments/, by path. */
-  postMessage: (id: string, text: string, attachments: string[] = []) =>
-    call<{ queued: boolean; id: string }>('POST', `/threads/${id}/messages`, attachments.length ? { text, attachments } : { text }),
+  postMessage: (id: string, text: string, attachments: string[] = [], when: Delivery = 'step') =>
+    call<{ queued: boolean; id: string }>(
+      'POST',
+      `/threads/${id}/messages`,
+      attachments.length ? { text, attachments, when } : { text, when },
+    ),
   digest: (id: string) => call<{ upto: number; text: string }>('GET', `/threads/${id}/digest`),
   context: (id: string) => call<ContextReport>('GET', `/threads/${id}/context`),
   /** Shells the service keeps in the chat's containers. */

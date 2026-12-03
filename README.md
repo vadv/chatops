@@ -83,6 +83,12 @@ button in a thread's header, the `+` on a chat in the sidebar, its page, or the
 ⌘K palette. Close a thread when it is done — it keeps everything and can reopen.
 Everything is a file you can read.
 
+Writing to a busy agent is a choice of moment: the composer offers **Next step**
+(it joins the running turn at the next step boundary, the default), **When free**
+(it waits for the turn to end and starts a new one), and **Interrupt** (the turn
+stops and the message takes the floor at once). What is waiting shows in the
+timeline with its mode and can be withdrawn before it lands.
+
 The timeline puts each event on a rail with its time: your words, the model's
 reasoning (open while the turn runs, folded to a preview after), each call and
 its result. While a turn runs, the header shows its phase and speed; under the

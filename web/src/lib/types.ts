@@ -68,10 +68,15 @@ export interface ToolPolicy {
   categories: string[];
 }
 
+/** When a message to a busy agent enters the conversation. */
+export type Delivery = 'step' | 'turn' | 'interrupt';
+
 export interface Queued {
   id: string;
   ts: string;
   text: string;
+  /** `step` (the next step boundary), `turn` (when the agent is free), `interrupt`. */
+  when?: Delivery;
   /** Set when the message comes from a scheduled injection rather than a person. */
   job?: { id: string; name: string } | null;
 }

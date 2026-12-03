@@ -38,7 +38,32 @@ describe('Composer with images', () => {
     fireEvent.change(container.querySelector('textarea')!, { target: { value: 'hello' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     await waitFor(() => expect(postsTo('/messages')).toHaveLength(1));
-    expect(JSON.parse(String(postsTo('/messages')[0][1]?.body))).toEqual({ text: 'hello' });
+    expect(JSON.parse(String(postsTo('/messages')[0][1]?.body))).toEqual({ text: 'hello', when: 'step' });
+  });
+
+  it('while the agent is busy, says when to deliver — the next step, when free, or interrupting', async () => {
+    const { container } = render(<Composer thread="t1" chat="c1" running disabled={false} />);
+    const type = (text: string) => fireEvent.change(container.querySelector('textarea')!, { target: { value: text } });
+
+    // The default, as it always was: the next step boundary.
+    type('hold on');
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(postsTo('/messages')).toHaveLength(1));
+    expect(JSON.parse(String(postsTo('/messages')[0][1]?.body))).toEqual({ text: 'hold on', when: 'step' });
+
+    type('later');
+    fireEvent.click(screen.getByRole('button', { name: 'When to deliver it' }));
+    fireEvent.click(screen.getByRole('button', { name: /When free/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(postsTo('/messages')).toHaveLength(2));
+    expect(JSON.parse(String(postsTo('/messages')[1][1]?.body))).toEqual({ text: 'later', when: 'turn' });
+
+    type('right now');
+    fireEvent.click(screen.getByRole('button', { name: 'When to deliver it' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Interrupt/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(postsTo('/messages')).toHaveLength(3));
+    expect(JSON.parse(String(postsTo('/messages')[2][1]?.body))).toEqual({ text: 'right now', when: 'interrupt' });
   });
 
   it('puts an image into attachments/, shows it, and sends its path with the message', async () => {
@@ -55,6 +80,7 @@ describe('Composer with images', () => {
     expect(JSON.parse(String(postsTo('/messages')[0][1]?.body))).toEqual({
       text: 'what is this?',
       attachments: ['attachments/shot.png'],
+      when: 'step',
     });
     // Sent: the chip is gone.
     await waitFor(() => expect(screen.queryByLabelText('Images to send')).not.toBeInTheDocument());
@@ -70,7 +96,7 @@ describe('Composer with images', () => {
     expect(send).not.toBeDisabled();
     fireEvent.click(send);
     await waitFor(() => expect(postsTo('/messages')).toHaveLength(1));
-    expect(JSON.parse(String(postsTo('/messages')[0][1]?.body))).toEqual({ text: '', attachments: ['attachments/a.jpg'] });
+    expect(JSON.parse(String(postsTo('/messages')[0][1]?.body))).toEqual({ text: '', attachments: ['attachments/a.jpg'], when: 'step' });
   });
 
   it('takes a pasted image, refuses other files, and can change its mind', async () => {

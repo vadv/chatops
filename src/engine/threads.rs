@@ -152,7 +152,8 @@ impl App {
         h: &Arc<ThreadHandle>,
         text: String,
     ) -> Result<Posted, AppError> {
-        self.post_message_with(h, text, Vec::new()).await
+        self.post_message_with(h, text, Vec::new(), crate::store::Delivery::Step)
+            .await
     }
 
     /// A message with files attached: each must already be in the chat's workspace under
@@ -162,6 +163,7 @@ impl App {
         h: &Arc<ThreadHandle>,
         text: String,
         attachments: Vec<String>,
+        when: crate::store::Delivery,
     ) -> Result<Posted, AppError> {
         let text = text.trim().to_string();
         let mut attachments = attachments;
@@ -203,6 +205,7 @@ impl App {
                 id: ids::ulid(),
                 ts: ids::now_rfc3339(),
                 text,
+                when,
                 job: None,
                 attachments,
             };
@@ -218,6 +221,10 @@ impl App {
         h.persist(&self.store).await;
         if start_turn {
             turn::kick(self.clone(), h.clone());
+        } else if when == crate::store::Delivery::Interrupt {
+            // The runner seals what it was writing; the kick loop sees the interrupt
+            // at the front of the queue and gives it the floor right after the stop.
+            self.stop(h);
         }
         Ok(posted)
     }

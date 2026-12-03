@@ -497,7 +497,10 @@ mod tests {
             (vec!["Dockerfile".to_string()], "elsewhere in the workspace"),
             (vec!["/etc/passwd".to_string()], "an absolute path"),
         ] {
-            let Err(err) = app.post_message_with(&h, "look".into(), attached).await else {
+            let Err(err) = app
+                .post_message_with(&h, "look".into(), attached, crate::store::Delivery::Step)
+                .await
+            else {
                 panic!("{why}: accepted");
             };
             assert!(err.message.contains("attachment"), "{why}: {}", err.message);
@@ -508,6 +511,7 @@ mod tests {
                 &h,
                 "look at this".into(),
                 vec!["attachments/shot.png".to_string(), " ".to_string()],
+                crate::store::Delivery::Step,
             )
             .await
             .unwrap();
@@ -522,7 +526,7 @@ mod tests {
         assert_eq!(user.text, "look at this");
         // An empty message with nothing attached is still nothing.
         assert!(
-            app.post_message_with(&h, "  ".into(), vec![])
+            app.post_message_with(&h, "  ".into(), vec![], crate::store::Delivery::Step)
                 .await
                 .is_err()
         );
