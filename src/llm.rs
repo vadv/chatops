@@ -221,7 +221,7 @@ impl CompletionRequest {
 }
 
 #[async_trait]
-pub trait Provider: Send + Sync {
+pub trait ChatModel: Send + Sync {
     async fn stream(&self, req: CompletionRequest) -> Result<ItemStream, LlmError>;
     async fn models(&self) -> Result<Vec<String>, LlmError>;
 }
@@ -246,7 +246,7 @@ impl HttpProvider {
 }
 
 #[async_trait]
-impl Provider for HttpProvider {
+impl ChatModel for HttpProvider {
     async fn stream(&self, req: CompletionRequest) -> Result<ItemStream, LlmError> {
         let mut request = self
             .client
@@ -615,7 +615,7 @@ talk to a real model.
 ";
 
 #[async_trait]
-impl Provider for MockProvider {
+impl ChatModel for MockProvider {
     async fn stream(&self, req: CompletionRequest) -> Result<ItemStream, LlmError> {
         let available: HashSet<String> = req
             .tools

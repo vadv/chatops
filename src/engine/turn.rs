@@ -173,25 +173,22 @@ async fn run_turn(app: &Arc<App>, h: &Arc<ThreadHandle>) -> Outcome {
 }
 
 async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &CancellationToken) -> Outcome {
-    // The thread decides which server answers it, so the whole turn — provider, context
-    // budget, sampling — follows that choice rather than the service default.
-    let (settings, provider_warning) = app.settings_for(&h.meta()).await;
-    if let Some(warn) = provider_warning {
-        notice(h, "provider", &warn).await.ok();
-    }
-    let provider = match app.provider(&settings).await {
-        Ok(p) => p,
-        Err(e) => {
-            notice(
-                h,
-                "error",
-                &format!("Cannot talk to the model server: {}", e.message),
-            )
-            .await
-            .ok();
-            return Outcome::Failed(e.message);
+    // The thread decides which server answers it, so the whole turn — endpoint, key, model,
+    // context budget, sampling — follows that choice rather than whatever the service defaults
+    // to now.
+    let provider = match app.resolve(h.meta().provider.as_deref()).await {
+        Resolved::Found { provider, note } => {
+            if let Some(note) = note {
+                notice(h, "provider", &note).await.ok();
+            }
+            provider
+        }
+        Resolved::Unresolved(note) => {
+            notice(h, "provider", &note).await.ok();
+            return Outcome::Failed(note);
         }
     };
+    let model = app.model(&provider);
     let mut first = true;
     loop {
         if !first {
@@ -204,7 +201,7 @@ async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &Cancellation
         }
         first = false;
 
-        let step = stream_step(app, h, provider.as_ref(), &settings, cancel).await;
+        let step = stream_step(app, h, model.as_ref(), &provider, cancel).await;
         let step = match step {
             Ok(step) => step,
             Err(e) => {
@@ -418,8 +415,8 @@ pub(super) fn cap_output(output: &str) -> String {
 pub(super) async fn build_context(
     app: &App,
     h: &Arc<ThreadHandle>,
-    provider: &dyn Provider,
-    settings: &Settings,
+    model: &dyn ChatModel,
+    provider: &Provider,
 ) -> Result<context::Built, String> {
     let chat = app
         .store
@@ -435,14 +432,14 @@ pub(super) async fn build_context(
                 system,
                 blocks: &inner.blocks,
                 digest_upto: inner.meta.digest_upto,
-                budget_tokens: settings.prompt_budget(),
+                budget_tokens: provider.prompt_budget(),
                 now: ids::now_rfc3339(),
             })
         };
         match built.uncovered {
             Some((from, to)) => {
                 phase(app, h, "compacting");
-                if let Err(e) = compact(app, h, provider, settings, from, to).await {
+                if let Err(e) = compact(app, h, model, provider, from, to).await {
                     tracing::warn!(thread = %h.id, error = %e, "compaction failed");
                     notice(
                         h,
@@ -468,8 +465,19 @@ pub async fn context_report(app: &App, id: &str) -> Result<serde_json::Value, Ap
     let chat = app.store.read_chat_meta(&h.chat_id).await?;
     let meta = h.meta();
     // The readout has to describe the server this thread will actually ask, not whichever one
-    // the service uses elsewhere: the ctx chip is a promise about a specific window.
-    let (settings, _) = app.settings_for(&meta).await;
+    // The readout has to describe the server this thread will actually ask, not whichever one
+    // the service uses elsewhere: the ctx chip is a promise about a specific window. With no
+    // server to promise about it says so, rather than reporting a window of zero.
+    let provider = match app.resolve(meta.provider.as_deref()).await {
+        Resolved::Found { provider, .. } => provider,
+        Resolved::Unresolved(note) => {
+            return Err(AppError::new(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "no_provider",
+                note,
+            ));
+        }
+    };
     let system = system_prompt(app, &chat, &meta).await;
     let digest = if meta.digest_upto > 0 {
         app.store
@@ -487,7 +495,7 @@ pub async fn context_report(app: &App, id: &str) -> Result<serde_json::Value, Ap
             system,
             blocks: &inner.blocks,
             digest_upto: inner.meta.digest_upto,
-            budget_tokens: settings.prompt_budget(),
+            budget_tokens: provider.prompt_budget(),
             now: ids::now_rfc3339(),
         });
         // The input count of the newest model call, as the model server reported it.
@@ -504,9 +512,9 @@ pub async fn context_report(app: &App, id: &str) -> Result<serde_json::Value, Ap
     let tools_tokens = context::estimate(&serde_json::to_string(&tools).unwrap_or_default());
     let t = built.tally;
     Ok(json!({
-        "window": settings.context,
-        "budget": settings.prompt_budget(),
-        "reply": settings.max_tokens,
+        "window": provider.context_window,
+        "budget": provider.prompt_budget(),
+        "reply": provider.max_output_tokens,
         // The whole prompt: messages as the builder estimates them, plus the tools.
         "estimated": built.tokens + tools_tokens,
         "from": built.window_from,
@@ -649,8 +657,8 @@ pub fn human_len(bytes: u64) -> String {
 async fn compact(
     app: &App,
     h: &Arc<ThreadHandle>,
-    provider: &dyn Provider,
-    settings: &Settings,
+    model: &dyn ChatModel,
+    provider: &Provider,
     from: u64,
     to: u64,
 ) -> Result<(), String> {
@@ -667,7 +675,7 @@ async fn compact(
             break;
         }
         let req = CompletionRequest {
-            model: settings.model.clone(),
+            model: provider.model.clone(),
             messages: vec![
                 Msg::System(COMPACT_PROMPT.into()),
                 Msg::User(format!(
@@ -681,12 +689,12 @@ async fn compact(
                 )),
             ],
             tools: Vec::new(),
-            max_tokens: settings.max_tokens.min(4_096),
+            max_tokens: provider.max_output_tokens.min(4_096),
             temperature: 0.2,
-            params: settings.params.clone(),
+            params: provider.extra_body.clone(),
             session: Some(h.id.clone()),
         };
-        let stream = provider.stream(req).await.map_err(|e| e.message)?;
+        let stream = model.stream(req).await.map_err(|e| e.message)?;
         let (text, _, _, _) = llm::gather(stream).await.map_err(|e| e.message)?;
         if text.trim().is_empty() {
             return Err("the digest came back empty".into());
@@ -1491,10 +1499,15 @@ mod tests {
     async fn long_threads_fold_old_turns_into_a_digest() {
         let dir = tempfile::tempdir().unwrap();
         let app = App::for_tests(dir.path()).await;
-        let mut settings = app.settings().await;
-        settings.context = 1_536; // prompt budget ~960 tokens: a couple of turns at most
-        settings.max_tokens = 64;
-        app.save_settings(settings).await.unwrap();
+        let mut providers = app.providers().await;
+        let mock = providers
+            .providers
+            .iter_mut()
+            .find(|p| p.mock)
+            .expect("a test starts with the mock provider");
+        mock.context_window = 1_536; // prompt budget ~960 tokens: a couple of turns at most
+        mock.max_output_tokens = 64;
+        app.save_providers(providers).await.unwrap();
         let chat = app
             .store
             .create_chat_with("c", "default", crate::store::MODE_ACT, vec![])

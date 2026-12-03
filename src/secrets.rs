@@ -104,11 +104,6 @@ impl Key {
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
             .map_err(|e| format!("cannot open: {e}"))
     }
-
-    /// Whether this is armored age ciphertext rather than a value written in the clear.
-    pub fn is_sealed(text: &str) -> bool {
-        text.contains("BEGIN AGE ENCRYPTED FILE")
-    }
 }
 
 /// One chat's secrets, a file each under `secrets/` beside its workspace.

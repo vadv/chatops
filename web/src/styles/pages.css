@@ -950,9 +950,42 @@
   gap: 8px;
 }
 
+/* The name is what a thread types into its menu, so it is edited in place. */
 .provider-row-main .provider-name {
   flex: 1;
+  min-width: 0;
   font-weight: 600;
+}
+
+.provider-row-grid.thirds {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.provider-row-flags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+}
+
+.provider-row-flags .check-line {
+  margin: 0;
+}
+
+.provider-test {
+  display: grid;
+  gap: 8px;
+  padding-top: 2px;
+  border-top: 1px solid var(--line-2);
+}
+
+.provider-test .panel-note {
+  margin: 0;
+}
+
+@media (max-width: 860px) {
+  .provider-row-grid.thirds {
+    grid-template-columns: 1fr;
+  }
 }
 
 .provider-row-grid {

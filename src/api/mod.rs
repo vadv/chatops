@@ -33,13 +33,12 @@ async fn no_route() -> (StatusCode, Json<Value>) {
 pub fn router(app: Arc<App>) -> Router {
     let api = Router::new()
         .route("/bootstrap", get(admin::bootstrap))
-        .route("/models", get(admin::models))
         .route("/tools", get(admin::tools))
         .route(
-            "/settings",
-            get(admin::get_settings).put(admin::put_settings),
+            "/providers",
+            get(admin::get_providers).put(admin::put_providers),
         )
-        .route("/settings/test", post(admin::test_settings))
+        .route("/providers/test", post(admin::test_provider))
         .route("/keys", get(admin::list_keys).post(admin::add_key))
         .route("/keys/{key}", delete(admin::remove_key))
         .route(

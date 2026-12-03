@@ -1,44 +1,46 @@
 // Mirror of the service's JSON API.
 
-/** One named model server, saved in the service's settings; its key stays there. */
+/**
+ * One model server. Saved encrypted on the service; its key goes in and never
+ * comes out, so a browser can name a key but cannot read one.
+ */
 export interface Provider {
   name: string;
-  url: string;
+  base_url: string;
   model: string;
-  /** This model has eyes of its own. */
-  vision: boolean;
-  /** The last characters of the stored key; null when there is none. The key itself never reaches the browser. */
+  /** The window this server really allocates. */
+  context_window: number;
+  /** What one reply may cost, at most. */
+  max_output_tokens: number;
+  temperature: number;
+  /** Extra fields sent in the request body: top_p, top_k, reasoning_effort. */
+  extra_body: Record<string, unknown>;
+  /** This model looks at images itself. */
+  images: boolean;
+  /** The built-in model: no server, no key, no network. */
+  mock: boolean;
+  /** The last characters of the stored key; null when there is none. */
   key_hint: string | null;
-  /** The window this server really allocates; null when the preset does not know it. */
-  context: number | null;
-  max_tokens: number | null;
 }
 
-/** A providers-list row as the admin form sends it; an absent key keeps the stored one. */
+/** A provider as the admin form sends it. An absent key keeps the stored one. */
 export interface ProviderRow {
   name: string;
-  url: string;
-  model: string;
+  base_url: string;
   key?: string;
-  vision?: boolean;
-  /** Absent keeps the stored number, so renaming a row cannot drop its window. */
-  context?: number;
-  max_tokens?: number;
+  model: string;
+  context_window: number;
+  max_output_tokens: number;
+  temperature?: number;
+  extra_body?: Record<string, unknown>;
+  images: boolean;
+  mock: boolean;
 }
 
-export interface Settings {
-  llm_url: string;
-  /** The last characters of the model server's stored key; null when there is none. The key itself never reaches the browser. */
-  llm_key_hint: string | null;
-  model: string;
-  context: number;
-  max_tokens: number;
-  temperature: number;
-  params: Record<string, unknown>;
-  /** Absent from a service that predates saved providers. */
-  providers?: Provider[];
-  /** Absent from a service that predates vision. */
-  vision?: boolean;
+export interface ProviderConfig {
+  /** The provider a thread with no choice of its own asks; null when there is none. */
+  default: string | null;
+  providers: Provider[];
 }
 
 /** `plan`: the model may only use read-only tools. `act`: every tool the chat has. */
@@ -274,12 +276,10 @@ export interface ContextReport {
 }
 
 export interface Bootstrap {
-  settings: Settings;
+  providers: ProviderConfig;
   chats: ChatMeta[];
   threads: ThreadMeta[];
   prompts: PromptMeta[];
-  models: string[];
-  llm_error: string | null;
   tools: ToolCategory[];
   jobs: Job[];
   docker: EngineStatus;
@@ -386,7 +386,7 @@ export interface BusEvent {
     | 'job'
     | 'job_deleted'
     | 'prompts'
-    | 'settings'
+    | 'providers'
     | 'memory'
     | 'containers'
     | 'secrets'

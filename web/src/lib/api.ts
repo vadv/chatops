@@ -15,7 +15,7 @@ import type {
   PromptMeta,
   ProviderRow,
   ScheduleInfo,
-  Settings,
+  ProviderConfig,
   ThreadMeta,
   ThreadPage,
   ToolPolicy,
@@ -87,24 +87,15 @@ async function call<T>(method: string, path: string, body?: unknown, plain = fal
 
 export const api = {
   bootstrap: () => call<Bootstrap>('GET', '/bootstrap'),
-  models: () => call<{ models: string[]; error: string | null }>('GET', '/models'),
-  /** `llm_key`: a new key for the model server; `''` removes it; left out, the stored one stays.
-   *  `providers` replaces the saved list (a row without `key` keeps its stored key);
-   *  `use_provider` switches the active endpoint to a named one, server-side. */
-  saveSettings: (
-    patch: Partial<Omit<Settings, 'llm_key_hint' | 'providers'>> & {
-      llm_key?: string;
-      providers?: ProviderRow[];
-      use_provider?: string;
-    },
-  ) => call<Settings>('PUT', '/settings', patch),
-  /** Ask the service to try an endpoint that is not saved yet. */
-  testEndpoint: (url: string, apiKey?: string) =>
-    call<{ models: string[]; error: string | null; latency_ms: number }>(
-      'POST',
-      '/settings/test',
-      apiKey ? { llm_url: url, llm_key: apiKey } : { llm_url: url },
-    ),
+  /** The saved providers. A key never comes back: a row carries `key_hint` in its place. */
+  providers: () => call<ProviderConfig>('GET', '/providers'),
+  /**
+   * Replace the whole list — a row missing from it is a row that was removed. A row whose
+   * `key` is absent keeps the stored one, so an edit that does not name a key cannot lose it.
+   */
+  saveProviders: (config: { default: string | null; providers: ProviderRow[] }) => call<ProviderConfig>('PUT', '/providers', config),
+  /** Ask one server which models it runs, with the key that belongs to it. */
+  testProvider: (row: ProviderRow) => call<{ models: string[]; error: string | null }>('POST', '/providers/test', row),
 
   keys: () => call<{ keys: { key: string; source: string }[] }>('GET', '/keys'),
   addKey: (value?: string) => call<{ key: string }>('POST', '/keys', value ? { key: value } : {}),

@@ -22,16 +22,17 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     auth::Keys,
-    config::{Config, Settings},
+    config::Config,
     context,
     cron::{self, Schedule},
     error::AppError,
     ids,
     jobs::{self, Job, JobPatch, Jobs},
     llm::{
-        self, CompletionRequest, HttpProvider, LlmError, MockProvider, Msg, Provider, StreamItem,
+        self, ChatModel, CompletionRequest, HttpProvider, LlmError, MockProvider, Msg, StreamItem,
         ToolCall, Usage,
     },
+    providers::{Provider, ProviderConfig, ProviderStore, Resolved},
     sandbox::{self, Extras, Inject, InjectArgs, Injected},
     store::{CLOSED, IDLE, JobRef, MemFile, Queued, RUNNING, Store, ThreadMeta},
     tools::{self, Registry, ToolCtx},
@@ -122,7 +123,10 @@ pub struct App {
     pub cfg: Config,
     pub store: Store,
     pub keys: Keys,
-    pub(super) settings: AsyncRwLock<Settings>,
+    /// The model providers, as they were last read from or written to `providers.age`.
+    pub(super) providers: AsyncRwLock<ProviderConfig>,
+    /// Reads and writes `providers.age`; one writer at a time, in there.
+    pub(super) provider_store: ProviderStore,
     pub tools: Registry,
     pub bus: Bus,
     /// Live thread handles; a thread is loaded on first use and stays resident.
@@ -131,7 +135,10 @@ pub struct App {
     pub(super) chat_of: RwLock<HashMap<String, String>>,
     /// Serializes loads so a thread never gets two handles (and two writers).
     pub(super) loading: AsyncMutex<()>,
-    pub(super) http: AsyncRwLock<Option<(String, reqwest::Client)>>,
+    /// One HTTP client for the process. There is no per-provider TLS, proxy or timeout to
+    /// configure, and a cache keyed by URL hands two threads on two providers a brand new
+    /// client on every single call.
+    pub(super) client: reqwest::Client,
     /// Scheduled injections, in memory; each is also a file under data/jobs/.
     pub(super) jobs: AsyncRwLock<Vec<Job>>,
     pub job_store: Jobs,
@@ -157,8 +164,25 @@ pub struct App {
     pub(super) web: Arc<crate::web::Web>,
 }
 
+/// The provider that answers in tests: no server, no key, no network.
+#[cfg(test)]
+fn mock_provider() -> Provider {
+    Provider {
+        name: "mock".into(),
+        base_url: String::new(),
+        api_key: Default::default(),
+        model: "mock:chat".into(),
+        context_window: 32_768,
+        max_output_tokens: 8_192,
+        temperature: 0.6,
+        extra_body: Default::default(),
+        images: false,
+        mock: true,
+    }
+}
+
 impl App {
-    pub fn new(cfg: Config, store: Store, keys: Keys, settings: Settings) -> Arc<Self> {
+    pub fn new(cfg: Config, store: Store, keys: Keys, providers: ProviderConfig) -> Arc<Self> {
         let job_store = Jobs::new(&cfg.data_dir);
         // The secrets key is read once, at startup: what it opens is what the service has.
         // In the data directory unless another file is named: the directory carries everything,
@@ -171,17 +195,22 @@ impl App {
             }
             Err(error) => (None, Some(error)),
         };
+        let provider_store = ProviderStore::new(cfg.providers_path(), cfg.secrets_path());
         Arc::new(Self {
             cfg,
             store,
             keys,
-            settings: AsyncRwLock::new(settings),
+            provider_store,
+            providers: AsyncRwLock::new(providers),
             tools: tools::build(),
             bus: Bus::new(1024),
             threads: Mutex::new(HashMap::new()),
             chat_of: RwLock::new(HashMap::new()),
             loading: AsyncMutex::new(()),
-            http: AsyncRwLock::new(None),
+            client: reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .build()
+                .expect("a client with only a connect timeout builds"),
             jobs: AsyncRwLock::new(Vec::new()),
             job_store,
             jobs_changed: Notify::new(),
@@ -301,23 +330,29 @@ impl App {
         dir: &std::path::Path,
         key: Option<std::path::PathBuf>,
     ) -> Arc<Self> {
-        // Same rule as the real service: the store seals the settings' keys to this identity,
-        // and it has to know the path before the settings are first read.
-        let store = Store::new(dir.to_path_buf())
-            .with_secrets_path(key.clone().unwrap_or_else(|| dir.join("secrets.key")));
+        // Same rule as the real service: the provider file is sealed to this identity, and the
+        // store has to know the path before the file is first read.
+        let store = Store::new(dir.to_path_buf());
         store.init().await.unwrap();
         let keys = Keys::load(&store.keys_path(), vec![]).unwrap();
-        let settings = store.load_settings(Settings::default()).await.unwrap();
         let cfg = Config {
             data_dir: dir.to_path_buf(),
             listen: "127.0.0.1:0".into(),
             keys: None,
-            llm_url: None,
-            llm_key: None,
             docker_host: None,
             secrets_key: key,
         };
-        let app = App::new(cfg, store, keys, settings);
+        let mut providers = ProviderStore::new(cfg.providers_path(), cfg.secrets_path())
+            .load()
+            .await
+            .unwrap();
+        if providers.providers.is_empty() {
+            // A test directory with nothing in it still has to answer. A test that wants a
+            // server of its own writes one into the store before it opens the app.
+            providers.default = Some("mock".into());
+            providers.providers.push(mock_provider());
+        }
+        let app = App::new(cfg, store, keys, providers);
         app.init().await.unwrap();
         app
     }
@@ -360,110 +395,60 @@ impl App {
         Ok(())
     }
 
-    pub async fn settings(&self) -> Settings {
-        self.settings.read().await.clone()
+    pub async fn providers(&self) -> ProviderConfig {
+        self.providers.read().await.clone()
     }
 
-    /// Settings as the API and the browsers may see them: a hint of the key, never the key.
-    pub async fn settings_api(&self) -> Value {
-        let settings = self.settings().await;
-        let mut value = serde_json::to_value(&settings).unwrap_or_else(|_| json!({}));
-        value["llm_key_hint"] = json!(settings.llm_key.hint());
-        // Preset keys are kept out of the serialization too: only their hints travel.
-        value["providers"] = json!(
-            settings
+    /// The provider list as the API and the browsers may see it: everything about each server
+    /// except its key, of which only a hint travels.
+    pub async fn providers_api(&self) -> Value {
+        let config = self.providers().await;
+        json!({
+            "default": config.default,
+            "providers": config
                 .providers
                 .iter()
-                .map(|p| {
-                    let mut v = serde_json::to_value(p).unwrap_or_else(|_| json!({}));
-                    v["key_hint"] = json!(p.key.hint());
-                    v
-                })
-                .collect::<Vec<_>>()
-        );
-        value
+                .map(Provider::public_json)
+                .collect::<Vec<_>>(),
+        })
     }
 
-    pub async fn save_settings(&self, settings: Settings) -> Result<(), AppError> {
-        self.store.save_settings(&settings).await?;
-        *self.settings.write().await = settings.clone();
+    /// Replace the provider config. The file is written first and the in-memory copy follows
+    /// only once the file agrees, so a refused or failed write leaves the service running what
+    /// it was already running.
+    pub async fn save_providers(&self, config: ProviderConfig) -> Result<(), AppError> {
+        self.provider_store.save(&config).await?;
+        *self.providers.write().await = config.clone();
         self.bus
-            .send(json!({ "type": "settings", "data": self.settings_api().await }));
+            .send(json!({ "type": "providers", "data": self.providers_api().await }));
         Ok(())
     }
 
-    /// The key for the model server: the stored one, else the one from the environment.
-    pub(crate) fn llm_key(&self, settings: &Settings) -> Option<String> {
-        settings
-            .llm_key
-            .get()
-            .map(str::to_string)
-            .or_else(|| self.cfg.llm_key.clone())
+    /// Which model answers a thread, looked up by id. A running tool knows only the id, and it
+    /// has to use the server the turn itself is talking to: an image handed to another provider
+    /// is a credential sent to a host nobody asked for it to go to.
+    pub async fn resolve_thread(&self, id: &str) -> Resolved {
+        let wanted = self.peek(id).and_then(|h| h.meta().provider);
+        self.resolve(wanted.as_deref()).await
     }
 
-    /// The settings one thread should run on: the service defaults with that thread's own
-    /// provider applied. The second value is what the operator has to be told — a thread
-    /// naming a server that no longer exists says so, instead of quietly answering from
-    /// somewhere else.
-    pub async fn settings_for(
-        &self,
-        meta: &crate::store::ThreadMeta,
-    ) -> (Settings, Option<String>) {
-        let settings = self.settings().await;
-        let Some(name) = meta.provider.as_deref() else {
-            return (settings, None);
-        };
-        let Some(preset) = settings.providers.iter().find(|p| p.name == name) else {
-            return (
-                settings,
-                Some(format!(
-                    "Provider `{name}` is no longer in the settings; answering from the service default."
-                )),
-            );
-        };
-        let mut resolved = settings.clone();
-        resolved.llm_url = preset.url.clone();
-        resolved.llm_key = preset.key.clone();
-        if !preset.model.trim().is_empty() {
-            resolved.model = preset.model.clone();
-        }
-        resolved.vision = preset.vision;
-        if let Some(c) = preset.context {
-            resolved.context = c;
-        }
-        if let Some(m) = preset.max_tokens {
-            resolved.max_tokens = m;
-        }
-        resolved.normalize();
-        (resolved, None)
+    /// Which model answers a thread naming `provider`, and what the operator has to be told
+    /// about it: a thread naming a server that has gone answers from the default and says so;
+    /// with nothing to answer from, the refusal names the file to fix.
+    pub async fn resolve(&self, provider: Option<&str>) -> Resolved {
+        self.providers.read().await.resolve(provider)
     }
 
-    /// The model backend for the current settings.
-    pub async fn provider(&self, settings: &Settings) -> Result<Box<dyn Provider>, AppError> {
-        if settings.is_mock() {
-            return Ok(Box::new(MockProvider));
+    /// The model backend for one provider.
+    pub fn model(&self, provider: &Provider) -> Box<dyn ChatModel> {
+        if provider.mock {
+            return Box::new(MockProvider);
         }
-        let client = self.client_for(&settings.llm_url).await?;
-        Ok(Box::new(HttpProvider::new(
-            settings.llm_url.clone(),
-            self.llm_key(settings),
-            client,
-        )))
-    }
-
-    /// One pooled HTTP client per endpoint.
-    pub async fn client_for(&self, base: &str) -> Result<reqwest::Client, AppError> {
-        if let Some((cached_base, client)) = self.http.read().await.as_ref()
-            && cached_base == base
-        {
-            return Ok(client.clone());
-        }
-        let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(5))
-            .build()
-            .map_err(|e| AppError::internal(format!("cannot build http client: {e}")))?;
-        *self.http.write().await = Some((base.to_string(), client.clone()));
-        Ok(client)
+        Box::new(HttpProvider::new(
+            provider.base_url.clone(),
+            provider.api_key.get().map(str::to_string),
+            self.client.clone(),
+        ))
     }
 
     // ---------------------------------------------------------------------------------
@@ -487,6 +472,23 @@ impl App {
 mod tests {
     use super::*;
     use crate::engine::testkit::*;
+
+    /// A server row for tests. A `base_url` of "mock" is the built-in model: no key, no
+    /// network, and it answers whatever a test wants to read back.
+    fn provider(name: &str, base_url: &str, model: &str) -> Provider {
+        Provider {
+            name: name.into(),
+            base_url: base_url.into(),
+            api_key: Default::default(),
+            model: model.into(),
+            context_window: 100_000,
+            max_output_tokens: 4_096,
+            temperature: 1.0,
+            extra_body: Default::default(),
+            images: false,
+            mock: base_url == "mock",
+        }
+    }
 
     #[tokio::test]
     async fn closed_thread_refuses_messages_until_reopened() {
@@ -522,17 +524,11 @@ mod tests {
                 .create_chat_with("Ops", "default", crate::store::MODE_PLAN, vec![])
                 .await
                 .unwrap();
-            let mut settings = app.settings().await;
-            settings.providers.push(crate::config::ProviderPreset {
-                name: "second".into(),
-                url: "http://other.example/v1".into(),
-                key: crate::config::Secret::default(),
-                model: "m2".into(),
-                vision: false,
-                context: None,
-                max_tokens: None,
-            });
-            app.save_settings(settings).await.unwrap();
+            let mut providers = app.providers().await;
+            providers
+                .providers
+                .push(provider("second", "http://other.example/v1", "m2"));
+            app.save_providers(providers).await.unwrap();
 
             let h = app.create_thread(&chat.id, None).await.unwrap();
             app.patch_thread(&h, None, None, Some("second".into()))
@@ -577,47 +573,61 @@ mod tests {
             .create_chat_with("Ops", "default", crate::store::MODE_PLAN, vec![])
             .await
             .unwrap();
-        let mut settings = app.settings().await;
-        settings.context = 200_000;
-        settings.max_tokens = 4_096;
-        settings.providers.push(crate::config::ProviderPreset {
-            name: "small".into(),
-            url: "mock".into(),
-            key: crate::config::Secret::default(),
-            model: "tiny".into(),
-            vision: true,
-            context: Some(8_192),
-            max_tokens: Some(1_024),
-        });
-        app.save_settings(settings).await.unwrap();
-        let default_model = app.settings().await.model.clone();
+        let mut providers = app.providers().await;
+        let mut small = provider("small", "mock", "tiny");
+        small.images = true;
+        small.context_window = 8_192;
+        small.max_output_tokens = 1_024;
+        providers.providers.push(small);
+        app.save_providers(providers).await.unwrap();
+        let default_model = app
+            .providers()
+            .await
+            .default_provider()
+            .unwrap()
+            .model
+            .clone();
 
         let h = app.create_thread(&chat.id, None).await.unwrap();
-        let (follow, warn) = app.settings_for(&h.meta()).await;
+        let Resolved::Found {
+            provider: follow,
+            note,
+        } = app.resolve(None).await
+        else {
+            panic!("the default provider must answer");
+        };
         assert_eq!(follow.model, default_model, "no choice means the default");
-        assert!(warn.is_none());
+        assert!(note.is_none());
 
         app.patch_thread(&h, None, None, Some("small".into()))
             .await
             .unwrap();
-        let (own, warn) = app.settings_for(&h.meta()).await;
+        let Resolved::Found {
+            provider: own,
+            note,
+        } = app.resolve(h.meta().provider.as_deref()).await
+        else {
+            panic!("a configured provider must answer");
+        };
         assert_eq!(own.model, "tiny", "the thread asks its own server");
-        assert!(own.vision);
-        assert_eq!(own.context, 8_192, "with that server's window");
-        assert_eq!(own.max_tokens, 1_024);
-        assert_eq!(
-            app.settings().await.context,
-            200_000,
-            "and the service default is left alone"
-        );
-        assert!(warn.is_none());
+        assert!(own.images, "and its eyes");
+        assert_eq!(own.context_window, 8_192, "with that server's window");
+        assert_eq!(own.max_output_tokens, 1_024);
+        assert_eq!(own.prompt_budget(), 8_192 - 1_024 - 512);
+        assert!(note.is_none());
 
         // The server is removed from under the thread.
-        let mut cleared = app.settings().await;
-        cleared.providers.clear();
-        app.save_settings(cleared).await.unwrap();
-        let (back, warn) = app.settings_for(&h.meta()).await;
-        let said = warn.expect("a vanished provider must be reported, not swapped silently");
+        let mut cleared = app.providers().await;
+        cleared.providers.retain(|p| p.name != "small");
+        app.save_providers(cleared).await.unwrap();
+        let Resolved::Found {
+            provider: back,
+            note,
+        } = app.resolve(Some("small")).await
+        else {
+            panic!("the default must take over");
+        };
+        let said = note.expect("a vanished provider must be reported, not swapped silently");
         assert!(said.contains("small"), "{said}");
         assert_eq!(
             back.model, default_model,

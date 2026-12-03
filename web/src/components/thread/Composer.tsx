@@ -1,7 +1,7 @@
 // Message input. Enter sends, Shift+Enter breaks the line, Esc stops the running turn.
 // Drafts survive navigation: one per thread, for as long as the tab lives.
 
-import { ArrowUp, CalendarClock, ChevronDown, Check, Cpu, Paperclip, Server, Sparkles, Square, StepForward, X, Zap } from 'lucide-react';
+import { ArrowUp, CalendarClock, ChevronDown, Check, Paperclip, Server, Sparkles, Square, StepForward, X, Zap } from 'lucide-react';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { api, messageOf } from '../../lib/api';
 import type { Delivery } from '../../lib/types';
@@ -66,11 +66,9 @@ export function Composer({
   disabled,
   chat,
   promptId,
-  model,
   provider,
   contextStamp,
   onPromptChange,
-  onModelChange,
   onProviderChange,
   canSchedule,
   onSent,
@@ -80,13 +78,11 @@ export function Composer({
   disabled: boolean;
   /** The chat of the thread: images go into its attachments/ before the message. */
   chat?: string;
-  /** The chat's system prompt and the service's model: shown here, and switched here too. */
+  /** The chat's system prompt: shown here, and switched here too. */
   promptId?: string;
-  model?: string;
   /** Changes with the transcript: the context readout reads its numbers again. */
   contextStamp?: number;
   onPromptChange?: (id: string) => void;
-  onModelChange?: (model: string) => void;
   /** The named server this thread asks, or nothing to follow the service. */
   provider?: string | null;
   onProviderChange?: (name: string | null) => void;
@@ -111,13 +107,16 @@ export function Composer({
   const [providerChoice, setProviderChoice] = useState<string | null>(provider ?? null);
   useEffect(() => setProviderChoice(provider ?? null), [thread, provider]);
 
-  const providers = state.settings?.providers ?? [];
+  const providers = state.providers?.providers ?? [];
   const chosen = providers.find((p) => p.name === providerChoice);
-  // The chip has to name the model that will actually answer: a thread pointed at its own
-  // server is not using the service's model, and showing that one would be a lie.
-  const shownModel = chosen?.model?.trim() ? chosen.model : model;
+  // Following the service means asking its default. The chip says which server that is,
+  // because "the service" is not a thing an operator can check.
+  const fallback = providers.find((p) => p.name === state.providers?.default);
+  // Which model would look at an attached image: this thread's own server if it has eyes of
+  // its own, otherwise the service's fallback. Saying "DeepSeek" when the server itself has
+  // eyes would send the operator looking at the wrong bill.
+  const eyes = chosen ?? fallback;
   const prompts = state.prompts;
-  const models = state.models;
   const prompt = prompts.find((p) => p.id === promptId);
 
   useEffect(() => {
@@ -259,7 +258,7 @@ export function Composer({
               </span>
             ))}
             {uploading > 0 && <Spinner size={14} />}
-            <span className="pending-note">The agent looks at them with {state.settings?.vision ? state.settings.model : 'DeepSeek'}</span>
+            <span className="pending-note">The agent looks at them with {eyes?.images ? eyes.model : 'DeepSeek'}</span>
           </div>
         )}
         <input
@@ -314,7 +313,7 @@ export function Composer({
                 ))}
               </Menu>
             )}
-            {providers.length > 0 && onProviderChange && (
+            {onProviderChange && providers.length > 0 && (
               <Menu
                 label="Server"
                 align="left"
@@ -322,11 +321,17 @@ export function Composer({
                 panelClassName="opt-pop"
                 summary={
                   <span
-                    className="composer-chip opens"
-                    data-tip={chosen ? `This thread asks ${chosen.name}` : 'Which server answers this thread'}
+                    className={cx('composer-chip', 'opens', !chosen && !fallback && 'warn')}
+                    data-tip={
+                      chosen
+                        ? `This thread asks ${chosen.name}: ${chosen.model}`
+                        : fallback
+                          ? `The service default: ${fallback.name}: ${fallback.model}`
+                          : 'No provider is configured'
+                    }
                   >
                     <Server size={12} />
-                    <span className="ellipsis">{chosen ? chosen.name : 'service'}</span>
+                    <span className="ellipsis">{chosen?.name ?? fallback?.name ?? 'no server'}</span>
                     <ChevronDown size={11} className="chev" />
                   </span>
                 }
@@ -340,6 +345,7 @@ export function Composer({
                   <span className="opt-mark">{!chosen && <Check size={12} />}</span>
                   <span className="opt-text">
                     <span className="opt-title">Follow the service</span>
+                    <span className="opt-sub">{fallback ? `${fallback.name} · ${fallback.model}` : 'no default is set'}</span>
                   </span>
                 </button>
                 {providers.map((p) => (
@@ -353,45 +359,13 @@ export function Composer({
                     <span className="opt-text">
                       <span className="opt-title">{p.name}</span>
                       <span className="opt-sub mono">
-                        {p.model || 'the service model'}
+                        {p.model}
                         {p.key_hint ? ` · key ${p.key_hint}` : ' · no key'}
                       </span>
                     </span>
                   </button>
                 ))}
               </Menu>
-            )}
-
-            {model && onModelChange && models.length > 0 && (
-              <Menu
-                label="Model"
-                align="left"
-                drop="up"
-                panelClassName="opt-pop"
-                summary={
-                  <span className="composer-chip opens">
-                    <Cpu size={12} />
-                    <span className="ellipsis">{shownModel}</span>
-                    <ChevronDown size={11} className="chev" />
-                  </span>
-                }
-              >
-                <div className="menu-note">The service&apos;s model: every chat, from the next turn on.</div>
-                {models.map((m) => (
-                  <button key={m} type="button" className={cx('menu-item', m === model && 'current')} onClick={() => onModelChange(m)}>
-                    <span className="opt-mark">{m === model && <Check size={12} />}</span>
-                    <span className="opt-text">
-                      <span className="opt-title mono">{m}</span>
-                    </span>
-                  </button>
-                ))}
-              </Menu>
-            )}
-            {model && !(onModelChange && models.length > 0) && (
-              <span className="composer-chip" data-tip="Model">
-                <Cpu size={12} />
-                <span className="ellipsis">{shownModel}</span>
-              </span>
             )}
           </div>
           <div className="composer-right">

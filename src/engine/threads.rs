@@ -306,16 +306,17 @@ impl App {
             emit_status(&mut inner);
         }
         if let Some(provider) = provider {
-            let name = provider.trim().to_string();
-            if !name.is_empty() {
-                let settings = self.settings().await;
-                if !settings.providers.iter().any(|p| p.name == name) {
-                    return Err(AppError::bad_request(format!("no such provider: {name}")));
-                }
+            let wanted = provider.trim();
+            // An empty name means "follow the service default again", and that is stored as
+            // nothing, never as an empty string a later reader would have to guess about.
+            let wanted = (!wanted.is_empty()).then(|| wanted.to_string());
+            if let Some(name) = &wanted
+                && !self.providers().await.names().contains(name)
+            {
+                return Err(AppError::bad_request(format!("no such provider: {name}")));
             }
             let mut inner = h.lock();
-            // An empty name means follow the service default again.
-            inner.meta.provider = (!name.is_empty()).then_some(name);
+            inner.meta.provider = wanted;
             inner.meta.updated = ids::now_rfc3339();
             emit_status(&mut inner);
         }

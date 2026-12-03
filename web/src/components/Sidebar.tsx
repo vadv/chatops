@@ -26,7 +26,7 @@ import { cx } from '../lib/cx';
 import { isTyping } from '../lib/dom';
 import { phaseLabel } from '../lib/phases';
 import { navigate, useRoute } from '../lib/router';
-import { runningThreads, store, threadsOf, useStoreState, type State } from '../lib/store';
+import { runningThreads, threadsOf, useStoreState, type State } from '../lib/store';
 import type { ChatMeta, ThreadMeta } from '../lib/types';
 import { toast } from '../lib/toasts';
 import { Button, Equalizer, IconButton, InlineRename, Menu, RelTime, StatusDot } from './ui';
@@ -227,19 +227,11 @@ export function Sidebar({ onHelp }: { onHelp: () => void }) {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const settings = state.settings;
-  const mock = settings?.llm_url === 'mock';
+  // There is no service-wide server to switch to: each thread names its own, and the default
+  // a new thread starts on is set on the Model page. The sidebar only says which that is.
+  const providers = state.providers;
+  const fallback = providers?.providers.find((p) => p.name === providers.default);
 
-  // A saved provider is one click away: the service moves the key itself.
-  async function switchProvider(name: string) {
-    try {
-      await api.saveSettings({ use_provider: name });
-      await store.load(); // the models of the new endpoint
-      toast(`Now talking to ${name}`, 'ok');
-    } catch (err) {
-      toast(messageOf(err), 'error');
-    }
-  }
   return (
     <aside className="sidebar">
       <div className="sidebar-top">
@@ -343,37 +335,27 @@ export function Sidebar({ onHelp }: { onHelp: () => void }) {
           align="left"
           drop="up"
           summary={
-            <span className={cx('provider', mock && 'mock', state.llmError && !mock && 'offline')}>
+            <span className={cx('provider', !fallback && 'offl')}>
               <Cpu size={14} />
-              <span className="provider-model ellipsis">{settings?.model || 'no model'}</span>
-              <span className="badge">{mock ? 'mock' : state.llmError ? 'offline' : 'live'}</span>
+              <span className="provider-model ellipsis">{fallback?.name ?? 'no provider'}</span>
             </span>
           }
         >
           <div className="menu-title">Model provider</div>
-          {(settings?.providers ?? []).map((p) => {
-            const active = p.url === settings?.llm_url && p.model === settings?.model;
-            return (
-              <button
-                key={p.name}
-                type="button"
-                className={cx('menu-item', active && 'current')}
-                onClick={() => void switchProvider(p.name)}
-              >
-                <span className="opt-mark">{active && <Check size={12} />}</span>
-                <span className="opt-text">
-                  <span className="opt-title">{p.name}</span>
-                  <span className="opt-desc">{p.model || p.url}</span>
-                </span>
-              </button>
-            );
-          })}
-          {(settings?.providers ?? []).length === 0 && (
-            <div className="menu-note">No saved providers yet — save one under Model settings.</div>
-          )}
+          <div className="menu-note">A thread picks its own server above its composer. This is the one a new thread starts on.</div>
+          {(providers?.providers ?? []).map((p) => (
+            <div key={p.name} className={cx('menu-item', p.name === providers?.default && 'current')}>
+              <span className="opt-mark">{p.name === providers?.default && <Check size={12} />}</span>
+              <span className="opt-text">
+                <span className="opt-title">{p.name}</span>
+                <span className="opt-desc mono">{p.model}</span>
+              </span>
+            </div>
+          ))}
+          {(providers?.providers.length ?? 0) === 0 && <div className="menu-note">No providers yet — add one under Model…</div>}
           <div className="menu-sep" />
           <button type="button" className="menu-item" onClick={() => navigate('/admin/model')}>
-            <Cpu size={14} /> Model settings…
+            <Cpu size={14} /> Model…
           </button>
           <button type="button" className="menu-item" onClick={onHelp}>
             <Keyboard size={14} /> Keyboard shortcuts
