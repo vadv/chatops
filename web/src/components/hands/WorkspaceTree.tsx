@@ -248,7 +248,13 @@ export function WorkspaceTree({
                 if (e.dir) {
                   const shut = !!collapsed[e.path];
                   return (
-                    <li key={e.path} role="treeitem" aria-expanded={!shut} style={{ paddingLeft: 12 + depth * 14 }}>
+                    <li
+                      key={e.path}
+                      role="treeitem"
+                      aria-expanded={!shut}
+                      data-depth={depth}
+                      style={{ paddingLeft: 12 + depth * 14, ['--depth' as string]: String(depth) }}
+                    >
                       <button type="button" className="ws-row" onClick={() => setCollapsed({ ...collapsed, [e.path]: !shut })}>
                         <ChevronRight size={12} className={cx('chev', !shut && 'open')} />
                         {shut ? <Folder size={14} /> : <FolderOpen size={14} />}
@@ -260,7 +266,12 @@ export function WorkspaceTree({
                   );
                 }
                 return (
-                  <li key={e.path} role="treeitem" style={{ paddingLeft: 12 + depth * 14 }}>
+                  <li
+                    key={e.path}
+                    role="treeitem"
+                    data-depth={depth}
+                    style={{ paddingLeft: 12 + depth * 14, ['--depth' as string]: String(depth) }}
+                  >
                     {e.link ? (
                       <span className="ws-row static" data-tip="A symbolic link: listed, never followed">
                         <Link2 size={14} />

@@ -210,6 +210,22 @@
   overflow-y: auto;
 }
 
+/* A guide rail per level, under the parent's icon: a long subtree must never make
+   the next root file look like its last child. */
+.ws-tree li {
+  position: relative;
+}
+
+.ws-tree li:not([data-depth='0'])::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--line-2);
+  left: calc(12px + (var(--depth) - 1) * 14px + 6px);
+}
+
 .ws-row {
   display: flex;
   align-items: center;
