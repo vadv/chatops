@@ -28,7 +28,7 @@ describe('QueueCard', () => {
 
     expect(screen.getByText('next')).toBeInTheDocument();
     expect(screen.getByText('cuts in front')).toBeInTheDocument();
-    expect(screen.getByText('stops the current turn')).toBeInTheDocument();
+    expect(screen.getByText('stops the running turn')).toBeInTheDocument();
   });
 
   it('says when a message comes from a schedule rather than a person', () => {

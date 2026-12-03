@@ -227,7 +227,7 @@ export function Model() {
       const field = document.querySelectorAll<HTMLInputElement>('.provider-name')[unnamed];
       field?.scrollIntoView({ block: 'center' });
       field?.focus();
-      toast(`Provider ${unnamed + 1} has no name — a thread picks a server by its name.`, 'error');
+      toast(`Provider ${unnamed + 1} has no name.`, 'error');
       return;
     }
     for (const c of cards) {
@@ -261,8 +261,8 @@ export function Model() {
     const name = c.name.trim();
     const isDefault = name !== '' && name === defaultName;
     const question = isDefault
-      ? `Remove ${name}? It is the default, so new threads would be left with no server to ask.`
-      : `Remove ${name || 'this provider'}? Threads that asked it by name will fall back to the default.`;
+      ? `Remove ${name}? It is the default, so new threads would have no server.`
+      : `Remove ${name || 'this provider'}? Threads naming it fall back to the default.`;
     if (!(await confirm(question, 'Remove'))) return;
     setForm((f) => ({
       cards: f.cards.filter((x) => x.id !== c.id),
@@ -301,7 +301,7 @@ export function Model() {
                 <input
                   className="input provider-name"
                   value={c.name}
-                  placeholder="name — how a thread names this server"
+                  placeholder="name"
                   aria-label="Provider name"
                   spellCheck={false}
                   onChange={(e) => patch(c.id, { name: e.target.value })}
@@ -313,9 +313,9 @@ export function Model() {
                     Make default
                   </Button>
                 )}
-                <IconButton label="Copy this provider into a new row" size="s" icon={<Copy size={13} />} onClick={() => clone(c.id)} />
+                <IconButton label="Copy this provider" size="s" icon={<Copy size={13} />} onClick={() => clone(c.id)} />
                 <IconButton
-                  label="Ask this server which models it runs"
+                  label="Test this provider"
                   size="s"
                   icon={c.testing ? <Spinner size={13} /> : <RefreshCw size={13} />}
                   disabled={c.testing}
@@ -335,7 +335,7 @@ export function Model() {
                     onChange={(e) => patch(c.id, { base_url: e.target.value })}
                   />
                 </Field>
-                <Field label="Model" hint={c.models && c.models.length > 0 ? `${c.models.length} offered — pick one below` : undefined}>
+                <Field label="Model" hint={c.models && c.models.length > 0 ? `${c.models.length} offered` : undefined}>
                   <input
                     className="input code"
                     value={c.model}
@@ -347,7 +347,7 @@ export function Model() {
               </div>
 
               <div className="provider-row-grid thirds">
-                <Field label="Context window" hint="tokens this server allocates">
+                <Field label="Context window">
                   <input
                     className="input num"
                     type="number"
@@ -357,7 +357,7 @@ export function Model() {
                     onChange={(e) => patch(c.id, { context_window: Number(e.target.value) })}
                   />
                 </Field>
-                <Field label="Reply cap" hint="tokens one answer may cost">
+                <Field label="Max reply tokens">
                   <input
                     className="input num"
                     type="number"
@@ -380,7 +380,7 @@ export function Model() {
                 </Field>
               </div>
 
-              <Field label="Extra request fields" hint='sent in the request body as they are, like {"top_p": 0.95}'>
+              <Field label="Extra request fields" hint='a JSON object, like {"top_p": 0.95}'>
                 <input
                   className="input code"
                   value={c.extra_body}
@@ -394,10 +394,7 @@ export function Model() {
                   <input type="checkbox" checked={c.images} onChange={(e) => patch(c.id, { images: e.target.checked })} />
                   This model looks at images itself
                 </label>
-                <label
-                  className="check-line tight"
-                  data-tip="No server, no key, no network. Nothing a thread says is answered by anything real."
-                >
+                <label className="check-line tight" data-tip="No server, no key, no network.">
                   <input type="checkbox" checked={c.mock} onChange={(e) => patch(c.id, { mock: e.target.checked })} />
                   Built-in mock model
                 </label>
@@ -406,13 +403,7 @@ export function Model() {
               <Field
                 label="API key"
                 as="div"
-                hint={
-                  c.keyHint
-                    ? `saved · ${c.keyHint}`
-                    : keyFrom
-                      ? `the same server as ${keyFrom.name} — its saved key is used on save`
-                      : 'none saved'
-                }
+                hint={c.keyHint ? `saved · ${c.keyHint}` : keyFrom ? `same server as ${keyFrom.name} — its key is reused` : 'none saved'}
               >
                 <div className="row-actions">
                   <input

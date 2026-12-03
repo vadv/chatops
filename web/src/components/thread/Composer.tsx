@@ -16,8 +16,8 @@ const drafts = new Map<string, string>();
 
 /** What a message to a busy agent can ask for. */
 const DELIVERY: ReadonlyArray<readonly [Delivery, string, string]> = [
-  ['queue', 'Queue', 'It joins the conversation at the next step, after the ones ahead of it.'],
-  ['interrupt', 'Interrupt', 'The running turn stops and this message is the next thing said.'],
+  ['queue', 'Queue', 'At the next step, after the ones ahead of it'],
+  ['interrupt', 'Interrupt', 'Stops the running turn'],
 ];
 
 const DELIVERY_ICON: Record<Delivery, ReactNode> = {
@@ -229,9 +229,7 @@ export function Composer({
           value={text}
           disabled={disabled}
           spellCheck
-          placeholder={
-            disabled ? 'This thread is closed.' : running ? 'Queue a message — it enters the conversation at the next step' : 'Message'
-          }
+          placeholder={disabled ? 'This thread is closed.' : running ? 'Queue a message' : 'Message'}
           onChange={(e) => change(e.target.value)}
           onKeyDown={keydown}
           onPaste={(e) => {
@@ -324,9 +322,9 @@ export function Composer({
                     className={cx('composer-chip', 'opens', !chosen && !fallback && 'warn')}
                     data-tip={
                       chosen
-                        ? `This thread asks ${chosen.name}: ${chosen.model}`
+                        ? `${chosen.name} · ${chosen.model}`
                         : fallback
-                          ? `The service default: ${fallback.name}: ${fallback.model}`
+                          ? `Service default · ${fallback.name} · ${fallback.model}`
                           : 'No provider is configured'
                     }
                   >
@@ -394,7 +392,7 @@ export function Composer({
                 drop="up"
                 panelClassName="opt-pop"
                 summary={
-                  <span className="composer-chip opens" data-tip="The agent is busy: when this message enters">
+                  <span className="composer-chip opens" data-tip="When this message enters">
                     {DELIVERY_ICON[delivery]}
                     <span>{DELIVERY.find(([id]) => id === delivery)?.[1]}</span>
                     <ChevronDown size={11} className="chev" />

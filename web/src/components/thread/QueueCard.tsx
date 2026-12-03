@@ -66,7 +66,7 @@ export function QueueCard({
                       )}
                       {cuts && (
                         <span className="queue-tag cut">
-                          <Zap size={10} /> stops the current turn
+                          <Zap size={10} /> stops the running turn
                         </span>
                       )}
                     </span>
