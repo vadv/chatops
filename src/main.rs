@@ -39,7 +39,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let cfg = Config::parse();
-    let store = store::Store::new(cfg.data_dir.clone());
+    // The store seals the settings' keys to this identity, so it needs the path before the
+    // first read: an upgraded install's sealed file has to open at startup, not on save.
+    let store = store::Store::new(cfg.data_dir.clone()).with_secrets_path(cfg.secrets_path());
     store.init().await?;
 
     let keys = auth::Keys::load(&store.keys_path(), cfg.extra_keys())?;

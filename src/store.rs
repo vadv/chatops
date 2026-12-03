@@ -228,6 +228,10 @@ struct StateDoc {
 
 pub struct Store {
     pub root: PathBuf,
+    /// Where the service's age identity lives. When it is set, the keys in `settings.md` are
+    /// written as armored ciphertext, so reading the data directory — or copying it to
+    /// another machine — no longer hands over the model servers' credentials.
+    pub secrets_path: Option<PathBuf>,
 }
 
 impl Store {
@@ -236,6 +240,39 @@ impl Store {
     pub fn new(root: PathBuf) -> Self {
         Self {
             root: std::path::absolute(&root).unwrap_or(root),
+            secrets_path: None,
+        }
+    }
+
+    /// Name the identity the settings' keys are sealed to.
+    pub fn with_secrets_path(mut self, path: PathBuf) -> Self {
+        self.secrets_path = Some(std::path::absolute(&path).unwrap_or(path));
+        self
+    }
+
+    /// The identity to seal to. Failing to read it is not something to carry on past:
+    /// writing plaintext because the key would not open would quietly undo the encryption
+    /// the operator is relying on.
+    fn cipher(&self) -> Result<Option<crate::secrets::Key>, AppError> {
+        match &self.secrets_path {
+            None => Ok(None),
+            Some(path) => crate::secrets::Key::load(path).map(Some).map_err(|e| {
+                AppError::internal(format!(
+                    "{} cannot be read; the settings' keys cannot be written safely without it: {e}",
+                    path.display()
+                ))
+            }),
+        }
+    }
+
+    /// Write a key into the settings file: sealed when the service has an age identity, and
+    /// in the clear only for a store that was never given one.
+    fn seal_key(cipher: &Option<crate::secrets::Key>, key: &str) -> Result<String, AppError> {
+        match cipher {
+            None => Ok(key.to_string()),
+            Some(k) => k
+                .seal(key)
+                .map_err(|e| AppError::internal(format!("cannot seal the model key: {e}"))),
         }
     }
 
@@ -740,10 +777,51 @@ impl Store {
 
     // ---- settings
 
+    /// Open the sealed keys in a settings block. A file written before keys were sealed holds
+    /// them in the clear and still loads as it is; the next save seals them.
+    fn unseal(&self, settings: &mut Settings) -> Result<(), AppError> {
+        use crate::secrets::Key;
+        let sealed = settings.llm_key.get().is_some_and(Key::is_sealed)
+            || settings
+                .providers
+                .iter()
+                .any(|p| p.key.get().is_some_and(Key::is_sealed));
+        if !sealed {
+            return Ok(());
+        }
+        let cipher = self.cipher()?.ok_or_else(|| {
+            AppError::internal(
+                "settings.md holds sealed keys, but this data directory names no age identity to open them",
+            )
+        })?;
+        if let Some(value) = settings
+            .llm_key
+            .get()
+            .filter(|v| Key::is_sealed(v))
+            .map(str::to_string)
+        {
+            settings.llm_key =
+                crate::config::Secret(Some(cipher.open(&value).map_err(AppError::internal)?));
+        }
+        for preset in &mut settings.providers {
+            if let Some(value) = preset
+                .key
+                .get()
+                .filter(|v| Key::is_sealed(v))
+                .map(str::to_string)
+            {
+                preset.key =
+                    crate::config::Secret(Some(cipher.open(&value).map_err(AppError::internal)?));
+            }
+        }
+        Ok(())
+    }
+
     pub async fn load_settings(&self, default: Settings) -> Result<Settings, AppError> {
         match tokio::fs::read_to_string(self.settings_path()).await {
             Ok(src) => {
                 let mut settings: Settings = from_meta(&src)?;
+                self.unseal(&mut settings)?;
                 settings.normalize();
                 Ok(settings)
             }
@@ -765,13 +843,15 @@ impl Store {
             .as_object()
             .cloned()
             .ok_or_else(|| AppError::internal("metadata is not an object"))?;
-        // `Settings` serializes without its key wherever it goes; the file is where it lives.
+        // `Settings` serializes without its key wherever it goes; the file is where it lives,
+        // sealed to the service's age identity so that this file on its own is not a credential.
+        let cipher = self.cipher()?;
         if let Some(key) = settings.llm_key.get() {
             let mut with_key = Map::new();
             for (name, value) in &meta {
                 with_key.insert(name.clone(), value.clone());
                 if name == "llm_url" {
-                    with_key.insert("llm_key".into(), json!(key));
+                    with_key.insert("llm_key".into(), json!(Self::seal_key(&cipher, key)?));
                 }
             }
             meta = with_key;
@@ -783,7 +863,7 @@ impl Store {
         if let Some(Value::Array(rows)) = meta.get_mut("providers") {
             for (row, preset) in rows.iter_mut().zip(&settings.providers) {
                 if let (Some(obj), Some(key)) = (row.as_object_mut(), preset.key.get()) {
-                    obj.insert("key".into(), json!(key));
+                    obj.insert("key".into(), json!(Self::seal_key(&cipher, key)?));
                 }
             }
         }
@@ -1059,6 +1139,88 @@ mod tests {
             !serde_json::to_string(&back).unwrap().contains("3348"),
             "the key must not leak into the API"
         );
+    }
+
+    /// Whoever can read the data directory can read `settings.md`: a backup, a copied disk,
+    /// a notebook handed to support. The keys in it are sealed to the service's age identity,
+    /// so that file on its own is not a credential.
+    #[tokio::test]
+    async fn settings_keys_are_sealed_and_still_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Store::new(dir.path().to_path_buf()).with_secrets_path(dir.path().join("secrets.key"));
+        store.init().await.unwrap();
+        let mut settings = Settings {
+            llm_key: Secret(Some("sk-service-secret".into())),
+            ..Default::default()
+        };
+        settings.providers.push(ProviderPreset {
+            name: "one".into(),
+            url: "https://one.example/v1".into(),
+            key: Secret(Some("sk-preset-secret".into())),
+            model: "m".into(),
+            vision: false,
+            context: None,
+            max_tokens: None,
+        });
+        store.save_settings(&settings).await.unwrap();
+
+        let raw = std::fs::read_to_string(store.settings_path()).unwrap();
+        assert!(
+            !raw.contains("sk-service-secret"),
+            "the main key is in the clear"
+        );
+        assert!(
+            !raw.contains("sk-preset-secret"),
+            "a preset key is in the clear"
+        );
+        assert!(
+            raw.contains("BEGIN AGE ENCRYPTED FILE"),
+            "the keys were not sealed"
+        );
+
+        let reopened = store.load_settings(Settings::default()).await.unwrap();
+        assert_eq!(reopened.llm_key.get(), Some("sk-service-secret"));
+        assert_eq!(reopened.providers[0].key.get(), Some("sk-preset-secret"));
+    }
+
+    /// An install written before keys were sealed holds them in the clear. It has to open — a
+    /// service that cannot read its own settings does not start at all — and the next save
+    /// seals it, so the upgrade fixes the file instead of leaving the operator to notice.
+    #[tokio::test]
+    async fn a_settings_file_written_in_the_clear_still_opens_and_gets_sealed() {
+        let dir = tempfile::tempdir().unwrap();
+        // Written by a build with no identity to seal to.
+        let plain = Store::new(dir.path().to_path_buf());
+        plain.init().await.unwrap();
+        let settings = Settings {
+            llm_key: Secret(Some("sk-old-plain".into())),
+            ..Default::default()
+        };
+        plain.save_settings(&settings).await.unwrap();
+        assert!(
+            std::fs::read_to_string(plain.settings_path())
+                .unwrap()
+                .contains("sk-old-plain")
+        );
+
+        // The same directory, now with the identity configured.
+        let sealed =
+            Store::new(dir.path().to_path_buf()).with_secrets_path(dir.path().join("secrets.key"));
+        let loaded = sealed.load_settings(Settings::default()).await.unwrap();
+        assert_eq!(
+            loaded.llm_key.get(),
+            Some("sk-old-plain"),
+            "an old file must still open"
+        );
+
+        sealed.save_settings(&loaded).await.unwrap();
+        let raw = std::fs::read_to_string(sealed.settings_path()).unwrap();
+        assert!(
+            !raw.contains("sk-old-plain"),
+            "the rewrite left it in the clear"
+        );
+        assert!(raw.contains("BEGIN AGE ENCRYPTED FILE"));
     }
 
     #[tokio::test]

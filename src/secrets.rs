@@ -90,6 +90,25 @@ impl Key {
     pub fn public(&self) -> &str {
         &self.public
     }
+
+    /// Seal a value to this identity, armored. The service uses this for its own credentials
+    /// — the model servers' keys — so its settings file never holds plaintext.
+    pub fn seal(&self, plaintext: &str) -> Result<String, String> {
+        age::encrypt_and_armor(&self.identity.to_public(), plaintext.as_bytes())
+            .map_err(|e| format!("cannot seal: {e}"))
+    }
+
+    /// Open something this identity sealed.
+    pub fn open(&self, armored: &str) -> Result<String, String> {
+        age::decrypt(&self.identity, armored.as_bytes())
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .map_err(|e| format!("cannot open: {e}"))
+    }
+
+    /// Whether this is armored age ciphertext rather than a value written in the clear.
+    pub fn is_sealed(text: &str) -> bool {
+        text.contains("BEGIN AGE ENCRYPTED FILE")
+    }
 }
 
 /// One chat's secrets, a file each under `secrets/` beside its workspace.

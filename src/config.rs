@@ -51,6 +51,22 @@ impl Config {
             .or_else(|| std::env::var("DOCKER_HOST").ok().filter(|h| !h.is_empty()))
             .unwrap_or_else(|| "unix:///var/run/docker.sock".to_string())
     }
+    /// Where the service's age identity lives: the file that seals chat secrets and the model
+    /// servers' keys held in `settings.md`.
+    pub fn secrets_path(&self) -> std::path::PathBuf {
+        Self::absolute(
+            self.secrets_key
+                .clone()
+                .unwrap_or_else(|| self.data_dir.join("secrets.key")),
+        )
+    }
+
+    /// Absolute, so a service started with `--data-dir data` finds the same file whatever the
+    /// working directory ends up being.
+    fn absolute(path: std::path::PathBuf) -> std::path::PathBuf {
+        std::path::absolute(&path).unwrap_or(path)
+    }
+
     pub fn extra_keys(&self) -> Vec<String> {
         self.keys
             .iter()

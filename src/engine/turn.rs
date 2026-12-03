@@ -810,12 +810,20 @@ mod tests {
             !prompt.contains("Now:"),
             "the clock is back in the cached prefix"
         );
-        // A stamp like `2026-12-03T21:00:00.000Z` always shows up as digit-T-digit.
-        let stamped = prompt
-            .as_bytes()
-            .windows(3)
-            .any(|w| w[1] == b'T' && w[0].is_ascii_digit() && w[2].is_ascii_digit());
-        assert!(!stamped, "a wall-clock stamp sits in the system prompt");
+        // The clock used to be an RFC 3339 stamp, so its date is what has to be absent. A bare
+        // digit-T-digit search cannot prove that: the chat and thread ids are ULIDs, base32
+        // ids that regularly contain a `T` between two digits and would fail this at random.
+        let now = time::OffsetDateTime::now_utc();
+        let today = format!(
+            "{:04}-{:02}-{:02}",
+            now.year(),
+            now.month() as u32,
+            now.day()
+        );
+        assert!(
+            !prompt.contains(&today),
+            "today's date ({today}) sits in the cached prefix"
+        );
         assert!(
             prompt.contains(&h.id),
             "the thread still says which thread it is"

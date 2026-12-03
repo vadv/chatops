@@ -163,10 +163,7 @@ impl App {
         // The secrets key is read once, at startup: what it opens is what the service has.
         // In the data directory unless another file is named: the directory carries everything,
         // and moves to another machine whole.
-        let key_path = cfg
-            .secrets_key
-            .clone()
-            .unwrap_or_else(|| store.root.join("secrets.key"));
+        let key_path = cfg.secrets_path();
         let (key, key_error) = match crate::secrets::Key::load(&key_path) {
             Ok(key) => {
                 tracing::info!(key = %key_path.display(), public = %key.public(), "secrets are sealed with this key");
@@ -304,7 +301,10 @@ impl App {
         dir: &std::path::Path,
         key: Option<std::path::PathBuf>,
     ) -> Arc<Self> {
-        let store = Store::new(dir.to_path_buf());
+        // Same rule as the real service: the store seals the settings' keys to this identity,
+        // and it has to know the path before the settings are first read.
+        let store = Store::new(dir.to_path_buf())
+            .with_secrets_path(key.clone().unwrap_or_else(|| dir.join("secrets.key")));
         store.init().await.unwrap();
         let keys = Keys::load(&store.keys_path(), vec![]).unwrap();
         let settings = store.load_settings(Settings::default()).await.unwrap();
