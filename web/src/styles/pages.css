@@ -230,6 +230,10 @@
 
 .panel {
   display: grid;
+  /* One column, and one that may shrink: an implicit auto column grows to the widest
+     unbreakable thing inside it — a long secret name, a nowrap description — and then the
+     card is wider than the drawer holding it, with a scrollbar to reach the rest. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   min-width: 0;
   padding: 16px;
@@ -449,6 +453,7 @@
   margin: 0;
   padding: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 3px;
 }
 
