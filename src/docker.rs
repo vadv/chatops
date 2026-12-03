@@ -275,8 +275,14 @@ impl Tail {
 // ---------------------------------------------------------------------------------------
 // The engine
 
-/// What a container gets. The engine is asked for exactly this and nothing more:
-/// no host path but the workspace, no capability, no device.
+/// The device nodes a container may be handed. `/dev/net/tun` is what a WireGuard
+/// interface needs; the rest of `/dev` is a raw disk or the host's memory, which is not a
+/// device to give away.
+pub const ALLOWED_DEVICES: &[&str] = &["/dev/net/tun"];
+
+/// What a container gets. The engine is asked for exactly this and nothing more: no host
+/// path but the workspace, no device but the ones on `ALLOWED_DEVICES`, and one capability
+/// — `NET_ADMIN` — only when it was asked for.
 #[derive(Clone, Debug)]
 pub struct RunSpec {
     pub name: String,
@@ -294,6 +300,11 @@ pub struct RunSpec {
     /// `(engine volume, where it is mounted)`: data that outlives the container.
     pub volumes: Vec<(String, String)>,
     pub internet: bool,
+    /// `NET_ADMIN`: make and address interfaces, set routes. A WireGuard interface needs
+    /// this together with `/dev/net/tun`.
+    pub net_admin: bool,
+    /// Host device nodes handed in; `Engine::run` refuses any but `ALLOWED_DEVICES`.
+    pub devices: Vec<String>,
     pub thread: Option<String>,
 }
 
@@ -559,6 +570,16 @@ impl Engine {
     // ---- running
 
     pub async fn run(&self, chat: &str, spec: RunSpec, replace: bool) -> Result<Container, String> {
+        // The device list is checked here rather than in the tool: this is where every
+        // caller passes, and a container handed /dev/sda reads the host's disk.
+        for device in &spec.devices {
+            if !ALLOWED_DEVICES.contains(&device.as_str()) {
+                return Err(format!(
+                    "`{device}` is not a device a container may be given; allowed: {}",
+                    ALLOWED_DEVICES.join(", ")
+                ));
+            }
+        }
         if !valid_name(&spec.name) {
             return Err("`name` must be 1–40 characters of a-z, 0-9 and '-', starting with a letter or digit".into());
         }
@@ -648,6 +669,19 @@ impl Engine {
             }),
             host_config: Some(HostConfig {
                 init: Some(true),
+                // One capability, named here, and only when asked. A list a model may fill
+                // in is an invitation to reach for SYS_ADMIN.
+                cap_add: spec.net_admin.then(|| vec!["NET_ADMIN".to_string()]),
+                devices: (!spec.devices.is_empty()).then(|| {
+                    spec.devices
+                        .iter()
+                        .map(|node| DeviceMapping {
+                            path_on_host: Some(node.clone()),
+                            path_in_container: Some(node.clone()),
+                            cgroup_permissions: Some("rwm".into()),
+                        })
+                        .collect()
+                }),
                 // The engine's own capabilities, so that root inside is root and a stock
                 // image (`postgres` switching to its own user) starts as it should.
                 // no-new-privileges stays on the services; the agent's own container is the
@@ -2136,6 +2170,8 @@ mod tests {
                     secrets: vec![],
                     volumes: vec![],
                     internet: false,
+                    net_admin: false,
+                    devices: vec![],
                     thread: None,
                 },
                 false,
@@ -2265,6 +2301,8 @@ mod tests {
             secrets: vec![],
             volumes: vec![],
             internet: false,
+            net_admin: false,
+            devices: vec![],
             thread: None,
         };
 
