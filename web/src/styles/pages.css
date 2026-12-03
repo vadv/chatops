@@ -293,6 +293,9 @@
 
 .panel-list {
   display: grid;
+  /* A column that is allowed to shrink: an auto track sizes itself to the longest
+     thread title and pushes the whole row out of the card on a phone. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   margin: 0 -8px;
 }

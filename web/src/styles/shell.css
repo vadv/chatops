@@ -300,6 +300,7 @@
   position: relative;
   display: flex;
   align-items: center;
+  min-width: 0;
   border-radius: var(--r-8);
 }
 
