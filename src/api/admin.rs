@@ -225,15 +225,22 @@ pub async fn put_settings(
             .into_iter()
             .map(|r| {
                 let name = r.name.trim().to_string();
+                // A key and a window belong to a server, not to a label. The browser never
+                // holds the key, so a rename always arrives without one: match the previous row
+                // by name, and when the name is new, the same endpoint and model is the same
+                // server — its key and window stay with it.
+                let stored = old.iter().find(|o| o.name == name).or_else(|| {
+                    let url = r.url.trim().trim_end_matches('/');
+                    let model = r.model.trim();
+                    if url.is_empty() && model.is_empty() {
+                        return None;
+                    }
+                    old.iter().find(|o| o.url == url && o.model == model)
+                });
                 let key = match r.key {
                     Some(k) => Secret(Some(k.trim().to_string()).filter(|k| !k.is_empty())),
-                    None => old
-                        .iter()
-                        .find(|o| o.name == name)
-                        .map(|o| o.key.clone())
-                        .unwrap_or_default(),
+                    None => stored.map(|o| o.key.clone()).unwrap_or_default(),
                 };
-                let stored = old.iter().find(|o| o.name == name);
                 ProviderPreset {
                     name,
                     url: r.url,
@@ -374,6 +381,49 @@ mod tests {
             serde_json::json!("…3348"),
             "saving a row without a key must not eat the stored one: {shown}"
         );
+    }
+
+    /// Renaming a preset is a label change, not a new server. The browser never holds the
+    /// key, so a rename always arrives without one, and matching the previous row by the new
+    /// name found nothing — the save then wiped the stored key and the window with it.
+    #[tokio::test]
+    async fn renaming_a_provider_keeps_its_key_and_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::for_tests(dir.path()).await;
+        let mut settings = app.settings().await;
+        settings.providers = vec![ProviderPreset {
+            name: "old name".into(),
+            url: "http://192.168.0.10:8080/v1".into(),
+            key: Secret(Some("sk-local-3348".into())),
+            model: "qwen".into(),
+            vision: true,
+            context: Some(262_144),
+            max_tokens: Some(32_768),
+        }];
+        app.save_settings(settings).await.unwrap();
+
+        let mut p = patch(None, None);
+        p.providers = Some(vec![ProviderPatch {
+            name: "new name".into(),
+            url: "http://192.168.0.10:8080/v1".into(),
+            model: "qwen".into(),
+            vision: true,
+            key: None,
+            context: None,
+            max_tokens: None,
+        }]);
+        let _ = put_settings(State(app.clone()), Json(p)).await.unwrap();
+
+        let shown = app.settings_api().await;
+        let preset = &shown["providers"][0];
+        assert_eq!(preset["name"], "new name");
+        assert_eq!(
+            preset["key_hint"],
+            serde_json::json!("…3348"),
+            "a rename must not disarm the preset: {shown}"
+        );
+        assert_eq!(preset["context"], 262_144, "and must not drop its window");
+        assert_eq!(preset["max_tokens"], 32_768);
     }
 
     #[tokio::test]

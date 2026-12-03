@@ -77,9 +77,13 @@ pub(super) async fn deliver(
     h: &ThreadHandle,
     items: Vec<Queued>,
 ) -> Result<(), AppError> {
-    h.persist(&app.store).await;
+    // The drained queue is written only after the messages reached the transcript, and every
+    // block carries the id it came from. A death in between therefore replays nothing and
+    // loses nothing: on reload the delivered ids are already in the transcript and the rest
+    // of the queue is still there. Persisting first lost accepted prompts silently.
     for q in items {
         let mut block = Block::user(h.next_seq(), q.ts, q.text);
+        block.attrs.insert("queued_id".into(), json!(q.id));
         if let Some(job) = &q.job {
             block.attrs.insert("job".into(), json!(job.id));
             block.attrs.insert("job_name".into(), json!(job.name));
@@ -94,6 +98,7 @@ pub(super) async fn deliver(
         }
         append_block(h, block).await?;
     }
+    h.persist(&app.store).await;
     Ok(())
 }
 
@@ -1271,6 +1276,124 @@ mod tests {
             .unwrap();
         assert_eq!(disk.len(), h.blocks().len());
         assert!(disk.iter().all(|b| b.complete));
+    }
+
+    /// A crash between “the message reached the transcript” and “the drained queue was
+    /// rewritten” must not ask the model the same thing twice: in an act chat a replay runs
+    /// real commands again. Each block carries the queued id it came from, so recovery can
+    /// tell a delivered message from one that never made it.
+    #[tokio::test]
+    async fn a_message_already_in_the_transcript_is_not_delivered_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let thread_id = {
+            let app = App::for_tests(dir.path()).await;
+            let chat = app
+                .store
+                .create_chat_with("Ops", "default", crate::store::MODE_PLAN, vec![])
+                .await
+                .unwrap();
+            let h = app.create_thread(&chat.id, None).await.unwrap();
+            let path = app.store.thread_file(&chat.id, &h.id);
+            let header = std::fs::read_to_string(&path).unwrap();
+            let nonce = doc_nonce(&header);
+
+            // q1 is already in the transcript; q2 was never written.
+            let mut delivered = Block::user(1, "2026-11-30T10:00:00.000Z", "already asked");
+            delivered.attrs.insert("queued_id".into(), json!("q1"));
+            let text = format!(
+                "{header}{}{}{}",
+                transcript::m_open(&nonce, &delivered),
+                "already asked\n",
+                transcript::m_end(&nonce, None)
+            );
+            std::fs::write(&path, text).unwrap();
+
+            let mut meta = h.meta();
+            meta.status = RUNNING.into();
+            let queued = |id: &str, text: &str| Queued {
+                when: crate::store::Delivery::Queue,
+                id: id.into(),
+                ts: "2026-11-30T10:00:01.000Z".into(),
+                text: text.into(),
+                job: None,
+                attachments: Vec::new(),
+            };
+            app.store
+                .write_thread_state(
+                    &meta,
+                    &[queued("q1", "already asked"), queued("q2", "never written")],
+                )
+                .await
+                .unwrap();
+            h.id.clone()
+        };
+
+        // A fresh process over the same data directory.
+        let app = App::for_tests(dir.path()).await;
+        let h = app.thread(&thread_id).await.unwrap();
+        assert!(
+            wait_until(Duration::from_secs(30), || {
+                h.blocks().iter().any(|b| b.text() == "never written")
+            })
+            .await,
+            "the message that never reached the transcript still runs"
+        );
+        let blocks = h.blocks();
+        assert_eq!(
+            blocks
+                .iter()
+                .filter(|b| b.text() == "already asked")
+                .count(),
+            1,
+            "q1 was already in the transcript and must not be asked a second time"
+        );
+    }
+
+    /// A message is accepted and persisted while the thread is still idle — a turn marks it
+    /// running only later. Recovery that looks only at the status walks straight past such a
+    /// thread, so the accepted prompt waits there until something else starts the thread.
+    #[tokio::test]
+    async fn an_idle_thread_holding_queued_work_is_recovered() {
+        let dir = tempfile::tempdir().unwrap();
+        let thread_id = {
+            let app = App::for_tests(dir.path()).await;
+            let chat = app
+                .store
+                .create_chat_with("Ops", "default", crate::store::MODE_PLAN, vec![])
+                .await
+                .unwrap();
+            let h = app.create_thread(&chat.id, None).await.unwrap();
+            let mut meta = h.meta();
+            meta.status = IDLE.into();
+            app.store
+                .write_thread_state(
+                    &meta,
+                    &[Queued {
+                        when: crate::store::Delivery::Queue,
+                        id: "q1".into(),
+                        ts: "2026-11-30T10:00:01.000Z".into(),
+                        text: "asked, then the process died".into(),
+                        job: None,
+                        attachments: Vec::new(),
+                    }],
+                )
+                .await
+                .unwrap();
+            h.id.clone()
+        };
+
+        // A fresh process over the same data directory.
+        let app = App::for_tests(dir.path()).await;
+        let h = app.thread(&thread_id).await.unwrap();
+        assert!(
+            wait_until(Duration::from_secs(30), || {
+                h.blocks()
+                    .iter()
+                    .any(|b| b.text() == "asked, then the process died")
+            })
+            .await,
+            "accepted work in an idle thread must still be carried out"
+        );
     }
 
     /// With a secret in the chat, text is held back on its way to the page and the file

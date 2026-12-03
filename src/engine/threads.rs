@@ -60,6 +60,19 @@ impl App {
         }
         writer.sync().await?;
 
+        // A queued message whose text already reached the transcript was delivered: the
+        // process can die after that append and before the drained queue is rewritten.
+        // Dropping it here is what stops a restart from running the same instruction twice,
+        // which in an act chat would mean carrying out real commands a second time.
+        let delivered: std::collections::HashSet<String> = blocks
+            .iter()
+            .filter_map(|b| b.attrs.get("queued_id").and_then(Value::as_str))
+            .map(str::to_string)
+            .collect();
+        let queue: Vec<Queued> = queue
+            .into_iter()
+            .filter(|q| !delivered.contains(&q.id))
+            .collect();
         let (tx, _) = broadcast::channel(EVENT_CAPACITY);
         let handle = Arc::new(ThreadHandle {
             id: thread_id.to_string(),

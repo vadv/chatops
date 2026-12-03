@@ -324,19 +324,23 @@ impl App {
 
     /// Index every thread and park the ones that were running when the process died.
     pub async fn init(self: &Arc<Self>) -> Result<(), AppError> {
-        let mut running = Vec::new();
+        let mut resume = Vec::new();
         for chat in self.store.list_chats().await {
-            for meta in self.store.list_threads(&chat.id).await {
+            for (meta, pending) in self.store.thread_states(&chat.id).await {
                 self.chat_of
                     .write()
                     .unwrap_or_else(|e| e.into_inner())
                     .insert(meta.id.clone(), chat.id.clone());
-                if meta.status == RUNNING {
-                    running.push((meta.id.clone(), chat.id.clone()));
+                // A thread that was mid-turn needs recovering, and so does an idle one still
+                // holding accepted messages: the first message is persisted before any turn
+                // marks the thread running, so dying in between leaves work in an idle thread
+                // that status-based recovery would walk straight past.
+                if meta.status == RUNNING || pending > 0 {
+                    resume.push((meta.id.clone(), chat.id.clone()));
                 }
             }
         }
-        for (thread_id, chat_id) in running {
+        for (thread_id, chat_id) in resume {
             match self.load_thread(&chat_id, &thread_id).await {
                 Ok(h) => {
                     h.set_status(IDLE);

@@ -475,7 +475,11 @@ impl Store {
 
     // ---- threads
 
-    pub async fn list_threads(&self, chat: &str) -> Vec<ThreadMeta> {
+    /// Every thread's stored state and how many messages it still holds undelivered.
+    /// Recovery needs the queue, not just the status: a message is accepted and persisted
+    /// while the thread is still idle, so a process that dies before the turn starts leaves
+    /// real work behind in a thread whose status says nothing is happening.
+    pub async fn thread_states(&self, chat: &str) -> Vec<(ThreadMeta, usize)> {
         let mut out = Vec::new();
         let Ok(mut rd) = tokio::fs::read_dir(self.threads_dir(chat)).await else {
             return out;
@@ -488,12 +492,22 @@ impl Store {
                 continue;
             };
             match from_meta::<StateDoc>(&src) {
-                Ok(state) => out.push(state.meta),
+                Ok(state) => out.push((state.meta, state.queue.len())),
                 Err(e) => {
                     tracing::warn!(path = ?entry.path(), error = %e.message, "unreadable thread state")
                 }
             }
         }
+        out
+    }
+
+    pub async fn list_threads(&self, chat: &str) -> Vec<ThreadMeta> {
+        let mut out: Vec<ThreadMeta> = self
+            .thread_states(chat)
+            .await
+            .into_iter()
+            .map(|(meta, _)| meta)
+            .collect();
         out.sort_by(|a, b| b.updated.cmp(&a.updated));
         out
     }
