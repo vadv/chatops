@@ -394,7 +394,9 @@
   opacity: 1;
 }
 
-.thread-row.active {
+/* The row the operator is on, whether it is a thread or a page of the sidebar. */
+.thread-row.active,
+.nav-row.active {
   background: var(--bg-3);
   box-shadow: inset 2px 0 0 var(--acc);
 }
