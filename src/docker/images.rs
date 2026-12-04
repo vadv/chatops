@@ -79,6 +79,7 @@ impl Engine {
         let tags = HashMap::from([
             (LABEL_MANAGED.to_string(), "true".to_string()),
             (LABEL_CHAT.to_string(), chat.to_string()),
+            (LABEL_DATA.to_string(), self.data.clone()),
         ]);
         // BuildKit on a loaded or freshly restarted engine sometimes answers "no active
         // sessions" mid-metadata — a transient of its own, on any platform. One retry,

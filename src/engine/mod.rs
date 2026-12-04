@@ -263,7 +263,9 @@ impl App {
         if let Some(engine) = self.engine.read().await.clone() {
             return Ok(engine);
         }
-        let engine = Arc::new(crate::docker::Engine::connect(&self.cfg.docker_host()).await?);
+        let engine = Arc::new(
+            crate::docker::Engine::connect(&self.cfg.docker_host(), &self.cfg.data_dir).await?,
+        );
         *self.engine.write().await = Some(engine.clone());
         Ok(engine)
     }
@@ -314,6 +316,46 @@ impl App {
                     }
                 }
                 tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        });
+    }
+
+    /// Once at startup, away from the request path: take away what this service made
+    /// and no one owns any more. An engine that cannot be reached is reported and
+    /// left — docker being slow or down is no reason to refuse a page.
+    pub fn start_docker_sweep(self: &Arc<Self>) {
+        let app = self.clone();
+        tokio::spawn(async move {
+            let engine = match tokio::time::timeout(Duration::from_secs(10), app.engine()).await {
+                Ok(Ok(engine)) => engine,
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "docker sweep skipped: no engine");
+                    return;
+                }
+                Err(_) => {
+                    tracing::warn!("docker sweep skipped: the engine did not answer in time");
+                    return;
+                }
+            };
+            let known: HashSet<String> = app
+                .store
+                .list_chats()
+                .await
+                .into_iter()
+                .map(|chat| chat.id)
+                .collect();
+            let removed = engine.sweep(&known).await;
+            if removed.is_empty() {
+                tracing::info!(
+                    chats = known.len(),
+                    "docker sweep: nothing of ours was left over"
+                );
+            } else {
+                tracing::info!(
+                    chats = known.len(),
+                    ?removed,
+                    "docker sweep removed what was left over"
+                );
             }
         });
     }

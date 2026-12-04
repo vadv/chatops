@@ -37,7 +37,7 @@ impl Engine {
             Err(e) if is_not_found(&e) => {}
             Err(e) => return Err(why(e)),
         }
-        let mut net_labels = labels(chat, "", "", None);
+        let mut net_labels = labels(chat, "", "", None, &self.data);
         net_labels.remove(LABEL_NAME);
         net_labels.remove(LABEL_ROLE);
         net_labels.insert(LABEL_MANAGED.to_string(), "true".into());
@@ -80,7 +80,7 @@ impl Engine {
         }
         let request = VolumeCreateRequest {
             name: Some(full.clone()),
-            labels: Some(labels(chat, name, "", None)),
+            labels: Some(labels(chat, name, "", None, &self.data)),
             ..Default::default()
         };
         match self.docker.create_volume(request).await {

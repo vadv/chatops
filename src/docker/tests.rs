@@ -121,7 +121,10 @@ async fn an_absent_image_is_pulled() {
         return;
     }
     const CHAT: &str = "01CHATTEST000000000000001";
-    let engine = Engine::connect("unix:///var/run/docker.sock")
+    // Owned by a folder that dies with the test: whatever this leaves behind is
+    // provably childless, so the next startup sweep takes it.
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::connect("unix:///var/run/docker.sock", dir.path())
         .await
         .unwrap();
     engine.remove_chat(CHAT).await;
@@ -166,7 +169,8 @@ async fn a_cold_base_builds_through_the_cli_fallback() {
     };
     let host =
         std::env::var("DOCKER_HOST").unwrap_or_else(|_| "unix:///var/run/docker.sock".into());
-    let engine = Engine::connect(&host).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::connect(&host, dir.path()).await.unwrap();
     let chat = crate::ids::ulid();
     let dir = tempfile::tempdir().unwrap();
     let context = dir.path().join("ctx");
@@ -252,7 +256,8 @@ async fn a_real_engine_builds_runs_executes_and_forgets() {
 
     let host =
         std::env::var("CHAT_DOCKER_HOST").unwrap_or_else(|_| "unix:///var/run/docker.sock".into());
-    let engine = Engine::connect(&host).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::connect(&host, dir.path()).await.unwrap();
     assert!(!engine.version().await.unwrap().is_empty());
     engine.remove_chat(CHAT).await;
 
@@ -680,4 +685,127 @@ fn context_tarball_honours_dockerignore_and_keeps_symlinks_as_links() {
         joined.contains("Symlink") && joined.contains("scripts/link"),
         "{joined}"
     );
+}
+
+#[test]
+fn an_object_is_left_over_only_when_its_owner_or_its_chat_is_gone() {
+    use std::collections::HashSet;
+    let tagged = |folder: &str, chat: &str| {
+        HashMap::from([
+            (LABEL_DATA.to_string(), folder.to_string()),
+            (LABEL_CHAT.to_string(), chat.to_string()),
+        ])
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("data");
+    std::fs::create_dir(&folder).unwrap();
+    let path = folder.to_string_lossy().into_owned();
+    let ours: HashSet<String> = ["alive".to_string()].into_iter().collect();
+    let none: HashSet<String> = HashSet::new();
+
+    // The folder is on disk, so the service that made it is still around.
+    assert!(
+        !sweep::left_over(&tagged(&path, "alive"), &path, &ours),
+        "a chat the store still has keeps everything"
+    );
+    assert!(
+        sweep::left_over(&tagged(&path, "deleted"), &path, &ours),
+        "a chat of ours the store lost is left over: the delete that never reached docker"
+    );
+    assert!(
+        !sweep::left_over(&tagged(&path, "deleted"), "/elsewhere", &ours),
+        "another service's folder is not ours to judge, even for a chat it does not know"
+    );
+
+    drop(dir);
+    assert!(
+        sweep::left_over(&tagged(&path, "alive"), &path, &ours),
+        "a folder that went owns nothing any more"
+    );
+    assert!(
+        !sweep::left_over(&HashMap::new(), &path, &none),
+        "an object that never named a folder is nobody's to judge"
+    );
+    assert!(
+        !sweep::left_over(&tagged("", "alive"), &path, &ours),
+        "so is one whose folder arrived empty"
+    );
+}
+
+#[tokio::test]
+async fn a_sweep_takes_what_outlived_its_owner_and_leaves_a_live_neighbour_alone() {
+    if std::env::var("CHAT_DOCKER_TEST").is_err() {
+        return;
+    }
+    let host =
+        std::env::var("DOCKER_HOST").unwrap_or_else(|_| "unix:///var/run/docker.sock".into());
+    let dead = tempfile::tempdir().unwrap();
+    let live = tempfile::tempdir().unwrap();
+
+    let engine = Engine::connect(&host, dead.path()).await.unwrap();
+    let gone_chat = crate::ids::ulid();
+    let gone_volume = engine.ensure_volume(&gone_chat, "keep").await.unwrap();
+    engine.ensure_network(&gone_chat, false).await.unwrap();
+
+    // A second service on the same engine, still running.
+    let other = Engine::connect(&host, live.path()).await.unwrap();
+    let neighbour = crate::ids::ulid();
+    other.ensure_volume(&neighbour, "keep").await.unwrap();
+    other.ensure_network(&neighbour, false).await.unwrap();
+
+    let folder = dead.path().to_path_buf();
+    drop(dead);
+    assert!(!folder.exists(), "the owner folder is really gone");
+
+    let removed = engine.sweep(&HashSet::new()).await;
+    assert!(
+        removed
+            .iter()
+            .any(|what| what == &format!("volume {gone_volume}")),
+        "the dead owner's volume went: {removed:?}"
+    );
+    assert!(
+        removed
+            .iter()
+            .any(|what| what == &format!("network {}", network(&gone_chat))),
+        "the dead owner's network went: {removed:?}"
+    );
+    assert!(
+        !removed.iter().any(|what| what.contains(&slug(&neighbour))),
+        "a live neighbour was untouched: {removed:?}"
+    );
+
+    other.remove_chat(&neighbour).await;
+}
+
+#[tokio::test]
+async fn a_sweep_takes_what_no_chat_claims_and_spares_one_the_store_still_has() {
+    if std::env::var("CHAT_DOCKER_TEST").is_err() {
+        return;
+    }
+    use std::collections::HashSet;
+    let host =
+        std::env::var("DOCKER_HOST").unwrap_or_else(|_| "unix:///var/run/docker.sock".into());
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::connect(&host, dir.path()).await.unwrap();
+
+    // One volume for a chat the store no longer lists — what a delete leaves behind
+    // when the engine was unreachable — and one for a chat it does list.
+    let gone = crate::ids::ulid();
+    let kept = crate::ids::ulid();
+    let gone_volume = engine.ensure_volume(&gone, "keep").await.unwrap();
+    engine.ensure_volume(&kept, "keep").await.unwrap();
+
+    let known: HashSet<String> = [kept.clone()].into_iter().collect();
+    let removed = engine.sweep(&known).await;
+    assert!(
+        removed.contains(&format!("volume {gone_volume}")),
+        "the unclaimed volume went: {removed:?}"
+    );
+    assert!(
+        !removed.iter().any(|what| what.contains(&slug(&kept))),
+        "a chat the store has kept everything: {removed:?}"
+    );
+
+    engine.remove_chat(&kept).await;
 }
