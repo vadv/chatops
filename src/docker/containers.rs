@@ -274,13 +274,7 @@ impl Engine {
             .iter()
             .map(|(k, v)| format!("{k}={v}"))
             .collect::<Vec<_>>();
-        let mut label_map = labels(
-            chat,
-            &spec.name,
-            spec.role,
-            spec.thread.as_deref(),
-            &self.data,
-        );
+        let mut label_map = self.labels(chat, &spec.name, spec.role, spec.thread.as_deref());
         if spec.workspace.is_some() {
             label_map.insert(LABEL_WORKSPACE.to_string(), "true".into());
         }

@@ -14,7 +14,10 @@
 //!   trash/                        deleted things, until someone empties it
 //! ```
 
-use std::path::{Component, Path, PathBuf};
+use std::{
+    collections::HashSet,
+    path::{Component, Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
@@ -414,6 +417,38 @@ impl Store {
         }
         out.sort_by(|a, b| b.updated.cmp(&a.updated));
         out
+    }
+
+    /// Every chat id, or an error if the inventory could not be read through.
+    /// Destructive cleanup needs to know it saw everything: one unreadable record
+    /// must stop a sweep, not quietly make that chat look deleted. `list_chats` is
+    /// the forgiving one, for pages.
+    pub async fn chat_ids(&self) -> Result<HashSet<String>, String> {
+        let mut out = HashSet::new();
+        let dir = self.chats_dir();
+        let mut rd = match tokio::fs::read_dir(&dir).await {
+            Ok(rd) => rd,
+            // No chats folder is a complete answer: nothing has been made yet.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+            Err(e) => return Err(format!("{} could not be read: {e}", dir.display())),
+        };
+        loop {
+            let Some(entry) = rd
+                .next_entry()
+                .await
+                .map_err(|e| format!("{} could not be read: {e}", dir.display()))?
+            else {
+                break;
+            };
+            let path = entry.path().join("chat.md");
+            let src = tokio::fs::read_to_string(&path)
+                .await
+                .map_err(|e| format!("{} could not be read: {e}", path.display()))?;
+            let meta =
+                from_meta::<ChatMeta>(&src).map_err(|e| format!("{}: {}", path.display(), e))?;
+            out.insert(meta.id);
+        }
+        Ok(out)
     }
 
     /// Chat metadata together with its free-form description.

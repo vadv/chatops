@@ -165,6 +165,9 @@ async fn the_hands_work_against_a_real_engine() {
         )
         .await
         .unwrap();
+    // Whatever this test does to the engine afterwards, and however it ends, the
+    // chat's containers, image, network and volumes are forgotten when it returns.
+    let _forget = crate::docker::ForgetChat::new(&app.cfg.docker_host(), &chat.id);
     let policy = store::ToolPolicy::of(&chat);
     let ctx = ToolCtx {
         app: app.clone(),

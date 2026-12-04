@@ -1,5 +1,10 @@
 use super::*;
 
+/// An install id of our own. The real service has a different one, so its sweep
+/// cannot see anything these tests make — which is what makes it safe to run them
+/// against a shared engine.
+const TEST_INSTALL: &str = "chat-docker-test";
+
 #[test]
 fn the_dockerfile_and_the_dockerignore_travel_even_when_excluded() {
     let dir = tempfile::tempdir().unwrap();
@@ -121,12 +126,12 @@ async fn an_absent_image_is_pulled() {
         return;
     }
     const CHAT: &str = "01CHATTEST000000000000001";
-    // Owned by a folder that dies with the test: whatever this leaves behind is
-    // provably childless, so the next startup sweep takes it.
+    // An install id of our own, so the real service's sweep cannot see these objects.
     let dir = tempfile::tempdir().unwrap();
-    let engine = Engine::connect("unix:///var/run/docker.sock", dir.path())
+    let engine = Engine::connect("unix:///var/run/docker.sock", dir.path(), TEST_INSTALL)
         .await
         .unwrap();
+    let _forget = ForgetChat::new("unix:///var/run/docker.sock", CHAT);
     engine.remove_chat(CHAT).await;
     let container = engine
         .run(
@@ -169,9 +174,12 @@ async fn a_cold_base_builds_through_the_cli_fallback() {
     };
     let host =
         std::env::var("DOCKER_HOST").unwrap_or_else(|_| "unix:///var/run/docker.sock".into());
-    let dir = tempfile::tempdir().unwrap();
-    let engine = Engine::connect(&host, dir.path()).await.unwrap();
+    let data_dir = tempfile::tempdir().unwrap();
+    let engine = Engine::connect(&host, data_dir.path(), TEST_INSTALL)
+        .await
+        .unwrap();
     let chat = crate::ids::ulid();
+    let _forget = ForgetChat::new(&host, &chat);
     let dir = tempfile::tempdir().unwrap();
     let context = dir.path().join("ctx");
     std::fs::create_dir_all(&context).unwrap();
@@ -256,8 +264,11 @@ async fn a_real_engine_builds_runs_executes_and_forgets() {
 
     let host =
         std::env::var("CHAT_DOCKER_HOST").unwrap_or_else(|_| "unix:///var/run/docker.sock".into());
-    let dir = tempfile::tempdir().unwrap();
-    let engine = Engine::connect(&host, dir.path()).await.unwrap();
+    let data_dir = tempfile::tempdir().unwrap();
+    let engine = Engine::connect(&host, data_dir.path(), TEST_INSTALL)
+        .await
+        .unwrap();
+    let _forget = ForgetChat::new(&host, CHAT);
     assert!(!engine.version().await.unwrap().is_empty());
     engine.remove_chat(CHAT).await;
 
@@ -688,94 +699,63 @@ fn context_tarball_honours_dockerignore_and_keeps_symlinks_as_links() {
 }
 
 #[test]
-fn an_object_is_left_over_only_when_its_owner_or_its_chat_is_gone() {
+fn an_object_is_left_over_only_when_this_install_has_lost_its_chat() {
     use std::collections::HashSet;
-    let tagged = |folder: &str, chat: &str| {
+    let tagged = |install: &str, chat: &str| {
         HashMap::from([
-            (LABEL_DATA.to_string(), folder.to_string()),
+            (LABEL_INSTALL.to_string(), install.to_string()),
             (LABEL_CHAT.to_string(), chat.to_string()),
         ])
     };
-    let dir = tempfile::tempdir().unwrap();
-    let folder = dir.path().join("data");
-    std::fs::create_dir(&folder).unwrap();
-    let path = folder.to_string_lossy().into_owned();
     let ours: HashSet<String> = ["alive".to_string()].into_iter().collect();
     let none: HashSet<String> = HashSet::new();
 
-    // The folder is on disk, so the service that made it is still around.
     assert!(
-        !sweep::left_over(&tagged(&path, "alive"), &path, &ours),
+        !sweep::left_over(&tagged("us", "alive"), "us", &ours),
         "a chat the store still has keeps everything"
     );
     assert!(
-        sweep::left_over(&tagged(&path, "deleted"), &path, &ours),
+        sweep::left_over(&tagged("us", "deleted"), "us", &ours),
         "a chat of ours the store lost is left over: the delete that never reached docker"
     );
-    assert!(
-        !sweep::left_over(&tagged(&path, "deleted"), "/elsewhere", &ours),
-        "another service's folder is not ours to judge, even for a chat it does not know"
-    );
 
-    drop(dir);
+    // The reason an id is stamped instead of a path being trusted. This is what used
+    // to delete a live service's whole stack when --data-dir was relative, when a
+    // folder was briefly unmounted, or when the engine was reached over tcp and the
+    // labelled path lived on that other machine.
     assert!(
-        sweep::left_over(&tagged(&path, "alive"), &path, &ours),
-        "a folder that went owns nothing any more"
-    );
-    assert!(
-        !sweep::left_over(&HashMap::new(), &path, &none),
-        "an object that never named a folder is nobody's to judge"
+        !sweep::left_over(&tagged("neighbour", "deleted"), "us", &none),
+        "another install's objects are not ours, even for a chat we never heard of"
     );
     assert!(
-        !sweep::left_over(&tagged("", "alive"), &path, &ours),
-        "so is one whose folder arrived empty"
+        !sweep::left_over(
+            &HashMap::from([
+                (LABEL_INSTALL.to_string(), "neighbour".to_string()),
+                (LABEL_CHAT.to_string(), "alive".to_string()),
+                (LABEL_DATA.to_string(), "/no/such/folder".to_string()),
+            ]),
+            "us",
+            &ours
+        ),
+        "a missing data folder proves nothing about who owns an object"
     );
-}
 
-#[tokio::test]
-async fn a_sweep_takes_what_outlived_its_owner_and_leaves_a_live_neighbour_alone() {
-    if std::env::var("CHAT_DOCKER_TEST").is_err() {
-        return;
-    }
-    let host =
-        std::env::var("DOCKER_HOST").unwrap_or_else(|_| "unix:///var/run/docker.sock".into());
-    let dead = tempfile::tempdir().unwrap();
-    let live = tempfile::tempdir().unwrap();
-
-    let engine = Engine::connect(&host, dead.path()).await.unwrap();
-    let gone_chat = crate::ids::ulid();
-    let gone_volume = engine.ensure_volume(&gone_chat, "keep").await.unwrap();
-    engine.ensure_network(&gone_chat, false).await.unwrap();
-
-    // A second service on the same engine, still running.
-    let other = Engine::connect(&host, live.path()).await.unwrap();
-    let neighbour = crate::ids::ulid();
-    other.ensure_volume(&neighbour, "keep").await.unwrap();
-    other.ensure_network(&neighbour, false).await.unwrap();
-
-    let folder = dead.path().to_path_buf();
-    drop(dead);
-    assert!(!folder.exists(), "the owner folder is really gone");
-
-    let removed = engine.sweep(&HashSet::new()).await;
     assert!(
-        removed
-            .iter()
-            .any(|what| what == &format!("volume {gone_volume}")),
-        "the dead owner's volume went: {removed:?}"
+        !sweep::left_over(&HashMap::new(), "us", &none),
+        "an object that never named an install is nobody's to judge"
     );
     assert!(
-        removed
-            .iter()
-            .any(|what| what == &format!("network {}", network(&gone_chat))),
-        "the dead owner's network went: {removed:?}"
+        !sweep::left_over(&tagged("us", "deleted"), "", &none),
+        "and a run that could not write its own id removes nothing at all"
     );
     assert!(
-        !removed.iter().any(|what| what.contains(&slug(&neighbour))),
-        "a live neighbour was untouched: {removed:?}"
+        !sweep::left_over(
+            &HashMap::from([(LABEL_INSTALL.to_string(), "us".to_string())]),
+            "us",
+            &none
+        ),
+        "an object with no chat id is kept: there is no one to say it is gone"
     );
-
-    other.remove_chat(&neighbour).await;
 }
 
 #[tokio::test]
@@ -787,25 +767,114 @@ async fn a_sweep_takes_what_no_chat_claims_and_spares_one_the_store_still_has() 
     let host =
         std::env::var("DOCKER_HOST").unwrap_or_else(|_| "unix:///var/run/docker.sock".into());
     let dir = tempfile::tempdir().unwrap();
-    let engine = Engine::connect(&host, dir.path()).await.unwrap();
+    let engine = Engine::connect(&host, dir.path(), "sweep-test")
+        .await
+        .unwrap();
 
-    // One volume for a chat the store no longer lists — what a delete leaves behind
-    // when the engine was unreachable — and one for a chat it does list.
+    // One volume for a chat the store no longer lists — what deleting a chat leaves
+    // behind when the engine was unreachable — and one for a chat it does list.
     let gone = crate::ids::ulid();
     let kept = crate::ids::ulid();
     let gone_volume = engine.ensure_volume(&gone, "keep").await.unwrap();
-    engine.ensure_volume(&kept, "keep").await.unwrap();
+    let kept_volume = engine.ensure_volume(&kept, "keep").await.unwrap();
 
+    let _gone = ForgetChat::new(&host, &gone);
+    let _kept = ForgetChat::new(&host, &kept);
     let known: HashSet<String> = [kept.clone()].into_iter().collect();
-    let removed = engine.sweep(&known).await;
+    let swept = engine.sweep(async { Ok(known) }).await.unwrap();
     assert!(
-        removed.contains(&format!("volume {gone_volume}")),
-        "the unclaimed volume went: {removed:?}"
+        swept.removed.contains(&format!("volume {gone_volume}")),
+        "the unclaimed volume went: {swept:?}"
     );
+    assert!(swept.refused.is_empty(), "nothing was refused: {swept:?}");
+    // Not merely absent from a list of messages: still there in the engine.
     assert!(
-        !removed.iter().any(|what| what.contains(&slug(&kept))),
-        "a chat the store has kept everything: {removed:?}"
+        engine.docker.inspect_volume(&kept_volume).await.is_ok(),
+        "a chat the store has lost nothing"
     );
+}
 
-    engine.remove_chat(&kept).await;
+#[tokio::test]
+async fn a_sweep_never_touches_another_installs_objects() {
+    if std::env::var("CHAT_DOCKER_TEST").is_err() {
+        return;
+    }
+    use std::collections::HashSet;
+    let host =
+        std::env::var("DOCKER_HOST").unwrap_or_else(|_| "unix:///var/run/docker.sock".into());
+    let ours = tempfile::tempdir().unwrap();
+    let theirs = tempfile::tempdir().unwrap();
+    let engine = Engine::connect(&host, ours.path(), "sweep-us")
+        .await
+        .unwrap();
+    let neighbour = Engine::connect(&host, theirs.path(), "sweep-them")
+        .await
+        .unwrap();
+
+    // Both made for a chat neither store has, so only our own may go. This is the
+    // shape of the bug that mattered: two services on one engine, each convinced the
+    // other's objects were garbage.
+    let our_chat = crate::ids::ulid();
+    let their_chat = crate::ids::ulid();
+    let our_volume = engine.ensure_volume(&our_chat, "keep").await.unwrap();
+    let their_volume = neighbour.ensure_volume(&their_chat, "keep").await.unwrap();
+    let their_network = network(&their_chat);
+    neighbour.ensure_network(&their_chat, false).await.unwrap();
+
+    let _ours = ForgetChat::new(&host, &our_chat);
+    let _theirs = ForgetChat::new(&host, &their_chat);
+    let swept = engine.sweep(async { Ok(HashSet::new()) }).await.unwrap();
+    assert!(
+        swept.removed.contains(&format!("volume {our_volume}")),
+        "our own unclaimed volume went: {swept:?}"
+    );
+    assert!(
+        !swept
+            .removed
+            .iter()
+            .any(|what| what.contains(&slug(&their_chat))),
+        "a neighbour's objects are never ours: {swept:?}"
+    );
+    assert!(
+        neighbour.docker.inspect_volume(&their_volume).await.is_ok(),
+        "the neighbour's volume is still in the engine"
+    );
+    assert!(
+        neighbour
+            .docker
+            .inspect_network(&their_network, None)
+            .await
+            .is_ok(),
+        "the neighbour's network is still in the engine"
+    );
+}
+
+#[tokio::test]
+async fn a_test_that_fails_in_the_middle_still_forgets_its_chat() {
+    if std::env::var("CHAT_DOCKER_TEST").is_err() {
+        return;
+    }
+    let host =
+        std::env::var("DOCKER_HOST").unwrap_or_else(|_| "unix:///var/run/docker.sock".into());
+    let dir = tempfile::tempdir().unwrap();
+    let chat = crate::ids::ulid();
+    let engine = Engine::connect(&host, dir.path(), TEST_INSTALL)
+        .await
+        .unwrap();
+    let volume = engine.ensure_volume(&chat, "keep").await.unwrap();
+
+    // This is the whole reason the guard exists. Before it, a test that failed an
+    // assertion in the middle never reached its cleanup line, and the containers it
+    // had already made stayed on the engine with `restart=unless-stopped`, so Docker
+    // started them again forever.
+    let outcome = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(async {
+        let _forget = ForgetChat::new(&host, &chat);
+        panic!("the test failed before it could clean up");
+    }))
+    .await;
+    assert!(outcome.is_err(), "the body was meant to panic");
+    assert!(
+        engine.docker.inspect_volume(&volume).await.is_err(),
+        "the guard forgot the chat on the way out"
+    );
 }

@@ -123,6 +123,9 @@ pub struct App {
     pub cfg: Config,
     pub store: Store,
     pub keys: Keys,
+    /// This data directory's id, stamped on every docker object, which is what
+    /// tells a sweep what it is allowed to remove.
+    install: String,
     /// The model providers, as they were last read from or written to `providers.age`.
     pub(super) providers: AsyncRwLock<ProviderConfig>,
     /// Reads and writes `providers.age`; one writer at a time, in there.
@@ -182,6 +185,27 @@ fn mock_provider() -> Provider {
 }
 
 impl App {
+    /// The data directory's id, made the first time the folder is used and kept
+    /// from then on. An id rather than a path, because a path is not a safe basis for
+    /// a deletion: `--data-dir data` means a different folder per working directory,
+    /// a renamed or unmounted folder reads as gone, and a label written by a service
+    /// reached over `tcp://` names a path on that other machine.
+    fn install_id(path: &std::path::Path) -> String {
+        if let Ok(read) = std::fs::read_to_string(path) {
+            let id = read.trim().to_string();
+            if !id.is_empty() {
+                return id;
+            }
+        }
+        let id = crate::ids::random(12);
+        if let Err(error) = std::fs::write(path, format!("{id}\n")) {
+            // Nothing is lost: this run's objects simply carry an id no later run
+            // will claim, so they are kept rather than guessed about.
+            tracing::warn!(%error, path = %path.display(), "install id could not be written");
+        }
+        id
+    }
+
     pub fn new(cfg: Config, store: Store, keys: Keys, providers: ProviderConfig) -> Arc<Self> {
         let job_store = Jobs::new(&cfg.data_dir);
         // The secrets key is read once, at startup: what it opens is what the service has.
@@ -196,8 +220,10 @@ impl App {
             Err(error) => (None, Some(error)),
         };
         let provider_store = ProviderStore::new(cfg.providers_path(), cfg.secrets_path());
+        let install = Self::install_id(&cfg.install_path());
         Arc::new(Self {
             cfg,
+            install,
             store,
             keys,
             provider_store,
@@ -264,7 +290,12 @@ impl App {
             return Ok(engine);
         }
         let engine = Arc::new(
-            crate::docker::Engine::connect(&self.cfg.docker_host(), &self.cfg.data_dir).await?,
+            crate::docker::Engine::connect(
+                &self.cfg.docker_host(),
+                &self.store.root,
+                &self.install,
+            )
+            .await?,
         );
         *self.engine.write().await = Some(engine.clone());
         Ok(engine)
@@ -320,44 +351,65 @@ impl App {
         });
     }
 
-    /// Once at startup, away from the request path: take away what this service made
-    /// and no one owns any more. An engine that cannot be reached is reported and
-    /// left — docker being slow or down is no reason to refuse a page.
+    /// Once at startup, away from the request path: take away what this install made
+    /// for a chat it no longer has. It keeps trying until it gets one complete look.
+    /// A momentary docker outage or an unreadable store is a reason to wait, not a
+    /// reason to delete, and giving up until the next restart would leave leftovers
+    /// running for days.
     pub fn start_docker_sweep(self: &Arc<Self>) {
         let app = self.clone();
         tokio::spawn(async move {
-            let engine = match tokio::time::timeout(Duration::from_secs(10), app.engine()).await {
-                Ok(Ok(engine)) => engine,
-                Ok(Err(error)) => {
-                    tracing::warn!(%error, "docker sweep skipped: no engine");
-                    return;
+            let mut wait = Duration::from_secs(5);
+            let mut tries = 0;
+            loop {
+                tries += 1;
+                match app.sweep_docker_once().await {
+                    Ok(leftovers) => {
+                        if leftovers.removed.is_empty() {
+                            tracing::info!("docker sweep: no chat left objects behind it");
+                        } else {
+                            tracing::info!(
+                                removed = ?leftovers.removed,
+                                "docker sweep removed what no chat claims"
+                            );
+                        }
+                        if !leftovers.refused.is_empty() {
+                            tracing::warn!(
+                                refused = ?leftovers.refused,
+                                "docker sweep could not remove these"
+                            );
+                        }
+                        return;
+                    }
+                    Err(error) => {
+                        if tries == 1 {
+                            tracing::warn!(
+                                %error,
+                                "docker sweep saw too little to decide; it will look again"
+                            );
+                        } else {
+                            tracing::debug!(%error, tries, "docker sweep still waiting");
+                        }
+                    }
                 }
-                Err(_) => {
-                    tracing::warn!("docker sweep skipped: the engine did not answer in time");
-                    return;
-                }
-            };
-            let known: HashSet<String> = app
-                .store
-                .list_chats()
-                .await
-                .into_iter()
-                .map(|chat| chat.id)
-                .collect();
-            let removed = engine.sweep(&known).await;
-            if removed.is_empty() {
-                tracing::info!(
-                    chats = known.len(),
-                    "docker sweep: nothing of ours was left over"
-                );
-            } else {
-                tracing::info!(
-                    chats = known.len(),
-                    ?removed,
-                    "docker sweep removed what was left over"
-                );
+                tokio::time::sleep(wait).await;
+                wait = (wait * 2).min(Duration::from_secs(10 * 60));
             }
         });
+    }
+
+    /// One honest attempt. `Err` means it saw too little to decide anything, which is
+    /// the only outcome that makes retrying the right answer.
+    async fn sweep_docker_once(&self) -> Result<crate::docker::Leftovers, String> {
+        let engine = match tokio::time::timeout(Duration::from_secs(10), self.engine()).await {
+            Ok(Ok(engine)) => engine,
+            Ok(Err(error)) => return Err(error),
+            Err(_) => return Err("the engine did not answer within ten seconds".to_string()),
+        };
+        // Not awaited here: the sweep reads it only after the engine has been
+        // listed, and that order is what keeps a chat created a moment ago from
+        // looking like a leftover.
+        engine.sweep(self.store.chat_ids()).await
     }
 
     /// A service over a temporary directory, wired to the mock provider.

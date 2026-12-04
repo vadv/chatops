@@ -1,11 +1,11 @@
 use std::{
     collections::{HashMap, HashSet},
-    path::Path,
+    future::Future,
 };
 
 use bollard::query_parameters as q;
 
-use super::{Engine, LABEL_CHAT, LABEL_DATA, LABEL_MANAGED, is_not_found, why};
+use super::{Engine, LABEL_CHAT, LABEL_INSTALL, LABEL_MANAGED, is_not_found, why, why_at};
 
 /// Every object this service made, across all chats.
 fn managed() -> HashMap<String, Vec<String>> {
@@ -14,51 +14,53 @@ fn managed() -> HashMap<String, Vec<String>> {
     filters
 }
 
-/// Whether an object is left over, which is only ever true for one of two
-/// provable reasons:
+/// What a sweep did: what it removed, and what the engine refused to hand back.
+/// Kept apart so a log line never calls a refusal a cleanup.
+#[derive(Debug)]
+pub struct Leftovers {
+    pub removed: Vec<String>,
+    pub refused: Vec<String>,
+}
+
+/// Whether an object belongs to this data directory and names a chat that `known`
+/// does not list. That is the only thing counted as left over.
 ///
-/// - the data folder that owned it is gone, so the service that made it is gone
-///   with it — a test's temporary folder, a data directory deleted by hand;
-/// - it names a chat this service no longer has, which is what deleting a chat
-///   looks like when the engine was unreachable at that moment.
-///
-/// A folder that is still on disk belongs to a service that is still around, so
-/// its objects are never judged by anyone else: that is how two services sharing
-/// one engine keep their own containers. An object that never named a folder —
-/// made before either label existed — is nobody's to judge.
+/// A path plays no part, on purpose. A missing path says nothing about its owner:
+/// `--data-dir data` means a different folder per working directory, a renamed or
+/// unmounted folder reads as absent, and a label written by a service reached over
+/// `tcp://` names a folder on that other machine. Deleting on any of those would
+/// turn leftover garbage into live data loss. So an object this install cannot name
+/// — made by another service, or before this label existed — is kept for a human.
 pub(super) fn left_over(
     labels: &HashMap<String, String>,
-    data: &str,
+    install: &str,
     known: &HashSet<String>,
 ) -> bool {
-    let Some(folder) = labels.get(LABEL_DATA).filter(|folder| !folder.is_empty()) else {
-        return false;
-    };
-    if !Path::new(folder).exists() {
-        return true;
-    }
-    folder == data
+    !install.is_empty()
+        && labels.get(LABEL_INSTALL).map(String::as_str) == Some(install)
         && labels
             .get(LABEL_CHAT)
             .is_some_and(|chat| !known.contains(chat))
 }
 
 impl Engine {
-    /// Remove what this service made and has no further use for: objects whose own
-    /// data folder is gone, and objects naming a chat that `known` does not list.
-    /// Meant for startup, away from the request path; every removal is named, so the
-    /// log says what went and what refused.
+    /// Remove what this install made for a chat it no longer has.
     ///
-    /// Nothing here is judged by age or by idleness, so a chat the agent left
-    /// paused — containers stopped, volumes full, images built for a slow rebuild —
-    /// keeps all of it. A live chat's objects go only when that chat is deleted,
-    /// and an object belonging to another service whose folder is still on disk is
-    /// never touched.
-    pub async fn sweep(&self, known: &HashSet<String>) -> Vec<String> {
-        let mut done = Vec::new();
-
-        // Containers first: one holds a volume, a network and an image at once.
-        let containers = match self
+    /// The engine is listed in full first, and `inventory` is awaited only after
+    /// that, which is what closes the startup race. A chat record is written before
+    /// any of its objects are made, so anything already in the listing belongs to a
+    /// chat that existed when we looked; if the inventory read afterwards does not
+    /// name it, that chat was deleted in between. Reading the inventory first would
+    /// invert this and delete the objects of a chat created moments earlier.
+    ///
+    /// `Err` means the sweep saw too little to decide — an engine that will not
+    /// answer a listing — and nothing was removed on that basis. An individual
+    /// refusal is reported instead: the object is still there for the next look.
+    pub async fn sweep<F>(&self, inventory: F) -> Result<Leftovers, String>
+    where
+        F: Future<Output = Result<HashSet<String>, String>>,
+    {
+        let containers = self
             .docker
             .list_containers(Some(
                 q::ListContainersOptionsBuilder::default()
@@ -67,15 +69,50 @@ impl Engine {
                     .build(),
             ))
             .await
-        {
-            Ok(containers) => containers,
-            Err(e) => return vec![format!("sweep could not list containers: {}", why(e))],
-        };
+            .map_err(|e| why_at("listing the managed containers", e))?;
+        let volumes = self
+            .docker
+            .list_volumes(Some(
+                q::ListVolumesOptionsBuilder::default()
+                    .filters(&managed())
+                    .build(),
+            ))
+            .await
+            .map_err(|e| why_at("listing the managed volumes", e))?
+            .volumes
+            .unwrap_or_default();
+        let networks = self
+            .docker
+            .list_networks(Some(
+                q::ListNetworksOptionsBuilder::default()
+                    .filters(&managed())
+                    .build(),
+            ))
+            .await
+            .map_err(|e| why_at("listing the managed networks", e))?;
+        let images = self
+            .docker
+            .list_images(Some(
+                q::ListImagesOptionsBuilder::default()
+                    .filters(&managed())
+                    .build(),
+            ))
+            .await
+            .map_err(|e| why_at("listing the managed images", e))?;
+
+        // Everything the engine held when we looked is now in hand; only now is it
+        // safe to ask the store which chats it has.
+        let known = inventory.await?;
+
+        let mut removed = Vec::new();
+        let mut refused = Vec::new();
+
+        // Containers first: one holds a volume, a network and an image at once.
         for container in &containers {
             if !left_over(
                 &container.labels.clone().unwrap_or_default(),
-                &self.data,
-                known,
+                &self.install,
+                &known,
             ) {
                 continue;
             }
@@ -92,92 +129,65 @@ impl Engine {
                 .v(true)
                 .build();
             match self.docker.remove_container(&name, Some(options)).await {
-                Ok(()) => done.push(format!("container {name}")),
+                Ok(()) => removed.push(format!("container {name}")),
                 Err(e) if is_not_found(&e) => {}
-                Err(e) => done.push(format!("container {name} could not be removed: {}", why(e))),
+                Err(e) => refused.push(format!("container {name}: {}", why(e))),
             }
         }
 
-        if let Ok(list) = self
-            .docker
-            .list_volumes(Some(
-                q::ListVolumesOptionsBuilder::default()
-                    .filters(&managed())
-                    .build(),
-            ))
-            .await
-        {
-            for volume in list.volumes.unwrap_or_default() {
-                if !left_over(&volume.labels, &self.data, known) {
-                    continue;
-                }
-                let name = volume.name;
-                match self
-                    .docker
-                    .remove_volume(&name, None::<q::RemoveVolumeOptions>)
-                    .await
-                {
-                    Ok(()) => done.push(format!("volume {name}")),
-                    Err(e) if is_not_found(&e) => {}
-                    Err(e) => done.push(format!("volume {name} could not be removed: {}", why(e))),
-                }
+        for volume in &volumes {
+            if !left_over(&volume.labels, &self.install, &known) {
+                continue;
+            }
+            let name = &volume.name;
+            match self
+                .docker
+                .remove_volume(name, None::<q::RemoveVolumeOptions>)
+                .await
+            {
+                Ok(()) => removed.push(format!("volume {name}")),
+                Err(e) if is_not_found(&e) => {}
+                Err(e) => refused.push(format!("volume {name}: {}", why(e))),
             }
         }
 
-        if let Ok(networks) = self
-            .docker
-            .list_networks(Some(
-                q::ListNetworksOptionsBuilder::default()
-                    .filters(&managed())
-                    .build(),
-            ))
-            .await
-        {
-            for network in networks {
-                if !left_over(
-                    &network.labels.clone().unwrap_or_default(),
-                    &self.data,
-                    known,
-                ) {
-                    continue;
-                }
-                let Some(name) = network.name else { continue };
-                match self.docker.remove_network(&name).await {
-                    Ok(()) => done.push(format!("network {name}")),
-                    Err(e) if is_not_found(&e) => {}
-                    Err(e) => done.push(format!("network {name} could not be removed: {}", why(e))),
-                }
+        for network in &networks {
+            if !left_over(
+                &network.labels.clone().unwrap_or_default(),
+                &self.install,
+                &known,
+            ) {
+                continue;
+            }
+            let Some(name) = network.name.as_ref() else {
+                continue;
+            };
+            match self.docker.remove_network(name).await {
+                Ok(()) => removed.push(format!("network {name}")),
+                Err(e) if is_not_found(&e) => {}
+                Err(e) => refused.push(format!("network {name}: {}", why(e))),
             }
         }
 
-        // Images last: by now the containers that ran from them are gone, so
-        // nothing still holds a tag.
-        if let Ok(images) = self
-            .docker
-            .list_images(Some(
-                q::ListImagesOptionsBuilder::default()
-                    .filters(&managed())
-                    .build(),
-            ))
-            .await
-        {
-            for image in images {
-                if !left_over(&image.labels, &self.data, known) {
-                    continue;
-                }
-                let references = if image.repo_tags.is_empty() {
-                    vec![image.id.clone()]
-                } else {
-                    image.repo_tags.clone()
-                };
-                for reference in references {
-                    if self.remove_image(&reference).await.is_ok() {
-                        done.push(format!("image {reference}"));
-                    }
+        // Images last: by now the containers that ran from them are gone, so nothing
+        // still holds a tag.
+        for image in &images {
+            if !left_over(&image.labels, &self.install, &known) {
+                continue;
+            }
+            let references = if image.repo_tags.is_empty() {
+                vec![image.id.clone()]
+            } else {
+                image.repo_tags.clone()
+            };
+            for reference in references {
+                match self.remove_image(&reference).await {
+                    Ok(()) => removed.push(format!("image {reference}")),
+                    Err(e) => refused.push(format!("image {reference}: {e}")),
                 }
             }
         }
 
-        done
+        Ok(Leftovers { removed, refused })
     }
 }
