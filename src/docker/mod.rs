@@ -25,8 +25,6 @@ mod exec;
 mod files;
 mod images;
 mod network;
-mod sweep;
-pub use sweep::Leftovers;
 
 #[cfg(test)]
 mod tests;
@@ -39,8 +37,6 @@ pub const LABEL_THREAD: &str = "chat.thread";
 pub const LABEL_WORKSPACE: &str = "chat.workspace";
 pub const LABEL_SECRETS: &str = "chat.secrets";
 pub const LABEL_INTERNET: &str = "chat.internet";
-pub const LABEL_DATA: &str = "chat.data";
-pub const LABEL_INSTALL: &str = "chat.install";
 
 pub const ROLE_WORKSPACE: &str = "workspace";
 pub const ROLE_SERVICE: &str = "service";
@@ -325,19 +321,12 @@ struct BuildSpec<'a> {
 pub struct Engine {
     docker: Docker,
     host: String,
-    /// The folder of data this service keeps, stamped on everything it makes.
-    data: String,
-    /// Which data directory made this engine, as an id rather than a path: the
-    /// sweep trusts this and not the path, because a path can name a folder on the
-    /// machine at the other end of `tcp://`, or mean something else entirely when
-    /// `--data-dir` was given relative and the service started from elsewhere.
-    install: String,
 }
 
 impl Engine {
     /// Connect and agree on an API version. `host` is `unix:///path/to.sock`, `tcp://…`
     /// or `http://…`.
-    pub async fn connect(host: &str, data: &Path, install: &str) -> Result<Self, String> {
+    pub async fn connect(host: &str) -> Result<Self, String> {
         let docker = if let Some(path) = host.strip_prefix("unix://") {
             Docker::connect_with_unix(
                 path,
@@ -355,14 +344,12 @@ impl Engine {
         Ok(Self {
             docker,
             host: host.to_string(),
-            data: data.to_string_lossy().into_owned(),
-            install: install.to_string(),
         })
     }
 
-    /// Every object the service makes carries these. `chat.install` is the one a
-    /// later sweep trusts: it says which data directory made the object without
-    /// asking anyone to interpret a path that may live on another machine.
+    /// Every object the service makes carries these. `chat.id` is what makes an
+    /// orphan findable: `docker ps -aq --filter label=chat.id` names everything no
+    /// chat claims any more.
     fn labels(
         &self,
         chat: &str,
@@ -375,8 +362,6 @@ impl Engine {
             (LABEL_CHAT.to_string(), chat.to_string()),
             (LABEL_NAME.to_string(), name.to_string()),
             (LABEL_ROLE.to_string(), role.to_string()),
-            (LABEL_DATA.to_string(), self.data.clone()),
-            (LABEL_INSTALL.to_string(), self.install.clone()),
         ]);
         if let Some(thread) = thread {
             out.insert(LABEL_THREAD.to_string(), thread.to_string());
@@ -764,7 +749,7 @@ impl ForgetChat {
 /// may forget but never make.
 #[cfg(test)]
 async fn forget(host: &str, chat: &str) -> Result<(), String> {
-    let engine = Engine::connect(host, Path::new("/"), "").await?;
+    let engine = Engine::connect(host).await?;
     let refused: Vec<String> = engine
         .remove_chat(chat)
         .await

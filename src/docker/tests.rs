@@ -1,10 +1,5 @@
 use super::*;
 
-/// An install id of our own. The real service has a different one, so its sweep
-/// cannot see anything these tests make — which is what makes it safe to run them
-/// against a shared engine.
-const TEST_INSTALL: &str = "chat-docker-test";
-
 #[test]
 fn the_dockerfile_and_the_dockerignore_travel_even_when_excluded() {
     let dir = tempfile::tempdir().unwrap();
@@ -126,9 +121,7 @@ async fn an_absent_image_is_pulled() {
         return;
     }
     const CHAT: &str = "01CHATTEST000000000000001";
-    // An install id of our own, so the real service's sweep cannot see these objects.
-    let dir = tempfile::tempdir().unwrap();
-    let engine = Engine::connect("unix:///var/run/docker.sock", dir.path(), TEST_INSTALL)
+    let engine = Engine::connect("unix:///var/run/docker.sock")
         .await
         .unwrap();
     let _forget = ForgetChat::new("unix:///var/run/docker.sock", CHAT);
@@ -174,10 +167,7 @@ async fn a_cold_base_builds_through_the_cli_fallback() {
     };
     let host =
         std::env::var("DOCKER_HOST").unwrap_or_else(|_| "unix:///var/run/docker.sock".into());
-    let data_dir = tempfile::tempdir().unwrap();
-    let engine = Engine::connect(&host, data_dir.path(), TEST_INSTALL)
-        .await
-        .unwrap();
+    let engine = Engine::connect(&host).await.unwrap();
     let chat = crate::ids::ulid();
     let _forget = ForgetChat::new(&host, &chat);
     let dir = tempfile::tempdir().unwrap();
@@ -264,10 +254,7 @@ async fn a_real_engine_builds_runs_executes_and_forgets() {
 
     let host =
         std::env::var("CHAT_DOCKER_HOST").unwrap_or_else(|_| "unix:///var/run/docker.sock".into());
-    let data_dir = tempfile::tempdir().unwrap();
-    let engine = Engine::connect(&host, data_dir.path(), TEST_INSTALL)
-        .await
-        .unwrap();
+    let engine = Engine::connect(&host).await.unwrap();
     let _forget = ForgetChat::new(&host, CHAT);
     assert!(!engine.version().await.unwrap().is_empty());
     engine.remove_chat(CHAT).await;
@@ -717,223 +704,6 @@ fn a_tag_carried_under_another_chats_name_is_not_ours_to_remove() {
     );
 }
 
-#[test]
-fn an_object_is_removed_only_when_its_chat_was_deleted_here() {
-    use std::collections::HashSet;
-    let tagged = |install: &str, folder: &str, chat: &str| {
-        HashMap::from([
-            (LABEL_INSTALL.to_string(), install.to_string()),
-            (LABEL_DATA.to_string(), folder.to_string()),
-            (LABEL_CHAT.to_string(), chat.to_string()),
-        ])
-    };
-    let one = |id: &str| HashSet::from([id.to_string()]);
-    let nobody: HashSet<String> = HashSet::new();
-
-    // The tombstone is what grants removal.
-    assert!(
-        sweep::left_over(
-            &tagged("us", "/var/chat", "deleted"),
-            "us",
-            "/var/chat",
-            &nobody,
-            &one("deleted")
-        ),
-        "a chat deleted here, whose docker the delete never reached, is left over"
-    );
-
-    // Everything below must survive, and each one used to be deleted by an earlier
-    // reading of this rule.
-    assert!(
-        !sweep::left_over(
-            &tagged("us", "/var/chat", "alive"),
-            "us",
-            "/var/chat",
-            &one("alive"),
-            &nobody
-        ),
-        "a chat the store has keeps everything"
-    );
-    assert!(
-        !sweep::left_over(
-            &tagged("us", "/var/chat", "gone"),
-            "us",
-            "/var/chat",
-            &one("gone"),
-            &one("gone")
-        ),
-        "a live record outweighs a tombstone: a restored chat is a chat"
-    );
-    assert!(
-        !sweep::left_over(
-            &tagged("us", "/var/chat", "unmentioned"),
-            "us",
-            "/var/chat",
-            &one("someone-else"),
-            &nobody
-        ),
-        "not being mentioned is not a deletion. This is the shape of a chats folder \
-         restored from an older backup, and of a second store that shares one tcp:// \
-         daemon and simply does not know this chat"
-    );
-    assert!(
-        !sweep::left_over(
-            &tagged("neighbour", "/var/chat", "deleted"),
-            "us",
-            "/var/chat",
-            &nobody,
-            &one("deleted")
-        ),
-        "another install's objects are not ours, tombstone or not"
-    );
-    assert!(
-        !sweep::left_over(
-            &tagged("us", "/srv/backup-of-us", "deleted"),
-            "us",
-            "/var/chat",
-            &nobody,
-            &one("deleted")
-        ),
-        "a copy of our folder carries our id but is a different folder, so it is not ours"
-    );
-    assert!(
-        !sweep::left_over(
-            &tagged("us", "/no/such/folder", "deleted"),
-            "us",
-            "/var/chat",
-            &nobody,
-            &one("deleted")
-        ),
-        "an object naming a folder we cannot see is not ours either"
-    );
-    assert!(
-        !sweep::left_over(&HashMap::new(), "us", "/var/chat", &nobody, &nobody),
-        "an object that named neither mark is nobody's to judge"
-    );
-    assert!(
-        !sweep::left_over(
-            &tagged("us", "/var/chat", "deleted"),
-            "",
-            "/var/chat",
-            &nobody,
-            &one("deleted")
-        ),
-        "and a run that could not write its own id removes nothing at all"
-    );
-    assert!(
-        !sweep::left_over(
-            &HashMap::from([
-                (LABEL_INSTALL.to_string(), "us".to_string()),
-                (LABEL_DATA.to_string(), "/var/chat".to_string()),
-            ]),
-            "us",
-            "/var/chat",
-            &nobody,
-            &nobody
-        ),
-        "an object with no chat id is kept: there is no deletion to tie it to"
-    );
-}
-
-#[tokio::test]
-async fn a_sweep_clears_a_deleted_chat_whose_delete_never_reached_docker() {
-    if std::env::var("CHAT_DOCKER_TEST").is_err() {
-        return;
-    }
-    use std::collections::HashSet;
-    let host =
-        std::env::var("DOCKER_HOST").unwrap_or_else(|_| "unix:///var/run/docker.sock".into());
-    let dir = tempfile::tempdir().unwrap();
-    let engine = Engine::connect(&host, dir.path(), "sweep-test")
-        .await
-        .unwrap();
-
-    // One volume for a chat deleted here whose docker the delete never reached — the
-    // store has a tombstone and no record — and one for a chat the store still has.
-    let gone = crate::ids::ulid();
-    let kept = crate::ids::ulid();
-    let gone_volume = engine.ensure_volume(&gone, "keep").await.unwrap();
-    let kept_volume = engine.ensure_volume(&kept, "keep").await.unwrap();
-
-    let _gone = ForgetChat::new(&host, &gone);
-    let _kept = ForgetChat::new(&host, &kept);
-    let live: HashSet<String> = [kept.clone()].into_iter().collect();
-    let deleted: HashSet<String> = [gone.clone()].into_iter().collect();
-    let swept = engine.sweep(async { Ok((live, deleted)) }).await.unwrap();
-    assert!(
-        swept.removed.contains(&format!("volume {gone_volume}")),
-        "the unclaimed volume went: {swept:?}"
-    );
-    assert!(swept.refused.is_empty(), "nothing was refused: {swept:?}");
-    // Not merely absent from a list of messages: still there in the engine.
-    assert!(
-        engine.docker.inspect_volume(&kept_volume).await.is_ok(),
-        "a chat the store has lost nothing"
-    );
-}
-
-#[tokio::test]
-async fn a_sweep_never_touches_an_install_that_only_looks_like_ours() {
-    if std::env::var("CHAT_DOCKER_TEST").is_err() {
-        return;
-    }
-    use std::collections::HashSet;
-    let host =
-        std::env::var("DOCKER_HOST").unwrap_or_else(|_| "unix:///var/run/docker.sock".into());
-    let ours = tempfile::tempdir().unwrap();
-    let theirs = tempfile::tempdir().unwrap();
-    let engine = Engine::connect(&host, ours.path(), "sweep-us")
-        .await
-        .unwrap();
-    let neighbour = Engine::connect(&host, theirs.path(), "sweep-us")
-        .await
-        .unwrap();
-
-    // The neighbour carries OUR install id — which is exactly what a copy or a
-    // restore of a data folder does — in a folder of its own. Only the folder tells
-    // these apart, and only the id tells a moved folder from a stranger, so both are
-    // needed before anything may go. Both made their volume for a chat neither store
-    // has, so an over-eager sweep would happily take both.
-    let our_chat = crate::ids::ulid();
-    let their_chat = crate::ids::ulid();
-    let our_volume = engine.ensure_volume(&our_chat, "keep").await.unwrap();
-    let their_volume = neighbour.ensure_volume(&their_chat, "keep").await.unwrap();
-    let their_network = network(&their_chat);
-    neighbour.ensure_network(&their_chat, false).await.unwrap();
-
-    let _ours = ForgetChat::new(&host, &our_chat);
-    let _theirs = ForgetChat::new(&host, &their_chat);
-    // Both chats are tombstoned, so nothing but ownership separates them: this is the
-    // copy-of-a-data-folder case, where the stranger carries our id and only the
-    // folder gives it away.
-    let deleted: HashSet<String> = [our_chat.clone(), their_chat.clone()].into_iter().collect();
-    let live: HashSet<String> = HashSet::new();
-    let swept = engine.sweep(async { Ok((live, deleted)) }).await.unwrap();
-    assert!(
-        swept.removed.contains(&format!("volume {our_volume}")),
-        "our own unclaimed volume went: {swept:?}"
-    );
-    assert!(
-        !swept
-            .removed
-            .iter()
-            .any(|what| what.contains(&slug(&their_chat))),
-        "a neighbour's objects are never ours: {swept:?}"
-    );
-    assert!(
-        neighbour.docker.inspect_volume(&their_volume).await.is_ok(),
-        "the neighbour's volume is still in the engine"
-    );
-    assert!(
-        neighbour
-            .docker
-            .inspect_network(&their_network, None)
-            .await
-            .is_ok(),
-        "the neighbour's network is still in the engine"
-    );
-}
-
 #[tokio::test]
 async fn a_test_that_fails_in_the_middle_still_forgets_its_chat() {
     if std::env::var("CHAT_DOCKER_TEST").is_err() {
@@ -941,11 +711,8 @@ async fn a_test_that_fails_in_the_middle_still_forgets_its_chat() {
     }
     let host =
         std::env::var("DOCKER_HOST").unwrap_or_else(|_| "unix:///var/run/docker.sock".into());
-    let dir = tempfile::tempdir().unwrap();
     let chat = crate::ids::ulid();
-    let engine = Engine::connect(&host, dir.path(), TEST_INSTALL)
-        .await
-        .unwrap();
+    let engine = Engine::connect(&host).await.unwrap();
     let volume = engine.ensure_volume(&chat, "keep").await.unwrap();
 
     // This is the whole reason the guard exists. Before it, a test that failed an
@@ -961,47 +728,5 @@ async fn a_test_that_fails_in_the_middle_still_forgets_its_chat() {
     assert!(
         engine.docker.inspect_volume(&volume).await.is_err(),
         "the guard forgot the chat on the way out"
-    );
-}
-
-#[tokio::test]
-async fn an_unmentioned_chat_survives_and_a_deleted_one_does_not() {
-    if std::env::var("CHAT_DOCKER_TEST").is_err() {
-        return;
-    }
-    use std::collections::HashSet;
-    let host =
-        std::env::var("DOCKER_HOST").unwrap_or_else(|_| "unix:///var/run/docker.sock".into());
-    let dir = tempfile::tempdir().unwrap();
-    let engine = Engine::connect(&host, dir.path(), "sweep-tombstone")
-        .await
-        .unwrap();
-    let deleted_chat = crate::ids::ulid();
-    let unmentioned = crate::ids::ulid();
-    let deleted_volume = engine.ensure_volume(&deleted_chat, "keep").await.unwrap();
-    let unmentioned_volume = engine.ensure_volume(&unmentioned, "keep").await.unwrap();
-    let _deleted = ForgetChat::new(&host, &deleted_chat);
-    let _unmentioned = ForgetChat::new(&host, &unmentioned);
-
-    // The store has no chats left and one tombstone. Two things have to hold at once:
-    // the empty store must not stop the cleanup of the chat that really was deleted —
-    // deleting your last chat while docker was down used to leave its containers
-    // forever — and a chat that is merely unmentioned must survive, because that is
-    // exactly what a chats folder restored from an older backup, or a second store
-    // sharing one tcp:// daemon, looks like from here.
-    let deleted: HashSet<String> = [deleted_chat.clone()].into_iter().collect();
-    let live: HashSet<String> = HashSet::new();
-    let swept = engine.sweep(async { Ok((live, deleted)) }).await.unwrap();
-    assert!(
-        swept.removed.contains(&format!("volume {deleted_volume}")),
-        "the tombstoned chat's volume went: {swept:?}"
-    );
-    assert!(
-        engine
-            .docker
-            .inspect_volume(&unmentioned_volume)
-            .await
-            .is_ok(),
-        "an unmentioned chat kept everything"
     );
 }

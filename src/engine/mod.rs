@@ -123,9 +123,6 @@ pub struct App {
     pub cfg: Config,
     pub store: Store,
     pub keys: Keys,
-    /// This data directory's id, stamped on every docker object, which is what
-    /// tells a sweep what it is allowed to remove.
-    install: String,
     /// The model providers, as they were last read from or written to `providers.age`.
     pub(super) providers: AsyncRwLock<ProviderConfig>,
     /// Reads and writes `providers.age`; one writer at a time, in there.
@@ -185,27 +182,6 @@ fn mock_provider() -> Provider {
 }
 
 impl App {
-    /// The data directory's id, made the first time the folder is used and kept
-    /// from then on. An id rather than a path, because a path is not a safe basis for
-    /// a deletion: `--data-dir data` means a different folder per working directory,
-    /// a renamed or unmounted folder reads as gone, and a label written by a service
-    /// reached over `tcp://` names a path on that other machine.
-    fn install_id(path: &std::path::Path) -> String {
-        if let Ok(read) = std::fs::read_to_string(path) {
-            let id = read.trim().to_string();
-            if !id.is_empty() {
-                return id;
-            }
-        }
-        let id = crate::ids::random(12);
-        if let Err(error) = std::fs::write(path, format!("{id}\n")) {
-            // Nothing is lost: this run's objects simply carry an id no later run
-            // will claim, so they are kept rather than guessed about.
-            tracing::warn!(%error, path = %path.display(), "install id could not be written");
-        }
-        id
-    }
-
     pub fn new(cfg: Config, store: Store, keys: Keys, providers: ProviderConfig) -> Arc<Self> {
         let job_store = Jobs::new(&cfg.data_dir);
         // The secrets key is read once, at startup: what it opens is what the service has.
@@ -220,10 +196,8 @@ impl App {
             Err(error) => (None, Some(error)),
         };
         let provider_store = ProviderStore::new(cfg.providers_path(), cfg.secrets_path());
-        let install = Self::install_id(&cfg.install_path());
         Arc::new(Self {
             cfg,
-            install,
             store,
             keys,
             provider_store,
@@ -289,14 +263,7 @@ impl App {
         if let Some(engine) = self.engine.read().await.clone() {
             return Ok(engine);
         }
-        let engine = Arc::new(
-            crate::docker::Engine::connect(
-                &self.cfg.docker_host(),
-                &self.store.root,
-                &self.install,
-            )
-            .await?,
-        );
+        let engine = Arc::new(crate::docker::Engine::connect(&self.cfg.docker_host()).await?);
         *self.engine.write().await = Some(engine.clone());
         Ok(engine)
     }
@@ -349,78 +316,6 @@ impl App {
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
         });
-    }
-
-    /// Once at startup, away from the request path: take away what this install made
-    /// for a chat it no longer has. It keeps trying until it gets one complete look.
-    /// A momentary docker outage or an unreadable store is a reason to wait, not a
-    /// reason to delete, and giving up until the next restart would leave leftovers
-    /// running for days.
-    pub fn start_docker_sweep(self: &Arc<Self>) {
-        let app = self.clone();
-        tokio::spawn(async move {
-            let mut wait = Duration::from_secs(5);
-            let mut tries = 0;
-            loop {
-                tries += 1;
-                match app.sweep_docker_once().await {
-                    Ok(leftovers) => {
-                        if leftovers.removed.is_empty() {
-                            tracing::info!("docker sweep: no chat left objects behind it");
-                        } else {
-                            tracing::info!(
-                                removed = ?leftovers.removed,
-                                "docker sweep removed what a deleted chat left behind"
-                            );
-                        }
-                        if !leftovers.refused.is_empty() {
-                            tracing::warn!(
-                                refused = ?leftovers.refused,
-                                "docker sweep could not remove these"
-                            );
-                        }
-                        return;
-                    }
-                    Err(error) => {
-                        // Warn again every hour: a sweep wedged by one unreadable
-                        // record should stay visible without logging every retry.
-                        if tries == 1 || tries % 12 == 0 {
-                            tracing::warn!(
-                                %error,
-                                tries,
-                                "docker sweep saw too little to decide; it will look again"
-                            );
-                        } else {
-                            tracing::debug!(%error, tries, "docker sweep still waiting");
-                        }
-                    }
-                }
-                tokio::time::sleep(wait).await;
-                wait = (wait * 2).min(Duration::from_secs(10 * 60));
-            }
-        });
-    }
-
-    /// One honest attempt. `Err` means it saw too little to decide anything, which is
-    /// the only outcome that makes retrying the right answer.
-    async fn sweep_docker_once(&self) -> Result<crate::docker::Leftovers, String> {
-        let engine = match tokio::time::timeout(Duration::from_secs(10), self.engine()).await {
-            Ok(Ok(engine)) => engine,
-            Ok(Err(error)) => return Err(error),
-            Err(_) => return Err("the engine did not answer within ten seconds".to_string()),
-        };
-        // Not awaited here: the sweep reads the store only after it has listed the
-        // engine, so a chat deleted while it was listing is left for the next look
-        // rather than judged from a half-seen world. What keeps a fresh chat safe is
-        // not this order but the rule itself: removal needs a tombstone, and a chat
-        // made a moment ago has none.
-        engine
-            .sweep(async {
-                let live = self.store.chat_ids().await?;
-                let deleted = self.store.deleted_chat_ids().await?;
-                Ok((live, deleted))
-            })
-            .await
     }
 
     /// A service over a temporary directory, wired to the mock provider.

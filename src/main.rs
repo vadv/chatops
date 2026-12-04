@@ -68,7 +68,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.init().await?;
     app.start_scheduler();
     app.start_container_events();
-    app.start_docker_sweep();
 
     let addr: SocketAddr = cfg.listen.parse()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;

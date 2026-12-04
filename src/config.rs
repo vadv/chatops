@@ -49,13 +49,6 @@ impl Config {
     pub fn providers_path(&self) -> PathBuf {
         self.data_dir.join("providers.age")
     }
-    /// Which data directory this is, as an id rather than a path: written the first
-    /// time the folder is used and carried along with it. Docker objects are stamped
-    /// with it, so a sweep can tell its own from another service's without reading a
-    /// path that may mean something else on the machine at the other end of tcp://.
-    pub fn install_path(&self) -> PathBuf {
-        Self::absolute(self.data_dir.join("install.id"))
-    }
     /// Where the service's age identity lives: the file that seals the chat secrets and the
     /// model providers.
     pub fn secrets_path(&self) -> std::path::PathBuf {
