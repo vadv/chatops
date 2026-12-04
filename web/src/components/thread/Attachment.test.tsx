@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { AttachedImage } from './Attachment';
+import { Attachment } from './Attachment';
 
 beforeEach(() => {
   localStorage.setItem('chat.key', 'k');
@@ -14,9 +14,16 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 it('shows an attached image from the workspace and opens it whole', async () => {
-  render(<AttachedImage chat="c1" path="attachments/shot.png" />);
+  render(<Attachment chat="c1" path="attachments/shot.png" />);
   const thumb = await screen.findByRole('button', { name: 'Open shot.png' });
   expect(thumb.querySelector('img')).toHaveAttribute('src', 'blob:one');
   fireEvent.click(thumb);
   expect(screen.getByRole('dialog').querySelector('.attached-full')).toBeInTheDocument();
+});
+
+it('names a file it cannot picture, and does not fetch it', () => {
+  render(<Attachment chat="c1" path="attachments/dump.sql" />);
+  expect(screen.getByText('dump.sql')).toBeInTheDocument();
+  // A thread of 30 MiB uploads must not pull every byte in to show a name.
+  expect(vi.mocked(globalThis.fetch)).not.toHaveBeenCalled();
 });

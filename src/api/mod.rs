@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use axum::{
     Json, Router,
+    extract::DefaultBodyLimit,
     http::StatusCode,
     middleware,
     routing::{delete, get, post},
@@ -106,7 +107,12 @@ pub fn router(app: Arc<App>) -> Router {
                 .delete(hands::file_delete),
         )
         .route("/chats/{id}/workspace/file/raw", get(hands::file_raw))
-        .route("/chats/{id}/workspace/upload", post(hands::file_upload))
+        // An upload is the one body allowed to be large, and "large" means the same
+        // number the tools carry: the default 2 MiB would refuse a real file.
+        .route(
+            "/chats/{id}/workspace/upload",
+            post(hands::file_upload).layer(DefaultBodyLimit::max(crate::workspace::MAX_ATTACHMENT)),
+        )
         .route("/chats/{id}/threads", post(chats::create_thread))
         .route(
             "/threads/{id}",

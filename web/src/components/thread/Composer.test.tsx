@@ -1,4 +1,4 @@
-// The composer as the operator uses it for images: attached into the chat's
+// The composer as the operator uses it for files: attached into the chat's
 // attachments/, shown as chips, sent with the message by path.
 
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -32,7 +32,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 const file = (name: string, type = 'image/png') => new File([new Uint8Array([1, 2, 3])], name, { type });
 
-describe('Composer with images', () => {
+describe('Composer with attachments', () => {
   it('sends the text alone when nothing is attached', async () => {
     const { container } = render(<Composer thread="t1" chat="c1" running={false} disabled={false} />);
     fireEvent.change(container.querySelector('textarea')!, { target: { value: 'hello' } });
@@ -62,8 +62,8 @@ describe('Composer with images', () => {
     const { container } = render(<Composer thread="t1" chat="c1" running={false} disabled={false} />);
     const input = container.querySelector('input[type=file]')!;
     fireEvent.change(input, { target: { files: [file('shot.png')] } });
-    await screen.findByLabelText('Images to send');
-    expect(screen.getByText('The agent looks at them with DeepSeek')).toBeInTheDocument();
+    await screen.findByLabelText('Files to send');
+    expect(screen.getByText('The agent looks at the pictures with DeepSeek')).toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'shot.png' })).toBeInTheDocument();
     fireEvent.change(container.querySelector('textarea')!, { target: { value: 'what is this?' } });
     expect(postsTo('/workspace/upload?name=shot.png')).toHaveLength(1);
@@ -75,7 +75,7 @@ describe('Composer with images', () => {
       when: 'queue',
     });
     // Sent: the chip is gone.
-    await waitFor(() => expect(screen.queryByLabelText('Images to send')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByLabelText('Files to send')).not.toBeInTheDocument());
   });
 
   it('sends an image with no words at all, once it has arrived', async () => {
@@ -91,7 +91,7 @@ describe('Composer with images', () => {
     expect(JSON.parse(String(postsTo('/messages')[0][1]?.body))).toEqual({ text: '', attachments: ['attachments/a.jpg'], when: 'queue' });
   });
 
-  it('takes a pasted image, refuses other files, and can change its mind', async () => {
+  it('takes a pasted file of any kind, and names one it cannot picture', async () => {
     const { container } = render(
       <>
         <Composer thread="t1" chat="c1" running={false} disabled={false} />
@@ -100,18 +100,20 @@ describe('Composer with images', () => {
     );
     const area = container.querySelector('textarea')!;
     fireEvent.paste(area, { clipboardData: { files: [file('notes.txt', 'text/plain')] } });
-    await screen.findByText('Images only: jpeg, png, gif, webp');
-    expect(postsTo('/workspace/upload?name=notes.txt')).toHaveLength(0);
+    await screen.findByText('notes.txt');
+    expect(postsTo('/workspace/upload?name=notes.txt')).toHaveLength(1);
+    // No thumbnail for a file nobody can look at, and it still leaves when told.
+    expect(screen.queryByRole('img', { name: 'notes.txt' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove notes.txt' }));
+    await waitFor(() => expect(screen.queryByLabelText('Files to send')).not.toBeInTheDocument());
     fireEvent.paste(area, { clipboardData: { files: [file('shot.png')] } });
     await screen.findByRole('img', { name: 'shot.png' });
-    fireEvent.click(screen.getByRole('button', { name: 'Remove shot.png' }));
-    await waitFor(() => expect(screen.queryByLabelText('Images to send')).not.toBeInTheDocument());
   });
 
-  // The note about the agent's eyes is there whatever else the chat is given.
+  // The note about the agent's eyes is there for a picture, whatever else the chat has.
   it("says the agent will look, whatever the chat's tools", async () => {
     const { container } = render(<Composer thread="t1" chat="c1" running={false} disabled={false} />);
     fireEvent.change(container.querySelector('input[type=file]')!, { target: { files: [file('shot.png')] } });
-    await screen.findByText('The agent looks at them with DeepSeek');
+    await screen.findByText('The agent looks at the pictures with DeepSeek');
   });
 });

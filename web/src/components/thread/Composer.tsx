@@ -36,14 +36,19 @@ export function putInComposer(thread: string, text: string, attachments: string[
   drafts.set(thread, text);
 }
 
-/** An image on its way with the message: already in the chat's attachments/, waiting to be sent. */
+/** A file on its way with the message: already in the chat's attachments/, waiting to be sent. */
 interface Pending {
   path: string;
   name: string;
-  url: string;
+  /** A picture of it, only when it has one: a preview costs a blob per file. */
+  url?: string;
 }
 
 const IMAGE = /^image\/(jpeg|png|gif|webp)$/i;
+
+// What the server lets one body be. Duplicated on purpose: saying it before the
+// upload beats making the operator watch 30 MiB crawl and then fail.
+const MAX_FILE = 32 << 20;
 
 // Enter sends on a keyboard; a touch screen has the send button, Enter makes a new line.
 const COARSE = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
@@ -164,19 +169,21 @@ export function Composer({
     drafts.set(thread, value);
   }
 
-  /** Images into the chat's attachments/; they ride with the next message. */
+  /** Files into the chat's attachments/; they ride with the next message. */
   async function attach(files: ArrayLike<File>) {
     if (!chat) return;
-    const images = Array.from(files).filter((f) => IMAGE.test(f.type) || /\.(jpe?g|png|gif|webp)$/i.test(f.name));
-    if (images.length === 0) {
-      toast('Images only: jpeg, png, gif, webp', 'info');
-      return;
-    }
-    for (const file of images) {
+    for (const file of Array.from(files)) {
+      if (file.size > MAX_FILE) {
+        toast(`${file.name}: an attachment carries at most 32 MiB`, 'error');
+        continue;
+      }
       setUploading((n) => n + 1);
       try {
         const r = await api.uploadWorkspaceFile(chat, file);
-        setAttached((all) => [...all, { path: r.path, name: file.name, url: URL.createObjectURL(file) }]);
+        // A thumbnail only where one exists: `type` is often empty for a file
+        // picked from disk, so the name gets the second look.
+        const picture = IMAGE.test(file.type) || /\.(jpe?g|png|gif|webp)$/i.test(file.name);
+        setAttached((all) => [...all, { path: r.path, name: file.name, url: picture ? URL.createObjectURL(file) : undefined }]);
       } catch (err) {
         toast(messageOf(err), 'error');
       } finally {
@@ -188,7 +195,7 @@ export function Composer({
   function detach(path: string) {
     setAttached((all) => {
       const gone = all.find((a) => a.path === path);
-      if (gone) URL.revokeObjectURL(gone.url);
+      if (gone?.url) URL.revokeObjectURL(gone.url);
       return all.filter((a) => a.path !== path);
     });
   }
@@ -246,23 +253,30 @@ export function Composer({
           }}
         />
         {(attached.length > 0 || uploading > 0) && (
-          <div className="composer-attachments" aria-label="Images to send">
+          <div className="composer-attachments" aria-label="Files to send">
             {attached.map((a) => (
               <span key={a.path} className="pending">
-                <img src={a.url} alt={a.name} data-tip={a.name} />
+                {a.url ? (
+                  <img src={a.url} alt={a.name} data-tip={a.name} />
+                ) : (
+                  <span className="pending-file" data-tip={a.name}>
+                    {a.name}
+                  </span>
+                )}
                 <button type="button" className="pending-x" aria-label={`Remove ${a.name}`} onClick={() => detach(a.path)}>
                   <X size={11} />
                 </button>
               </span>
             ))}
             {uploading > 0 && <Spinner size={14} />}
-            <span className="pending-note">The agent looks at them with {eyes?.images ? eyes.model : 'DeepSeek'}</span>
+            {attached.some((a) => a.url) && (
+              <span className="pending-note">The agent looks at the pictures with {eyes?.images ? eyes.model : 'DeepSeek'}</span>
+            )}
           </div>
         )}
         <input
           ref={fileInput}
           type="file"
-          accept="image/jpeg,image/png,image/gif,image/webp"
           multiple
           hidden
           onChange={(e) => {

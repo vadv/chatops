@@ -282,6 +282,36 @@ async fn the_hands_work_against_a_real_engine() {
         out.contains("exit code 0") && out.contains("hello-from-file"),
         "{out}"
     );
+    // The same idea with bytes the model never types: a file from the chat's own
+    // workspace, put into the container whole.
+    call(
+        "workspace_write",
+        // No trailing newline: the harness trims a tool's string arguments, so a
+        // `\n` here would never reach the file and the size below would be a puzzle.
+        json!({ "path": "attachments/dump.sql", "content": "select 1;" }),
+    )
+    .await
+    .unwrap();
+    let copied = call(
+        "container_write",
+        json!({
+            "name": "workspace", "path": "/opt/chat/dump.sql", "from": "attachments/dump.sql"
+        }),
+    )
+    .await
+    .unwrap();
+    // The copy carries exactly the bytes the workspace holds.
+    assert!(
+        copied.contains(&format!("{} bytes", "select 1;".len())),
+        "{copied}"
+    );
+    let out = call(
+        "container_exec",
+        json!({ "name": "workspace", "command": "cat /opt/chat/dump.sql" }),
+    )
+    .await
+    .unwrap();
+    assert!(out.contains("select 1;"), "{out}");
     let err = call(
         "container_read",
         json!({ "name": "workspace", "path": "/opt/chat/nope" }),
@@ -327,18 +357,41 @@ async fn the_hands_work_against_a_real_engine() {
         out.contains("exit code 0") && out.lines().nth(1).is_some_and(|l| l.contains('.')),
         "the service answers to its name: {out}"
     );
-    // No internet unless asked, on ANY host: a container with no published ports
-    // sits on an internal network — no default route at all, so a host that NATs
-    // everything outbound cannot leak it either. (A published service lives on the
-    // publishable network; a host that NATs everything can still carry it out.)
+    // Internet is on unless the agent says otherwise, and off when it does. A
+    // container with none sits on an internal network — no default route at all, so
+    // a host that NATs everything outbound cannot leak it either. (A published
+    // service lives on the publishable network; a host that NATs everything can
+    // still carry it out.)
+    let probe = "wget -qO- -T 3 http://1.1.1.1/ >/dev/null 2>&1 && echo online || echo offline";
     call(
         "container_run",
-        json!({ "name": "isolated", "image": "alpine:3", "command": "sleep 120" }),
+        json!({ "name": "isolated", "image": "alpine:3", "command": "sleep 120", "internet": false }),
     )
     .await
     .unwrap();
-    let out = call("container_exec", json!({ "name": "isolated", "command": "wget -qO- -T 3 http://1.1.1.1/ >/dev/null 2>&1 && echo online || echo offline" })).await.unwrap();
-    assert!(out.contains("offline"), "no internet unless asked: {out}");
+    let out = call(
+        "container_exec",
+        json!({ "name": "isolated", "command": probe }),
+    )
+    .await
+    .unwrap();
+    assert!(out.contains("offline"), "refused internet, got: {out}");
+    call(
+        "container_run",
+        json!({ "name": "defaulted", "image": "alpine:3", "command": "sleep 120" }),
+    )
+    .await
+    .unwrap();
+    let out = call(
+        "container_exec",
+        json!({ "name": "defaulted", "command": probe }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        out.contains("online"),
+        "internet is what an agent gets for asking nothing: {out}"
+    );
 
     // ---- listing, logs, lifecycle
     let list = call("container_list", json!({})).await.unwrap();

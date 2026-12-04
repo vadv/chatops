@@ -44,7 +44,7 @@ import { ShellButton } from './hands/ShellButton';
 import { useDockShortcut } from '../lib/terminals';
 import { Injections, openInjections } from './injections/Injections';
 import { AssistantStep } from './thread/AssistantStep';
-import { AttachedImage } from './thread/Attachment';
+import { Attachment } from './thread/Attachment';
 import { Composer, putInComposer } from './thread/Composer';
 import { QueueCard } from './thread/QueueCard';
 
@@ -485,7 +485,7 @@ export function ThreadView({ id }: { id: string }) {
                             {b.attachments && b.attachments.length > 0 && (
                               <div className="msg-attachments">
                                 {b.attachments.map((path) => (
-                                  <AttachedImage key={path} chat={state.meta?.chat ?? ''} path={path} />
+                                  <Attachment key={path} chat={state.meta?.chat ?? ''} path={path} />
                                 ))}
                               </div>
                             )}
