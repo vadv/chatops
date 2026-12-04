@@ -579,3 +579,65 @@ async fn the_hands_work_against_a_real_engine() {
         "the files went to the trash"
     );
 }
+
+#[tokio::test]
+async fn container_write_wants_exactly_one_of_text_and_a_workspace_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests_with_key(dir.path(), Some(dir.path().join("secrets.key"))).await;
+    let chat = app
+        .store
+        .create_chat_with(
+            "copy",
+            "default",
+            store::MODE_ACT,
+            vec!["workspace".into(), "docker".into()],
+        )
+        .await
+        .unwrap();
+    let policy = store::ToolPolicy::of(&chat);
+    let ctx = ToolCtx {
+        app: app.clone(),
+        chat_id: chat.id.clone(),
+        thread_id: ids::ulid(),
+        cancel: CancellationToken::new(),
+        out: Default::default(),
+    };
+    let call = |args: Value| {
+        let app = app.clone();
+        let ctx = ctx.clone();
+        let policy = policy.clone();
+        async move { app.tools.call(ctx, &policy, "container_write", args).await }
+    };
+
+    // Each refusal names the other half, because the model has to pick one.
+    let neither = call(json!({ "name": "db", "path": "/tmp/x" }))
+        .await
+        .unwrap_err();
+    assert!(
+        neither.contains("`content`") && neither.contains("`from`"),
+        "{neither}"
+    );
+    let both = call(json!({
+        "name": "db", "path": "/tmp/x", "content": "a", "from": "attachments/a.sql"
+    }))
+    .await
+    .unwrap_err();
+    assert!(both.contains("not both"), "{both}");
+
+    // A workspace file the chat does not have is named, not guessed at.
+    let missing = call(json!({
+        "name": "db", "path": "/tmp/x", "from": "attachments/nope.sql"
+    }))
+    .await
+    .unwrap_err();
+    assert!(missing.contains("nope.sql"), "{missing}");
+
+    // Text past the inline cap is pointed at the workspace, not refused flat.
+    let big = call(json!({
+        "name": "db", "path": "/tmp/x",
+        "content": "x".repeat(crate::workspace::MAX_WRITE + 1)
+    }))
+    .await
+    .unwrap_err();
+    assert!(big.contains("`from`"), "{big}");
+}

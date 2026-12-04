@@ -275,28 +275,51 @@ pub(super) fn register_running(r: &mut Registry) {
              script in the home folder — without a shell and without quoting. Folders on the \
              way are made. Unlike a shell redirect it works where the container's user could \
              not write, so a root-owned place is no obstacle. `executable: true` makes the \
-             file runnable (mode 755).",
+             file runnable (mode 755). Give either `content` or `from`: `content` is text you \
+             wrote (up to 256 KiB); `from` is a file already in this chat's workspace, copied \
+             byte for byte up to 32 MiB, so a SQL dump or a built binary goes in without you \
+             ever reading it.",
             obj(&[
                 ("name", "string", "The container."),
                 ("path", "string", "Absolute path inside the container, such as /workspace/deploy.sh or /etc/cron.d/check."),
-                ("content", "string", "The whole file, up to 256 KiB."),
+                ("content", "string", "The whole file as text, up to 256 KiB. Either this or `from`."),
+                ("from", "string", "A file in this chat's workspace, such as attachments/dump.sql. Copied whole, any bytes, up to 32 MiB. Either this or `content`."),
                 ("executable", "boolean", "Make it runnable."),
-            ], &["name", "path", "content"]),
+            ], &["name", "path"]),
         ),
         |ctx: ToolCtx, args: Value| async move {
             let name = required(&args, "name")?;
             let path = required(&args, "path")?;
-            let content = required(&args, "content")?;
-            if content.len() > crate::workspace::MAX_WRITE {
-                return Err(format!("the file is over {} KiB", crate::workspace::MAX_WRITE >> 10));
-            }
             let executable = args.get("executable").and_then(Value::as_bool).unwrap_or(false);
+            let bytes: Vec<u8> = match (
+                args.get("content").and_then(Value::as_str),
+                args.get("from").and_then(Value::as_str),
+            ) {
+                (Some(_), Some(_)) => return Err("give `content` or `from`, not both".into()),
+                (None, None) => {
+                    return Err(
+                        "give `content` (text you wrote) or `from` (a file in this chat's workspace)"
+                            .into(),
+                    )
+                }
+                (Some(text), None) => {
+                    if text.len() > crate::workspace::MAX_WRITE {
+                        return Err(format!(
+                            "`content` is over {} KiB; put the file in the chat's workspace and \
+                             pass its path as `from`",
+                            crate::workspace::MAX_WRITE >> 10
+                        ));
+                    }
+                    text.as_bytes().to_vec()
+                }
+                (None, Some(rel)) => workspace_of(&ctx).await?.bytes(rel).await?.1,
+            };
             let engine = engine(&ctx).await?;
             let full = engine.resolve(&ctx.chat_id, name).await?;
             // Files for the agent's own container belong to the same user as its folder.
             let owner = if name == WORKSPACE_CONTAINER { docker::file_owner(&ctx.app.store.workspace_dir(&ctx.chat_id)) } else { None };
-            engine.put_file(&full, path, content.as_bytes(), if executable { 0o755 } else { 0o644 }, owner).await?;
-            Ok(format!("Wrote `{path}` into `{name}` ({} bytes){}.", content.len(), if executable { ", executable" } else { "" }))
+            engine.put_file(&full, path, &bytes, if executable { 0o755 } else { 0o644 }, owner).await?;
+            Ok(format!("Wrote `{path}` into `{name}` ({} bytes){}.", bytes.len(), if executable { ", executable" } else { "" }))
         },
     );
     r.register(
