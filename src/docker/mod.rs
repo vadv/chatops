@@ -752,27 +752,63 @@ impl ForgetChat {
 }
 
 #[cfg(test)]
+/// Remove everything one chat owns in docker. An empty install id means this engine
+/// may forget but never make.
+#[cfg(test)]
+async fn forget(host: &str, chat: &str) -> Result<(), String> {
+    let engine = Engine::connect(host, Path::new("/"), "").await?;
+    let refused: Vec<String> = engine
+        .remove_chat(chat)
+        .await
+        .into_iter()
+        .filter(|what| what.contains("could not be removed"))
+        .collect();
+    if refused.is_empty() {
+        Ok(())
+    } else {
+        Err(refused.join(", "))
+    }
+}
+
+#[cfg(test)]
 impl Drop for ForgetChat {
     fn drop(&mut self) {
         let (host, chat) = (self.host.clone(), self.chat.clone());
         // Drop cannot await, and the test's own runtime is already unwinding, so this
         // runs on a thread with a runtime of its own — and waits for it, because a
-        // test binary that exits first would leave the very containers this is for.
-        // An empty install id means this engine may remove but never create.
-        let joined = std::thread::spawn(move || {
-            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            else {
-                return;
-            };
-            runtime.block_on(async move {
-                if let Ok(engine) = Engine::connect(&host, Path::new("/"), "").await {
-                    engine.remove_chat(&chat).await;
-                }
+        // test binary that exits first would leave the very containers this exists to
+        // remove. The work is bounded, so an engine that hangs cannot hang the test
+        // binary with it, and every way this can fail is printed rather than left to
+        // look like a clean run.
+        let spawned = std::thread::Builder::new()
+            .name(format!("forget-chat-{chat}"))
+            .spawn(move || {
+                let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                else {
+                    return Err("no runtime to forget the chat with".to_string());
+                };
+                runtime.block_on(async move {
+                    match tokio::time::timeout(
+                        std::time::Duration::from_secs(60),
+                        forget(&host, &chat),
+                    )
+                    .await
+                    {
+                        Ok(outcome) => outcome,
+                        Err(_) => Err("the engine did not answer within a minute".to_string()),
+                    }
+                })
             });
-        })
-        .join();
-        joined.ok();
+        let outcome = match spawned {
+            Ok(handle) => handle
+                .join()
+                .unwrap_or_else(|_| Err("the cleanup thread panicked".to_string())),
+            Err(error) => Err(format!("the cleanup thread could not start: {error}")),
+        };
+        if let Err(error) = outcome {
+            eprintln!("chat {} was not fully forgotten: {error}", self.chat);
+        }
     }
 }

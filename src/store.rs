@@ -428,7 +428,8 @@ impl Store {
         let dir = self.chats_dir();
         let mut rd = match tokio::fs::read_dir(&dir).await {
             Ok(rd) => rd,
-            // No chats folder is a complete answer: nothing has been made yet.
+            // Nothing has been read, which the sweep will not act on alone: see
+            // Engine::sweep declining on an empty inventory.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
             Err(e) => return Err(format!("{} could not be read: {e}", dir.display())),
         };
@@ -446,7 +447,19 @@ impl Store {
                 .map_err(|e| format!("{} could not be read: {e}", path.display()))?;
             let meta =
                 from_meta::<ChatMeta>(&src).map_err(|e| format!("{}: {}", path.display(), e))?;
-            out.insert(meta.id);
+            // The folder is the id the engine labels objects with, so it is the id
+            // the sweep has to be told. A record naming a different chat — a rename,
+            // a file-level restore, a hand edit — would hide a live chat from the
+            // inventory and hand its containers to the sweep.
+            let folder = entry.file_name().to_string_lossy().into_owned();
+            if meta.id != folder {
+                return Err(format!(
+                    "{} names its chat {}, which is not the folder it sits in",
+                    path.display(),
+                    meta.id
+                ));
+            }
+            out.insert(folder);
         }
         Ok(out)
     }
@@ -832,6 +845,30 @@ mod tests {
         let store = Store::new(dir.path().to_path_buf());
         store.init().await.unwrap();
         (dir, store)
+    }
+
+    #[tokio::test]
+    async fn an_inventory_that_cannot_be_read_through_refuses_to_be_an_answer() {
+        let (_dir, store) = store().await;
+        let kept = store.create_chat("kept", "default").await.unwrap();
+        assert_eq!(store.chat_ids().await.unwrap(), HashSet::from([kept.id]));
+
+        // A record whose own id disagrees with the folder it sits in — a rename, a
+        // file-level restore, a hand edit — would hide a live chat from the inventory
+        // and hand its containers to the sweep. That has to stop the sweep, not
+        // quietly shrink it.
+        let moved = store.create_chat("moved", "default").await.unwrap();
+        let record = store.chat_dir(&moved.id).join("chat.md");
+        let src = tokio::fs::read_to_string(&record).await.unwrap();
+        let edited = src.replace(&format!("id: {}", moved.id), "id: 01NOTTHEFOLDER0000000000");
+        assert_ne!(src, edited, "a record carries its own id");
+        tokio::fs::write(&record, edited).await.unwrap();
+
+        let error = store.chat_ids().await.unwrap_err();
+        assert!(
+            error.contains("not the folder it sits in"),
+            "the mismatch is named: {error}"
+        );
     }
 
     #[tokio::test]

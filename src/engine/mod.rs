@@ -365,7 +365,12 @@ impl App {
                 tries += 1;
                 match app.sweep_docker_once().await {
                     Ok(leftovers) => {
-                        if leftovers.removed.is_empty() {
+                        if let Some(reason) = leftovers.declined {
+                            // Loud, and it stops retrying: a store that cannot say
+                            // what chats it has is not a store to delete things for,
+                            // and looking again in a minute changes nothing.
+                            tracing::warn!("docker sweep declined to remove anything: {reason}");
+                        } else if leftovers.removed.is_empty() {
                             tracing::info!("docker sweep: no chat left objects behind it");
                         } else {
                             tracing::info!(
@@ -382,9 +387,12 @@ impl App {
                         return;
                     }
                     Err(error) => {
-                        if tries == 1 {
+                        // Warn again every hour: a sweep wedged by one unreadable
+                        // record should stay visible without logging every retry.
+                        if tries == 1 || tries % 12 == 0 {
                             tracing::warn!(
                                 %error,
+                                tries,
                                 "docker sweep saw too little to decide; it will look again"
                             );
                         } else {

@@ -701,9 +701,10 @@ fn context_tarball_honours_dockerignore_and_keeps_symlinks_as_links() {
 #[test]
 fn an_object_is_left_over_only_when_this_install_has_lost_its_chat() {
     use std::collections::HashSet;
-    let tagged = |install: &str, chat: &str| {
+    let tagged = |install: &str, folder: &str, chat: &str| {
         HashMap::from([
             (LABEL_INSTALL.to_string(), install.to_string()),
+            (LABEL_DATA.to_string(), folder.to_string()),
             (LABEL_CHAT.to_string(), chat.to_string()),
         ])
     };
@@ -711,47 +712,75 @@ fn an_object_is_left_over_only_when_this_install_has_lost_its_chat() {
     let none: HashSet<String> = HashSet::new();
 
     assert!(
-        !sweep::left_over(&tagged("us", "alive"), "us", &ours),
+        !sweep::left_over(
+            &tagged("us", "/var/chat", "alive"),
+            "us",
+            "/var/chat",
+            &ours
+        ),
         "a chat the store still has keeps everything"
     );
     assert!(
-        sweep::left_over(&tagged("us", "deleted"), "us", &ours),
+        sweep::left_over(
+            &tagged("us", "/var/chat", "deleted"),
+            "us",
+            "/var/chat",
+            &ours
+        ),
         "a chat of ours the store lost is left over: the delete that never reached docker"
     );
 
-    // The reason an id is stamped instead of a path being trusted. This is what used
-    // to delete a live service's whole stack when --data-dir was relative, when a
-    // folder was briefly unmounted, or when the engine was reached over tcp and the
-    // labelled path lived on that other machine.
+    // Two marks have to agree, because either one on its own was a way to delete a
+    // live service's whole stack.
     assert!(
-        !sweep::left_over(&tagged("neighbour", "deleted"), "us", &none),
+        !sweep::left_over(
+            &tagged("neighbour", "/var/chat", "deleted"),
+            "us",
+            "/var/chat",
+            &none
+        ),
         "another install's objects are not ours, even for a chat we never heard of"
     );
     assert!(
         !sweep::left_over(
-            &HashMap::from([
-                (LABEL_INSTALL.to_string(), "neighbour".to_string()),
-                (LABEL_CHAT.to_string(), "alive".to_string()),
-                (LABEL_DATA.to_string(), "/no/such/folder".to_string()),
-            ]),
+            &tagged("us", "/srv/backup-of-us", "deleted"),
             "us",
+            "/var/chat",
+            &none
+        ),
+        "a copy of our folder carries our id but is a different folder, so it is not ours"
+    );
+    assert!(
+        !sweep::left_over(
+            &tagged("us", "/no/such/folder", "deleted"),
+            "us",
+            "/var/chat",
             &ours
         ),
-        "a missing data folder proves nothing about who owns an object"
+        "an object naming a folder we cannot see is not ours either"
     );
 
     assert!(
-        !sweep::left_over(&HashMap::new(), "us", &none),
-        "an object that never named an install is nobody's to judge"
+        !sweep::left_over(&HashMap::new(), "us", "/var/chat", &none),
+        "an object that named neither mark is nobody's to judge"
     );
     assert!(
-        !sweep::left_over(&tagged("us", "deleted"), "", &none),
+        !sweep::left_over(
+            &tagged("us", "/var/chat", "deleted"),
+            "",
+            "/var/chat",
+            &none
+        ),
         "and a run that could not write its own id removes nothing at all"
     );
     assert!(
         !sweep::left_over(
-            &HashMap::from([(LABEL_INSTALL.to_string(), "us".to_string())]),
+            &HashMap::from([
+                (LABEL_INSTALL.to_string(), "us".to_string()),
+                (LABEL_DATA.to_string(), "/var/chat".to_string()),
+            ]),
             "us",
+            "/var/chat",
             &none
         ),
         "an object with no chat id is kept: there is no one to say it is gone"
@@ -795,7 +824,7 @@ async fn a_sweep_takes_what_no_chat_claims_and_spares_one_the_store_still_has() 
 }
 
 #[tokio::test]
-async fn a_sweep_never_touches_another_installs_objects() {
+async fn a_sweep_never_touches_an_install_that_only_looks_like_ours() {
     if std::env::var("CHAT_DOCKER_TEST").is_err() {
         return;
     }
@@ -807,13 +836,15 @@ async fn a_sweep_never_touches_another_installs_objects() {
     let engine = Engine::connect(&host, ours.path(), "sweep-us")
         .await
         .unwrap();
-    let neighbour = Engine::connect(&host, theirs.path(), "sweep-them")
+    let neighbour = Engine::connect(&host, theirs.path(), "sweep-us")
         .await
         .unwrap();
 
-    // Both made for a chat neither store has, so only our own may go. This is the
-    // shape of the bug that mattered: two services on one engine, each convinced the
-    // other's objects were garbage.
+    // The neighbour carries OUR install id — which is exactly what a copy or a
+    // restore of a data folder does — in a folder of its own. Only the folder tells
+    // these apart, and only the id tells a moved folder from a stranger, so both are
+    // needed before anything may go. Both made their volume for a chat neither store
+    // has, so an over-eager sweep would happily take both.
     let our_chat = crate::ids::ulid();
     let their_chat = crate::ids::ulid();
     let our_volume = engine.ensure_volume(&our_chat, "keep").await.unwrap();
@@ -823,7 +854,10 @@ async fn a_sweep_never_touches_another_installs_objects() {
 
     let _ours = ForgetChat::new(&host, &our_chat);
     let _theirs = ForgetChat::new(&host, &their_chat);
-    let swept = engine.sweep(async { Ok(HashSet::new()) }).await.unwrap();
+    // A store with some chat in it, so this tests ownership rather than the empty
+    // inventory guard, which has a test of its own. Neither chat below is in it.
+    let inventory = async { Ok(HashSet::from(["01SOMEOTHERCHAT0000000000".to_string()])) };
+    let swept = engine.sweep(inventory).await.unwrap();
     assert!(
         swept.removed.contains(&format!("volume {our_volume}")),
         "our own unclaimed volume went: {swept:?}"
@@ -876,5 +910,33 @@ async fn a_test_that_fails_in_the_middle_still_forgets_its_chat() {
     assert!(
         engine.docker.inspect_volume(&volume).await.is_err(),
         "the guard forgot the chat on the way out"
+    );
+}
+
+#[tokio::test]
+async fn a_sweep_declines_when_the_store_names_no_chats_at_all() {
+    if std::env::var("CHAT_DOCKER_TEST").is_err() {
+        return;
+    }
+    use std::collections::HashSet;
+    let host =
+        std::env::var("DOCKER_HOST").unwrap_or_else(|_| "unix:///var/run/docker.sock".into());
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::connect(&host, dir.path(), "sweep-decline")
+        .await
+        .unwrap();
+    let chat = crate::ids::ulid();
+    let volume = engine.ensure_volume(&chat, "keep").await.unwrap();
+    let _forget = ForgetChat::new(&host, &chat);
+
+    // Startup recreates the chats folder, so a store whose folder was renamed or lost
+    // its mount arrives keeping its install id, naming no chats, and finding a full
+    // docker inventory. That is not proof that every chat is gone.
+    let swept = engine.sweep(async { Ok(HashSet::new()) }).await.unwrap();
+    assert!(swept.removed.is_empty(), "nothing was removed: {swept:?}");
+    assert!(swept.declined.is_some(), "and it said why: {swept:?}");
+    assert!(
+        engine.docker.inspect_volume(&volume).await.is_ok(),
+        "the volume is still in the engine"
     );
 }
