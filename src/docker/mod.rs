@@ -84,6 +84,14 @@ pub fn image_prefix(chat: &str) -> String {
     format!("chat-{}:", slug(chat))
 }
 
+/// Whether a tag belongs to this chat. An image retagged under another chat's name is
+/// that chat's image now, even though its labels still name the chat that built it, so
+/// removing the first chat by every tag it can find would take the image away from the
+/// second one. A tag that is not ours is not ours to remove.
+pub fn owns_tag(chat: &str, tag: &str) -> bool {
+    tag.starts_with(&image_prefix(chat))
+}
+
 /// The chat's own network: its containers see each other and publish ports, nothing more.
 pub fn network(chat: &str) -> String {
     format!("chat-{}", slug(chat))

@@ -6,7 +6,8 @@ use std::{
 use bollard::query_parameters as q;
 
 use super::{
-    Engine, LABEL_CHAT, LABEL_DATA, LABEL_INSTALL, LABEL_MANAGED, is_not_found, slug, why, why_at,
+    Engine, LABEL_CHAT, LABEL_DATA, LABEL_INSTALL, LABEL_MANAGED, is_not_found, owns_tag, why,
+    why_at,
 };
 
 /// Every object this service made, across all chats.
@@ -16,13 +17,12 @@ fn managed() -> HashMap<String, Vec<String>> {
     filters
 }
 
-/// What a sweep did: what it removed, what the engine refused to hand back, and —
-/// in place of both — the reason it declined to touch anything at all.
+/// What a sweep did: what it removed, and what the engine refused to hand back.
+/// Kept apart so a log line never calls a refusal a cleanup.
 #[derive(Debug)]
 pub struct Leftovers {
     pub removed: Vec<String>,
     pub refused: Vec<String>,
-    pub declined: Option<String>,
 }
 
 /// Whether an object carries this install's mark, whatever chat it names.
@@ -31,56 +31,58 @@ pub struct Leftovers {
 /// folder's absolute path. Either one alone is not enough. The path alone let two
 /// services that both use the default relative `--data-dir data` read as one, and
 /// told a service reached over `tcp://` that a folder on the machine at the other
-/// end was its own. The id alone is inherited by every copy of a data folder, so a
-/// restored or cloned store would authorise itself to delete the live objects of the
-/// store it was copied from. Together they mean: this folder, this install, no other.
+/// end was its own. The id alone is inherited by every copy of a data folder.
+/// Together they narrow the field to this folder and this install — which is still
+/// only half of what is needed, and `left_over` asks for the other half.
 fn ours(labels: &HashMap<String, String>, install: &str, data: &str) -> bool {
     !install.is_empty()
         && labels.get(LABEL_INSTALL).map(String::as_str) == Some(install)
         && labels.get(LABEL_DATA).map(String::as_str) == Some(data)
 }
 
-/// Whether an object is ours and names a chat that `known` does not list. That is
-/// the only thing counted as left over.
+/// Whether an object may go: it is ours, and its chat was deleted here — a live
+/// record of the same id outweighs a tombstone, because a restored chat is a chat.
 ///
-/// A folder that is missing, renamed or unmounted is not part of this: a path that
-/// cannot be seen says nothing about who owns what, and deleting on that reading is
-/// how a cleanup turns into live data loss. Objects carrying any other mark — another
-/// install, another folder, or none at all from before these labels existed — are
-/// kept for a human.
+/// Being unmentioned by the store is deliberately not enough. That reading was tried
+/// and it destroys live data in ways that are hard to see coming: a chats folder
+/// restored from an older backup leaves nineteen chats unmentioned; a second store on
+/// another machine that spells its data directory exactly like ours and shares one
+/// `tcp://` daemon has an inventory that simply does not know the other's chats; a
+/// copy of our own folder carries our id and our path. All three look identical to
+/// "the user deleted it", and all three would have their containers removed.
+///
+/// A tombstone is different in kind: it is something the store has, put there by the
+/// delete itself. Nothing else grants removal, so the sweep's worst remaining error is
+/// to leave something behind.
 pub(super) fn left_over(
     labels: &HashMap<String, String>,
     install: &str,
     data: &str,
-    known: &HashSet<String>,
+    live: &HashSet<String>,
+    deleted: &HashSet<String>,
 ) -> bool {
     ours(labels, install, data)
         && labels
             .get(LABEL_CHAT)
-            .is_some_and(|chat| !known.contains(chat))
+            .is_some_and(|chat| deleted.contains(chat) && !live.contains(chat))
 }
 
 impl Engine {
-    /// Remove what this install made for a chat it no longer has.
+    /// Remove what this install made for chats it has deleted.
     ///
-    /// The engine is listed in full first, and `inventory` is awaited only after
-    /// that, which is what closes the startup race. A chat record is written before
-    /// any of its objects are made, so anything already in the listing belongs to a
-    /// chat that existed when we looked; if the inventory read afterwards does not
-    /// name it, that chat was deleted in between. Reading the inventory first would
-    /// invert this and delete the objects of a chat created moments earlier.
+    /// `inventory` yields the chats the store has and the chats it has deleted, and
+    /// it is awaited only after the engine has been listed. The order is not what
+    /// keeps a fresh chat safe — a chat created since last Tuesday has no tombstone,
+    /// and removal needs one — but reading the store after the listing means a chat
+    /// deleted while we were listing is left for the next look rather than judged
+    /// from a half-seen world.
     ///
-    /// An empty inventory is not an answer, though: startup recreates the chats
-    /// folder, so a store whose folder was renamed or lost its mount arrives looking
-    /// perfectly empty, and every object of this install would then satisfy
-    /// `left_over`. When that happens the sweep declines and says why, rather than
-    /// deleting the lot.
-    ///
-    /// `Err` means the sweep saw too little to decide — an engine that will not
-    /// answer a listing — and nothing was removed on that basis.
+    /// `Err` means the store or the engine could not be read through, which is a
+    /// reason to do nothing. A refusal to remove one object is reported and left for
+    /// the next look.
     pub async fn sweep<F>(&self, inventory: F) -> Result<Leftovers, String>
     where
-        F: Future<Output = Result<HashSet<String>, String>>,
+        F: Future<Output = Result<(HashSet<String>, HashSet<String>), String>>,
     {
         let containers = self
             .docker
@@ -122,51 +124,7 @@ impl Engine {
             .await
             .map_err(|e| why_at("listing the managed images", e))?;
 
-        // How much of this engine is ours, before anyone is deleted: an empty
-        // inventory next to a non-zero answer is the shape of a lost chats folder.
-        let owned = containers
-            .iter()
-            .filter(|c| {
-                ours(
-                    &c.labels.clone().unwrap_or_default(),
-                    &self.install,
-                    &self.data,
-                )
-            })
-            .count()
-            + volumes
-                .iter()
-                .filter(|v| ours(&v.labels, &self.install, &self.data))
-                .count()
-            + networks
-                .iter()
-                .filter(|n| {
-                    ours(
-                        &n.labels.clone().unwrap_or_default(),
-                        &self.install,
-                        &self.data,
-                    )
-                })
-                .count()
-            + images
-                .iter()
-                .filter(|i| ours(&i.labels, &self.install, &self.data))
-                .count();
-        // Everything the engine held when we looked is now in hand; only now is it
-        // safe to ask the store which chats it has.
-        let known = inventory.await?;
-        if known.is_empty() && owned > 0 {
-            return Ok(Leftovers {
-                removed: Vec::new(),
-                refused: Vec::new(),
-                declined: Some(format!(
-                    "the store names no chats at all while {owned} objects carry this \
-                     install's mark. That is what a chats folder that was renamed, \
-                     restored or lost its mount looks like, and it is not proof that \
-                     every chat is gone, so nothing was removed."
-                )),
-            });
-        }
+        let (live, deleted) = inventory.await?;
 
         let mut removed = Vec::new();
         let mut refused = Vec::new();
@@ -177,7 +135,8 @@ impl Engine {
                 &container.labels.clone().unwrap_or_default(),
                 &self.install,
                 &self.data,
-                &known,
+                &live,
+                &deleted,
             ) {
                 continue;
             }
@@ -201,7 +160,7 @@ impl Engine {
         }
 
         for volume in &volumes {
-            if !left_over(&volume.labels, &self.install, &self.data, &known) {
+            if !left_over(&volume.labels, &self.install, &self.data, &live, &deleted) {
                 continue;
             }
             let name = &volume.name;
@@ -221,7 +180,8 @@ impl Engine {
                 &network.labels.clone().unwrap_or_default(),
                 &self.install,
                 &self.data,
-                &known,
+                &live,
+                &deleted,
             ) {
                 continue;
             }
@@ -239,34 +199,20 @@ impl Engine {
         // still holds a tag.
         for image in &images {
             let labels = &image.labels;
-            if !left_over(labels, &self.install, &self.data, &known) {
+            if !left_over(labels, &self.install, &self.data, &live, &deleted) {
                 continue;
             }
-            // Only this chat's own tags. An image retagged under another chat's name
-            // is that chat's image now, and removing it by id would take it away from
-            // a live chat; if no tag is ours, the image stays.
             let Some(chat) = labels.get(LABEL_CHAT) else {
                 continue;
             };
-            let prefix = format!("chat-{}:", slug(chat));
-            let references: Vec<String> = image
-                .repo_tags
-                .iter()
-                .filter(|tag| tag.starts_with(&prefix))
-                .cloned()
-                .collect();
-            for reference in references {
-                match self.remove_image(&reference).await {
+            for reference in image.repo_tags.iter().filter(|tag| owns_tag(chat, tag)) {
+                match self.remove_image(reference).await {
                     Ok(()) => removed.push(format!("image {reference}")),
                     Err(e) => refused.push(format!("image {reference}: {e}")),
                 }
             }
         }
 
-        Ok(Leftovers {
-            removed,
-            refused,
-            declined: None,
-        })
+        Ok(Leftovers { removed, refused })
     }
 }

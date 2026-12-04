@@ -365,17 +365,12 @@ impl App {
                 tries += 1;
                 match app.sweep_docker_once().await {
                     Ok(leftovers) => {
-                        if let Some(reason) = leftovers.declined {
-                            // Loud, and it stops retrying: a store that cannot say
-                            // what chats it has is not a store to delete things for,
-                            // and looking again in a minute changes nothing.
-                            tracing::warn!("docker sweep declined to remove anything: {reason}");
-                        } else if leftovers.removed.is_empty() {
+                        if leftovers.removed.is_empty() {
                             tracing::info!("docker sweep: no chat left objects behind it");
                         } else {
                             tracing::info!(
                                 removed = ?leftovers.removed,
-                                "docker sweep removed what no chat claims"
+                                "docker sweep removed what a deleted chat left behind"
                             );
                         }
                         if !leftovers.refused.is_empty() {
@@ -414,10 +409,18 @@ impl App {
             Ok(Err(error)) => return Err(error),
             Err(_) => return Err("the engine did not answer within ten seconds".to_string()),
         };
-        // Not awaited here: the sweep reads it only after the engine has been
-        // listed, and that order is what keeps a chat created a moment ago from
-        // looking like a leftover.
-        engine.sweep(self.store.chat_ids()).await
+        // Not awaited here: the sweep reads the store only after it has listed the
+        // engine, so a chat deleted while it was listing is left for the next look
+        // rather than judged from a half-seen world. What keeps a fresh chat safe is
+        // not this order but the rule itself: removal needs a tombstone, and a chat
+        // made a moment ago has none.
+        engine
+            .sweep(async {
+                let live = self.store.chat_ids().await?;
+                let deleted = self.store.deleted_chat_ids().await?;
+                Ok((live, deleted))
+            })
+            .await
     }
 
     /// A service over a temporary directory, wired to the mock provider.

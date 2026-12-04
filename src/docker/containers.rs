@@ -204,6 +204,12 @@ impl Engine {
         }
         if let Ok(images) = self.images(chat).await {
             for image in images {
+                // Only this chat's own tags. A tag carried under another chat's name
+                // belongs to that chat now, whatever the image's labels still say
+                // about who built it.
+                if !owns_tag(chat, &image.tag) {
+                    continue;
+                }
                 if self.remove_image(&image.tag).await.is_ok() {
                     done.push(format!("image {}", image.tag));
                 }

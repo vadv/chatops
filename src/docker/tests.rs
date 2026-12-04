@@ -699,7 +699,26 @@ fn context_tarball_honours_dockerignore_and_keeps_symlinks_as_links() {
 }
 
 #[test]
-fn an_object_is_left_over_only_when_this_install_has_lost_its_chat() {
+fn a_tag_carried_under_another_chats_name_is_not_ours_to_remove() {
+    let a = "01CHATAAAAAAAAAAAAAAAAAA";
+    let b = "01CHATBBBBBBBBBBBBBBBBBB";
+    assert!(owns_tag(a, &image_tag(a, "tools")));
+    assert!(
+        !owns_tag(a, &image_tag(b, "tools")),
+        "a retagged image belongs to the chat whose name it now carries"
+    );
+    assert!(
+        !owns_tag(a, "ubuntu:24.04"),
+        "an upstream image is nobody's chat tag"
+    );
+    assert!(
+        !owns_tag(a, &format!("chat-{}x:tools", slug(a))),
+        "the colon closes the name, so a longer one cannot be mistaken for it"
+    );
+}
+
+#[test]
+fn an_object_is_removed_only_when_its_chat_was_deleted_here() {
     use std::collections::HashSet;
     let tagged = |install: &str, folder: &str, chat: &str| {
         HashMap::from([
@@ -708,45 +727,72 @@ fn an_object_is_left_over_only_when_this_install_has_lost_its_chat() {
             (LABEL_CHAT.to_string(), chat.to_string()),
         ])
     };
-    let ours: HashSet<String> = ["alive".to_string()].into_iter().collect();
-    let none: HashSet<String> = HashSet::new();
+    let one = |id: &str| HashSet::from([id.to_string()]);
+    let nobody: HashSet<String> = HashSet::new();
 
-    assert!(
-        !sweep::left_over(
-            &tagged("us", "/var/chat", "alive"),
-            "us",
-            "/var/chat",
-            &ours
-        ),
-        "a chat the store still has keeps everything"
-    );
+    // The tombstone is what grants removal.
     assert!(
         sweep::left_over(
             &tagged("us", "/var/chat", "deleted"),
             "us",
             "/var/chat",
-            &ours
+            &nobody,
+            &one("deleted")
         ),
-        "a chat of ours the store lost is left over: the delete that never reached docker"
+        "a chat deleted here, whose docker the delete never reached, is left over"
     );
 
-    // Two marks have to agree, because either one on its own was a way to delete a
-    // live service's whole stack.
+    // Everything below must survive, and each one used to be deleted by an earlier
+    // reading of this rule.
+    assert!(
+        !sweep::left_over(
+            &tagged("us", "/var/chat", "alive"),
+            "us",
+            "/var/chat",
+            &one("alive"),
+            &nobody
+        ),
+        "a chat the store has keeps everything"
+    );
+    assert!(
+        !sweep::left_over(
+            &tagged("us", "/var/chat", "gone"),
+            "us",
+            "/var/chat",
+            &one("gone"),
+            &one("gone")
+        ),
+        "a live record outweighs a tombstone: a restored chat is a chat"
+    );
+    assert!(
+        !sweep::left_over(
+            &tagged("us", "/var/chat", "unmentioned"),
+            "us",
+            "/var/chat",
+            &one("someone-else"),
+            &nobody
+        ),
+        "not being mentioned is not a deletion. This is the shape of a chats folder \
+         restored from an older backup, and of a second store that shares one tcp:// \
+         daemon and simply does not know this chat"
+    );
     assert!(
         !sweep::left_over(
             &tagged("neighbour", "/var/chat", "deleted"),
             "us",
             "/var/chat",
-            &none
+            &nobody,
+            &one("deleted")
         ),
-        "another install's objects are not ours, even for a chat we never heard of"
+        "another install's objects are not ours, tombstone or not"
     );
     assert!(
         !sweep::left_over(
             &tagged("us", "/srv/backup-of-us", "deleted"),
             "us",
             "/var/chat",
-            &none
+            &nobody,
+            &one("deleted")
         ),
         "a copy of our folder carries our id but is a different folder, so it is not ours"
     );
@@ -755,13 +801,13 @@ fn an_object_is_left_over_only_when_this_install_has_lost_its_chat() {
             &tagged("us", "/no/such/folder", "deleted"),
             "us",
             "/var/chat",
-            &ours
+            &nobody,
+            &one("deleted")
         ),
         "an object naming a folder we cannot see is not ours either"
     );
-
     assert!(
-        !sweep::left_over(&HashMap::new(), "us", "/var/chat", &none),
+        !sweep::left_over(&HashMap::new(), "us", "/var/chat", &nobody, &nobody),
         "an object that named neither mark is nobody's to judge"
     );
     assert!(
@@ -769,7 +815,8 @@ fn an_object_is_left_over_only_when_this_install_has_lost_its_chat() {
             &tagged("us", "/var/chat", "deleted"),
             "",
             "/var/chat",
-            &none
+            &nobody,
+            &one("deleted")
         ),
         "and a run that could not write its own id removes nothing at all"
     );
@@ -781,14 +828,15 @@ fn an_object_is_left_over_only_when_this_install_has_lost_its_chat() {
             ]),
             "us",
             "/var/chat",
-            &none
+            &nobody,
+            &nobody
         ),
-        "an object with no chat id is kept: there is no one to say it is gone"
+        "an object with no chat id is kept: there is no deletion to tie it to"
     );
 }
 
 #[tokio::test]
-async fn a_sweep_takes_what_no_chat_claims_and_spares_one_the_store_still_has() {
+async fn a_sweep_clears_a_deleted_chat_whose_delete_never_reached_docker() {
     if std::env::var("CHAT_DOCKER_TEST").is_err() {
         return;
     }
@@ -800,8 +848,8 @@ async fn a_sweep_takes_what_no_chat_claims_and_spares_one_the_store_still_has() 
         .await
         .unwrap();
 
-    // One volume for a chat the store no longer lists — what deleting a chat leaves
-    // behind when the engine was unreachable — and one for a chat it does list.
+    // One volume for a chat deleted here whose docker the delete never reached — the
+    // store has a tombstone and no record — and one for a chat the store still has.
     let gone = crate::ids::ulid();
     let kept = crate::ids::ulid();
     let gone_volume = engine.ensure_volume(&gone, "keep").await.unwrap();
@@ -809,8 +857,9 @@ async fn a_sweep_takes_what_no_chat_claims_and_spares_one_the_store_still_has() 
 
     let _gone = ForgetChat::new(&host, &gone);
     let _kept = ForgetChat::new(&host, &kept);
-    let known: HashSet<String> = [kept.clone()].into_iter().collect();
-    let swept = engine.sweep(async { Ok(known) }).await.unwrap();
+    let live: HashSet<String> = [kept.clone()].into_iter().collect();
+    let deleted: HashSet<String> = [gone.clone()].into_iter().collect();
+    let swept = engine.sweep(async { Ok((live, deleted)) }).await.unwrap();
     assert!(
         swept.removed.contains(&format!("volume {gone_volume}")),
         "the unclaimed volume went: {swept:?}"
@@ -854,10 +903,12 @@ async fn a_sweep_never_touches_an_install_that_only_looks_like_ours() {
 
     let _ours = ForgetChat::new(&host, &our_chat);
     let _theirs = ForgetChat::new(&host, &their_chat);
-    // A store with some chat in it, so this tests ownership rather than the empty
-    // inventory guard, which has a test of its own. Neither chat below is in it.
-    let inventory = async { Ok(HashSet::from(["01SOMEOTHERCHAT0000000000".to_string()])) };
-    let swept = engine.sweep(inventory).await.unwrap();
+    // Both chats are tombstoned, so nothing but ownership separates them: this is the
+    // copy-of-a-data-folder case, where the stranger carries our id and only the
+    // folder gives it away.
+    let deleted: HashSet<String> = [our_chat.clone(), their_chat.clone()].into_iter().collect();
+    let live: HashSet<String> = HashSet::new();
+    let swept = engine.sweep(async { Ok((live, deleted)) }).await.unwrap();
     assert!(
         swept.removed.contains(&format!("volume {our_volume}")),
         "our own unclaimed volume went: {swept:?}"
@@ -914,7 +965,7 @@ async fn a_test_that_fails_in_the_middle_still_forgets_its_chat() {
 }
 
 #[tokio::test]
-async fn a_sweep_declines_when_the_store_names_no_chats_at_all() {
+async fn an_unmentioned_chat_survives_and_a_deleted_one_does_not() {
     if std::env::var("CHAT_DOCKER_TEST").is_err() {
         return;
     }
@@ -922,21 +973,35 @@ async fn a_sweep_declines_when_the_store_names_no_chats_at_all() {
     let host =
         std::env::var("DOCKER_HOST").unwrap_or_else(|_| "unix:///var/run/docker.sock".into());
     let dir = tempfile::tempdir().unwrap();
-    let engine = Engine::connect(&host, dir.path(), "sweep-decline")
+    let engine = Engine::connect(&host, dir.path(), "sweep-tombstone")
         .await
         .unwrap();
-    let chat = crate::ids::ulid();
-    let volume = engine.ensure_volume(&chat, "keep").await.unwrap();
-    let _forget = ForgetChat::new(&host, &chat);
+    let deleted_chat = crate::ids::ulid();
+    let unmentioned = crate::ids::ulid();
+    let deleted_volume = engine.ensure_volume(&deleted_chat, "keep").await.unwrap();
+    let unmentioned_volume = engine.ensure_volume(&unmentioned, "keep").await.unwrap();
+    let _deleted = ForgetChat::new(&host, &deleted_chat);
+    let _unmentioned = ForgetChat::new(&host, &unmentioned);
 
-    // Startup recreates the chats folder, so a store whose folder was renamed or lost
-    // its mount arrives keeping its install id, naming no chats, and finding a full
-    // docker inventory. That is not proof that every chat is gone.
-    let swept = engine.sweep(async { Ok(HashSet::new()) }).await.unwrap();
-    assert!(swept.removed.is_empty(), "nothing was removed: {swept:?}");
-    assert!(swept.declined.is_some(), "and it said why: {swept:?}");
+    // The store has no chats left and one tombstone. Two things have to hold at once:
+    // the empty store must not stop the cleanup of the chat that really was deleted —
+    // deleting your last chat while docker was down used to leave its containers
+    // forever — and a chat that is merely unmentioned must survive, because that is
+    // exactly what a chats folder restored from an older backup, or a second store
+    // sharing one tcp:// daemon, looks like from here.
+    let deleted: HashSet<String> = [deleted_chat.clone()].into_iter().collect();
+    let live: HashSet<String> = HashSet::new();
+    let swept = engine.sweep(async { Ok((live, deleted)) }).await.unwrap();
     assert!(
-        engine.docker.inspect_volume(&volume).await.is_ok(),
-        "the volume is still in the engine"
+        swept.removed.contains(&format!("volume {deleted_volume}")),
+        "the tombstoned chat's volume went: {swept:?}"
+    );
+    assert!(
+        engine
+            .docker
+            .inspect_volume(&unmentioned_volume)
+            .await
+            .is_ok(),
+        "an unmentioned chat kept everything"
     );
 }

@@ -464,6 +464,49 @@ impl Store {
         Ok(out)
     }
 
+    /// Chats this store deleted. The tombstone is the moved folder itself, and it
+    /// counts only when the chat's own record is inside it, so a trashed thread or a
+    /// loose file is not mistaken for one.
+    ///
+    /// This is the only evidence of a deletion the cleanup is willing to act on.
+    /// "The store does not mention this chat" is not evidence: a chats folder
+    /// restored from an older backup, a second store that spells its data directory
+    /// exactly like ours, or a copy of our own folder all make a live chat look
+    /// unmentioned, and on that reading each would hand its containers to a sweep.
+    pub async fn deleted_chat_ids(&self) -> Result<HashSet<String>, String> {
+        let mut out = HashSet::new();
+        let trash = self.root.join("trash");
+        let mut rd = match tokio::fs::read_dir(&trash).await {
+            Ok(rd) => rd,
+            // Nothing has been deleted yet, which is a complete answer.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+            Err(e) => return Err(format!("{} could not be read: {e}", trash.display())),
+        };
+        loop {
+            let Some(entry) = rd
+                .next_entry()
+                .await
+                .map_err(|e| format!("{} could not be read: {e}", trash.display()))?
+            else {
+                break;
+            };
+            // A trashed chat is `<stamp>-<chat id>`, and the stamp carries dashes of
+            // its own, so the id is what is left after the last one.
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some((_, chat)) = name.rsplit_once('-') else {
+                continue;
+            };
+            if !crate::ids::is_ulid(chat) {
+                continue;
+            }
+            if !entry.path().join("chat.md").try_exists().unwrap_or(false) {
+                continue;
+            }
+            out.insert(chat.to_string());
+        }
+        Ok(out)
+    }
+
     /// Chat metadata together with its free-form description.
     /// The chat's record with its addition to the prompt, trimmed: the file's own line
     /// breaks around it are layout, not text.
@@ -845,6 +888,42 @@ mod tests {
         let store = Store::new(dir.path().to_path_buf());
         store.init().await.unwrap();
         (dir, store)
+    }
+
+    #[tokio::test]
+    async fn only_a_trashed_chat_counts_as_a_deleted_chat() {
+        let (_dir, store) = store().await;
+        let doomed = store.create_chat("doomed", "default").await.unwrap();
+        let kept = store.create_chat("kept", "default").await.unwrap();
+        assert!(
+            store.deleted_chat_ids().await.unwrap().is_empty(),
+            "nothing has been deleted yet"
+        );
+
+        store.trash(&store.chat_dir(&doomed.id)).await.unwrap();
+        assert_eq!(
+            store.deleted_chat_ids().await.unwrap(),
+            HashSet::from([doomed.id.clone()]),
+            "the moved folder is the tombstone"
+        );
+
+        // A trashed thread carries a stamp and an id of the same shape, but it holds
+        // no chat record, so it is not evidence that a chat was deleted.
+        let lookalike = store
+            .root
+            .join("trash")
+            .join(format!("2026-01-01T00-00-00-000-{}", crate::ids::ulid()));
+        tokio::fs::create_dir_all(&lookalike).await.unwrap();
+        let deleted = store.deleted_chat_ids().await.unwrap();
+        assert_eq!(
+            deleted,
+            HashSet::from([doomed.id]),
+            "a folder without a chat record is not a deleted chat"
+        );
+        assert!(
+            !deleted.contains(&kept.id),
+            "a chat still in the store is not deleted"
+        );
     }
 
     #[tokio::test]
