@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 use crate::{
     engine::App,
+    providers::Resolved,
     tools::{self, Registry, ToolCtx, ToolSpec},
     transcript::{Block, Kind},
 };
@@ -949,17 +950,24 @@ pub fn register(r: &mut Registry) {
             }
             let web = ctx.app.web();
             let question = tools::arg(&args, "question");
-            // The model with eyes of its own looks for itself; whatever it cannot do,
-            // DeepSeek catches.
-            let settings = ctx.app.settings().await;
-            if settings.vision && !settings.is_mock() {
-                let own = ctx.app.llm_key(&settings);
-                if let Ok(answer) = web
-                    .describe_with(&settings.llm_url, own.as_deref(), &settings.model, &bytes, mime, question)
+            // The model with eyes of its own looks for itself; whatever it cannot do, DeepSeek
+            // catches. The eyes belong to the provider this thread is talking to, so the image
+            // and the key go to that server and to no other.
+            if let Resolved::Found { provider, .. } = ctx.app.resolve_thread(&ctx.thread_id).await
+                && provider.images
+                && !provider.mock
+                && let Ok(answer) = web
+                    .describe_with(
+                        &provider.base_url,
+                        provider.api_key.get(),
+                        &provider.model,
+                        &bytes,
+                        mime,
+                        question,
+                    )
                     .await
-                {
-                    return Ok(answer);
-                }
+            {
+                return Ok(answer);
             }
             let key = Web::key(&ctx.app).await?;
             web.describe(&key, &bytes, mime, question)

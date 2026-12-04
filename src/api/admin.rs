@@ -1,6 +1,6 @@
-//! Admin: bootstrap, model server, settings, keys, system prompts.
+//! Admin: bootstrap, model providers, access keys, system prompts.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use axum::{
     Json,
@@ -11,11 +11,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    config::{ProviderPreset, Secret},
+    config::Secret,
     engine::App,
     error::{ApiResult, AppError},
     ids,
-    llm::{HttpProvider, LlmError, Provider},
+    providers::{Provider, ProviderConfig},
     store::{Prompt, PromptMeta, Store},
 };
 
@@ -24,31 +24,18 @@ pub async fn tools(State(app): State<Arc<App>>) -> Json<Value> {
     Json(json!({ "categories": app.tools.catalog() }))
 }
 
-/// Model ids known to the server, or why they could not be fetched.
-async fn probe(app: &App) -> (Vec<String>, Option<String>) {
-    let settings = app.settings().await;
-    match app.provider(&settings).await {
-        Ok(provider) => match provider.models().await {
-            Ok(models) => (models, None),
-            Err(e) => (vec![], Some(e.message)),
-        },
-        Err(e) => (vec![], Some(e.message)),
-    }
-}
-
-/// Everything the page needs on first load, in one round trip.
+/// Everything the page needs on first load, in one round trip. The provider list goes out as
+/// it is saved; asking a server which models it runs is a deliberate action in the admin form,
+/// not something every page load does to a server the operator may not be using at all.
 pub async fn bootstrap(State(app): State<Arc<App>>) -> ApiResult<Json<Value>> {
-    let (models, llm_error) = probe(&app).await;
     let chats = app.store.list_chats().await;
     let threads = app.all_thread_apis().await;
     let prompts = app.store.list_prompts().await;
     Ok(Json(json!({
-        "settings": app.settings_api().await,
+        "providers": app.providers_api().await,
         "chats": chats,
         "threads": threads,
         "prompts": prompts,
-        "models": models,
-        "llm_error": llm_error,
         "tools": app.tools.catalog(),
         "jobs": app.jobs_api().await,
         "docker": app.docker_status().await,
@@ -56,310 +43,223 @@ pub async fn bootstrap(State(app): State<Arc<App>>) -> ApiResult<Json<Value>> {
     })))
 }
 
-pub async fn models(State(app): State<Arc<App>>) -> Json<Value> {
-    let (models, error) = probe(&app).await;
-    Json(json!({ "models": models, "error": error }))
-}
-
 // ---------------------------------------------------------------------------------------
-// Settings
+// Providers
 
-pub async fn get_settings(State(app): State<Arc<App>>) -> Json<Value> {
-    Json(app.settings_api().await)
-}
-
-/// One row of the providers list as the admin form sends it: the whole list comes at
-/// once, and a row without a key keeps the stored one for the same name.
+/// One provider as the admin form sends it. Every save carries the whole list, so a row that
+/// is missing from it is a row the operator removed.
 #[derive(Deserialize)]
 pub struct ProviderPatch {
+    #[serde(default)]
     pub name: String,
     #[serde(default)]
-    pub url: String,
+    pub base_url: String,
+    /// Absent keeps the stored key — a browser that never saw one cannot send it back. An empty
+    /// string is the operator saying remove it.
+    pub key: Option<String>,
     #[serde(default)]
     pub model: String,
-    /// This model has eyes of its own.
     #[serde(default)]
-    pub vision: bool,
-    /// A new key: empty removes the stored one, absent keeps it.
+    pub context_window: usize,
     #[serde(default)]
-    pub key: Option<String>,
+    pub max_output_tokens: usize,
+    #[serde(default)]
+    pub temperature: Option<f32>,
+    /// Replaces the extra body params wholesale when present.
+    #[serde(default)]
+    pub extra_body: Option<BTreeMap<String, Value>>,
+    /// This model looks at images itself.
+    #[serde(default)]
+    pub images: bool,
+    /// The built-in model that answers without a server.
+    #[serde(default)]
+    pub mock: bool,
 }
 
 #[derive(Deserialize)]
-pub struct SettingsPatch {
+pub struct ProvidersPatch {
+    /// The provider a thread with no choice of its own asks. Empty means none.
     #[serde(default)]
-    pub llm_url: Option<String>,
-    /// A new key for the model server: empty removes the stored one, absent keeps it.
-    #[serde(default)]
-    pub llm_key: Option<String>,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub context: Option<usize>,
-    #[serde(default)]
-    pub max_tokens: Option<usize>,
-    #[serde(default)]
-    pub temperature: Option<f32>,
-    /// Replaces the extra params wholesale when present.
-    #[serde(default)]
-    pub params: Option<Value>,
-    /// The model looks at images itself.
-    #[serde(default)]
-    pub vision: Option<bool>,
-    /// Switches the active endpoint to this named provider. The key moves server-side
-    /// only — the browser never sees it.
-    #[serde(default)]
-    pub use_provider: Option<String>,
-    /// Replaces the providers list wholesale.
-    #[serde(default)]
-    pub providers: Option<Vec<ProviderPatch>>,
+    pub default: Option<String>,
+    pub providers: Vec<ProviderPatch>,
 }
 
-/// The key to send to `url`. One typed into the request wins; the stored one only goes
-/// to the endpoint it was saved for, so probing another server never hands it the key.
-async fn key_for(app: &App, patch: &SettingsPatch, url: &str) -> Option<String> {
-    if let Some(key) = patch
-        .llm_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|k| !k.is_empty())
-    {
-        return Some(key.to_string());
-    }
-    let settings = app.settings().await;
-    (url == settings.llm_url)
-        .then(|| app.llm_key(&settings))
-        .flatten()
-}
-
-/// Try an endpoint as typed, before it is saved: which models does it offer?
-pub async fn test_settings(
-    State(app): State<Arc<App>>,
-    Json(patch): Json<SettingsPatch>,
-) -> Json<Value> {
-    let url = patch
-        .llm_url
-        .as_deref()
-        .unwrap_or_default()
-        .trim()
-        .trim_end_matches('/')
-        .to_string();
-    if url == "mock" {
-        return Json(json!({ "models": ["mock:chat"], "error": null, "latency_ms": 0 }));
-    }
-    let started = std::time::Instant::now();
-    let key = key_for(&app, &patch, &url).await;
-    let result = match app.client_for(&url).await {
-        Ok(client) => HttpProvider::new(url, key, client).models().await,
-        Err(e) => Err(LlmError::new(e.message)),
-    };
-    let latency_ms = started.elapsed().as_millis() as u64;
-    match result {
-        Ok(models) => Json(json!({ "models": models, "error": null, "latency_ms": latency_ms })),
-        Err(e) => Json(json!({ "models": [], "error": e.message, "latency_ms": latency_ms })),
-    }
-}
-
-pub async fn put_settings(
-    State(app): State<Arc<App>>,
-    Json(patch): Json<SettingsPatch>,
-) -> ApiResult<Json<Value>> {
-    let mut settings = app.settings().await;
-    if let Some(name) = patch.use_provider.as_deref() {
-        let preset = settings
-            .providers
-            .iter()
-            .find(|p| p.name == name.trim())
-            .cloned()
-            .ok_or_else(|| AppError::bad_request(format!("no such provider: {name}")))?;
-        settings.llm_url = preset.url;
-        settings.model = preset.model;
-        // A preset with a key of its own takes over; one without keeps whatever the
-        // operator has in place — a switch never eats a key.
-        if preset.key.get().is_some() {
-            settings.llm_key = preset.key;
-        }
-        settings.vision = preset.vision;
-    }
-    if let Some(v) = patch.llm_url {
-        settings.llm_url = v;
-    }
-    if let Some(key) = patch.llm_key {
-        settings.llm_key = Secret(Some(key.trim().to_string()).filter(|k| !k.is_empty()));
-    }
-    if let Some(v) = patch.model {
-        settings.model = v;
-    }
-    if let Some(v) = patch.vision {
-        settings.vision = v;
-    }
-    if let Some(v) = patch.context {
-        settings.context = v;
-    }
-    if let Some(v) = patch.max_tokens {
-        settings.max_tokens = v;
-    }
-    if let Some(v) = patch.temperature {
-        settings.temperature = v;
-    }
-    if let Some(Value::Object(params)) = patch.params {
-        settings.params = params.into_iter().collect();
-    }
-    if let Some(rows) = patch.providers {
-        let old = std::mem::take(&mut settings.providers);
-        settings.providers = rows
-            .into_iter()
-            .map(|r| {
-                let name = r.name.trim().to_string();
-                let key = match r.key {
-                    Some(k) => Secret(Some(k.trim().to_string()).filter(|k| !k.is_empty())),
-                    None => old
-                        .iter()
-                        .find(|o| o.name == name)
-                        .map(|o| o.key.clone())
-                        .unwrap_or_default(),
-                };
-                ProviderPreset {
-                    name,
-                    url: r.url,
-                    key,
-                    model: r.model,
-                    vision: r.vision,
+impl ProviderPatch {
+    /// A form row becomes a provider, keeping whatever key belongs to its endpoint.
+    ///
+    /// A key belongs to a server, not to a label. Renaming a row keeps its credential; editing
+    /// its URL does not, so a stored key never travels to a host the operator did not save it
+    /// for. The browser holds no key to send back, which makes this the only place one survives
+    /// an edit.
+    fn into_provider(self, stored: &ProviderConfig) -> Provider {
+        let base_url = self.base_url.trim().to_string();
+        Provider {
+            name: self.name.trim().to_string(),
+            base_url: base_url.clone(),
+            api_key: match self.key {
+                Some(key) => {
+                    let key = key.trim();
+                    Secret((!key.is_empty()).then(|| key.to_string()))
                 }
-            })
-            .collect();
+                None => stored
+                    .find_by_url(&base_url)
+                    .map(|p| p.api_key.clone())
+                    .unwrap_or_default(),
+            },
+            model: self.model.trim().to_string(),
+            context_window: self.context_window,
+            max_output_tokens: self.max_output_tokens,
+            temperature: self.temperature.unwrap_or(1.0),
+            extra_body: self.extra_body.unwrap_or_default(),
+            images: self.images,
+            mock: self.mock,
+        }
     }
-    settings.normalize();
-    if !settings.is_mock() && settings.model.is_empty() {
-        return Err(AppError::bad_request(
-            "model is required unless the endpoint is `mock`",
-        ));
+}
+
+pub async fn get_providers(State(app): State<Arc<App>>) -> Json<Value> {
+    Json(app.providers_api().await)
+}
+
+/// Replace the whole provider config. The store validates before it writes, so a bad row is
+/// refused with the reason rather than clamped into silence.
+pub async fn put_providers(
+    State(app): State<Arc<App>>,
+    Json(patch): Json<ProvidersPatch>,
+) -> ApiResult<Json<Value>> {
+    let stored = app.providers().await;
+    let config = ProviderConfig {
+        default: patch
+            .default
+            .map(|d| d.trim().to_string())
+            .filter(|d| !d.is_empty()),
+        providers: patch
+            .providers
+            .into_iter()
+            .map(|row| row.into_provider(&stored))
+            .collect(),
+    };
+    app.save_providers(config).await?;
+    Ok(Json(app.providers_api().await))
+}
+
+/// Ask one server which models it runs, with the key that belongs to it. Both the list and the
+/// server's own reason are answers the form needs, so neither is an HTTP failure.
+pub async fn test_provider(
+    State(app): State<Arc<App>>,
+    Json(row): Json<ProviderPatch>,
+) -> Json<Value> {
+    let provider = row.into_provider(&app.providers().await);
+    if let Err(reason) = provider.validate() {
+        return Json(json!({ "models": [], "error": reason }));
     }
-    app.save_settings(settings.clone()).await?;
-    Ok(Json(app.settings_api().await))
+    if provider.mock {
+        return Json(json!({ "models": ["mock:chat"], "error": Value::Null }));
+    }
+    match app.model(&provider).models().await {
+        Ok(models) => Json(json!({ "models": models, "error": Value::Null })),
+        Err(e) => Json(json!({ "models": [], "error": e.message })),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn patch(url: Option<&str>, key: Option<&str>) -> SettingsPatch {
-        SettingsPatch {
-            llm_url: url.map(str::to_string),
-            llm_key: key.map(str::to_string),
-            model: None,
-            context: None,
-            max_tokens: None,
+    fn row(name: &str, base_url: &str, key: Option<&str>) -> ProviderPatch {
+        ProviderPatch {
+            name: name.into(),
+            base_url: base_url.into(),
+            key: key.map(str::to_string),
+            model: "glm-5.3".into(),
+            context_window: 200_000,
+            max_output_tokens: 8_192,
             temperature: None,
-            params: None,
-            vision: None,
-            use_provider: None,
-            providers: None,
+            extra_body: None,
+            images: false,
+            mock: false,
         }
     }
 
-    #[tokio::test]
-    async fn switching_providers_moves_the_key_server_side_and_shows_only_hints() {
-        let dir = tempfile::tempdir().unwrap();
-        let app = App::for_tests(dir.path()).await;
-        let mut settings = app.settings().await;
-        settings.providers = vec![
-            ProviderPreset {
-                name: "router".into(),
-                url: "https://router.example/v1".into(),
-                key: Secret(Some("sk-router-4f2b50".into())),
-                model: "glm-5.3".into(),
-                vision: true,
-            },
-            ProviderPreset {
-                name: "local".into(),
-                url: "http://127.0.0.1:11434/v1".into(),
-                key: Secret(None),
-                model: "llama3".into(),
-                vision: false,
-            },
-        ];
-        app.save_settings(settings).await.unwrap();
-
-        // The operator has a key in place already: no switch may eat it.
-        let with_key = patch(None, Some("sk-router-4f2b50"));
-        let _ = put_settings(State(app.clone()), Json(with_key))
-            .await
-            .unwrap();
-
-        let mut switch = patch(None, None);
-        switch.use_provider = Some("local".into());
-        let _ = put_settings(State(app.clone()), Json(switch))
-            .await
-            .unwrap();
-        let saved = app.settings().await;
-        assert_eq!(saved.llm_url, "http://127.0.0.1:11434/v1");
-        assert_eq!(saved.model, "llama3");
-        // The local preset has no key of its own: whatever is in place stays put.
-        assert_eq!(app.llm_key(&saved).as_deref(), Some("sk-router-4f2b50"));
-        assert!(!saved.vision);
-
-        // Switching back keeps the key in place — it never left the file.
-        let mut back = patch(None, None);
-        back.use_provider = Some("router".into());
-        let _ = put_settings(State(app.clone()), Json(back)).await.unwrap();
-        let saved = app.settings().await;
-        assert_eq!(saved.llm_url, "https://router.example/v1");
-        assert_eq!(app.llm_key(&saved).as_deref(), Some("sk-router-4f2b50"));
-        assert!(saved.vision, "the vision flag travels with the preset");
-
-        let shown = app.settings_api().await.to_string();
-        assert!(shown.contains(r#""key_hint":"…2b50""#), "{shown}");
-        assert!(!shown.contains("sk-router-4f2b50"), "{shown}");
+    fn provider(name: &str, base_url: &str, key: &str) -> Provider {
+        Provider {
+            name: name.into(),
+            base_url: base_url.into(),
+            api_key: Secret(Some(key.into())),
+            model: "glm-5.3".into(),
+            context_window: 200_000,
+            max_output_tokens: 8_192,
+            temperature: 1.0,
+            extra_body: BTreeMap::new(),
+            images: false,
+            mock: false,
+        }
     }
 
+    fn stored() -> ProviderConfig {
+        ProviderConfig {
+            default: None,
+            providers: vec![provider(
+                "home",
+                "https://home.example/v1",
+                "sk-home-4f2b50",
+            )],
+        }
+    }
+
+    /// A key is saved once and never shown, so an edit that does not name a new one has to keep
+    /// it — otherwise renaming a provider quietly costs the operator a credential they cannot
+    /// retype, because they were never allowed to see it.
+    #[test]
+    fn renaming_a_row_keeps_its_key_and_moving_it_to_another_host_does_not() {
+        let renamed = row("home-office", "https://home.example/v1", None).into_provider(&stored());
+        assert_eq!(renamed.api_key.get(), Some("sk-home-4f2b50"));
+
+        let moved = row("home", "https://elsewhere.example/v1", None).into_provider(&stored());
+        assert_eq!(
+            moved.api_key.get(),
+            None,
+            "a key must not follow its row to a host nobody saved it for"
+        );
+    }
+
+    /// What the operator typed wins; an empty field is a removal, not a no-op.
+    #[test]
+    fn a_typed_key_replaces_the_stored_one_and_an_empty_one_removes_it() {
+        let replaced =
+            row("home", "https://home.example/v1", Some("sk-new-9e7d2c")).into_provider(&stored());
+        assert_eq!(replaced.api_key.get(), Some("sk-new-9e7d2c"));
+
+        let cleared = row("home", "https://home.example/v1", Some("")).into_provider(&stored());
+        assert_eq!(cleared.api_key.get(), None);
+    }
+
+    /// The encrypted file is the only copy of a key, so everything that leaves the process has
+    /// to let an operator recognise it and never copy it.
     #[tokio::test]
-    async fn the_stored_key_stays_with_its_endpoint_and_out_of_the_api() {
+    async fn the_api_shows_a_hint_and_never_a_key() {
         let dir = tempfile::tempdir().unwrap();
         let app = App::for_tests(dir.path()).await;
-        let mut settings = app.settings().await;
-        settings.llm_url = "https://router.example/v1".into();
-        settings.llm_key = Secret(Some("sk-router-4f2b50".into()));
-        app.save_settings(settings).await.unwrap();
+        let mut config = app.providers().await;
+        config.providers.push(provider(
+            "home",
+            "https://home.example/v1",
+            "sk-home-4f2b50",
+        ));
+        config.default = Some("home".into());
+        app.save_providers(config).await.unwrap();
 
-        let shown = app.settings_api().await.to_string();
-        assert!(shown.contains(r#""llm_key_hint":"…2b50""#), "{shown}");
+        let shown = app.providers_api().await;
+        assert_eq!(shown["default"], json!("home"));
+        assert_eq!(shown["providers"][1]["key_hint"], json!("…2b50"));
         assert!(
-            !shown.contains("4f2b50"),
-            "the key never reaches a browser: {shown}"
+            shown["providers"][1].get("api_key").is_none(),
+            "the API carries a key: {}",
+            shown["providers"][1]
         );
-
-        let same = "https://router.example/v1";
-        assert_eq!(
-            key_for(&app, &patch(Some(same), None), same)
-                .await
-                .as_deref(),
-            Some("sk-router-4f2b50")
-        );
-        assert_eq!(
-            key_for(&app, &patch(None, None), same).await.as_deref(),
-            Some("sk-router-4f2b50")
-        );
-        assert_eq!(
-            key_for(
-                &app,
-                &patch(Some("https://other.example/v1"), None),
-                "https://other.example/v1"
-            )
-            .await,
-            None,
-            "another endpoint is probed without the stored key"
-        );
-        assert_eq!(
-            key_for(
-                &app,
-                &patch(Some("https://other.example/v1"), Some(" sk-new ")),
-                "https://other.example/v1"
-            )
-            .await
-            .as_deref(),
-            Some("sk-new"),
-            "a typed key goes where it was typed for"
+        assert!(
+            !shown.to_string().contains("sk-home"),
+            "a key leaked into the provider list"
         );
     }
 }

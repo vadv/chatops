@@ -230,6 +230,10 @@
 
 .panel {
   display: grid;
+  /* One column, and one that may shrink: an implicit auto column grows to the widest
+     unbreakable thing inside it — a long secret name, a nowrap description — and then the
+     card is wider than the drawer holding it, with a scrollbar to reach the rest. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   min-width: 0;
   padding: 16px;
@@ -449,6 +453,7 @@
   margin: 0;
   padding: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 3px;
 }
 
@@ -878,6 +883,10 @@
   }
 
   .home-grid {
+    /* Two columns never fit a phone: the right one has a 300px floor, so below about
+       503px the grid kept its width and the hero, the composer and the suggestion pills
+       were cut off mid-word. One column, stacked. */
+    grid-template-columns: 1fr;
     padding: 18px 14px 32px;
   }
 
@@ -941,14 +950,47 @@
   gap: 8px;
 }
 
+/* The name is what a thread types into its menu, so it is edited in place. */
 .provider-row-main .provider-name {
   flex: 1;
+  min-width: 0;
   font-weight: 600;
+}
+
+.provider-row-grid.thirds {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.provider-row-flags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+}
+
+.provider-row-flags .check-line {
+  margin: 0;
+}
+
+.provider-test {
+  display: grid;
+  gap: 8px;
+  padding-top: 2px;
+  border-top: 1px solid var(--line-2);
+}
+
+.provider-test .panel-note {
+  margin: 0;
+}
+
+@media (max-width: 860px) {
+  .provider-row-grid.thirds {
+    grid-template-columns: 1fr;
+  }
 }
 
 .provider-row-grid {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 

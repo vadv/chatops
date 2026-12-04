@@ -1,110 +1,255 @@
-// The model server: where it is, its key, which model, how much context it really gives,
-// and anything else the request body should carry. Test before saving.
+// Model providers: the servers that answer, and which one a new thread starts on.
+//
+// A key goes in and never comes out. The form never pretends to hold one: it shows the hint the
+// service offers, and an edit that leaves the field empty keeps what is saved.
 
-import { Check, Eye, EyeOff, Plus, RefreshCw, Save, Trash2, TriangleAlert } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { Copy, Plus, RefreshCw, Save, Trash2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { api, messageOf } from '../../lib/api';
+import { confirm } from '../../lib/confirm';
 import { cx } from '../../lib/cx';
 import { store, useStoreState } from '../../lib/store';
 import { toast } from '../../lib/toasts';
-import type { ProviderRow, Settings } from '../../lib/types';
+import type { Provider, ProviderRow } from '../../lib/types';
 import { Button, Field, IconButton, Spinner } from '../ui';
 
-interface Probe {
-  ok: boolean;
+/** One card of the form. `key` is what the operator typed, `dropKey` is them saying "remove the
+ *  saved one", and `keyHint` is what is saved — which the form may show and cannot read. */
+interface Card {
+  /** Only to keep a row's DOM identity while rows are removed from the middle. */
+  id: string;
+  name: string;
+  base_url: string;
+  model: string;
+  context_window: number;
+  max_output_tokens: number;
+  temperature: number;
+  /** The extra request fields, kept as the text the operator edits: no invented schema. */
+  extra_body: string;
+  images: boolean;
   mock: boolean;
-  models: string[];
-  latency: number | null;
+  key: string;
+  dropKey: boolean;
+  keyHint: string | null;
+  /** The last test of this row: models to pick from, or the server's own reason. */
+  models: string[] | null;
   error: string | null;
+  testing: boolean;
 }
 
-/** A row of the form: `key` set means the user typed one; absent keeps the stored key. */
-type Row = ProviderRow & { key_hint?: string | null };
+const uid = () => Math.random().toString(36).slice(2, 9);
 
-/** One shared empty list: the form's pristine state is the same array the reseed compares to. */
-const NO_ROWS: Row[] = [];
+const toCard = (p: Provider): Card => ({
+  id: uid(),
+  name: p.name,
+  base_url: p.base_url,
+  model: p.model,
+  context_window: p.context_window,
+  max_output_tokens: p.max_output_tokens,
+  temperature: p.temperature,
+  extra_body: JSON.stringify(p.extra_body ?? {}),
+  images: p.images,
+  mock: p.mock,
+  key: '',
+  dropKey: false,
+  keyHint: p.key_hint,
+  models: null,
+  error: null,
+  testing: false,
+});
+
+const blank = (): Card => ({
+  id: uid(),
+  name: '',
+  base_url: 'https://',
+  model: '',
+  context_window: 8192,
+  max_output_tokens: 2048,
+  temperature: 1,
+  extra_body: '{}',
+  images: false,
+  mock: false,
+  key: '',
+  dropKey: false,
+  keyHint: null,
+  models: null,
+  error: null,
+  testing: false,
+});
+
+/** A name the list does not already use: a clone that arrived a duplicate would only be refused
+ *  when it was saved, which is the worst moment to learn it. */
+export function copyName(name: string, taken: string[]): string {
+  const base = (name.trim() || 'provider').replace(/ copy( \d+)?$/, '');
+  const held = new Set(taken.map((n) => n.trim()));
+  for (let i = 1; i <= taken.length + 1; i++) {
+    const candidate = i === 1 ? `${base} copy` : `${base} copy ${i}`;
+    if (!held.has(candidate)) return candidate;
+  }
+  return `${base} copy ${taken.length + 1}`;
+}
+
+/** The same server and the same numbers, a name of its own, and no key: the browser never held
+ *  one, and on save the service hands back the key that belongs to the URL. */
+const cloneCard = (c: Card, taken: string[]): Card => ({
+  ...c,
+  id: uid(),
+  name: copyName(c.name, taken),
+  key: '',
+  dropKey: false,
+  keyHint: null,
+  models: null,
+  error: null,
+  testing: false,
+});
+
+/** The extra request fields, or the reason the card cannot be sent. */
+function bodyOf(text: string): { value: Record<string, unknown>; error: string | null } {
+  try {
+    const parsed = JSON.parse(text.trim() || '{}') as unknown;
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { value: {}, error: 'must be a JSON object, like {"top_k": 20}' };
+    }
+    return { value: parsed as Record<string, unknown>, error: null };
+  } catch {
+    return { value: {}, error: 'is not valid JSON' };
+  }
+}
+
+/** A card as the service wants it. A card that names no key sends none, which is how a stored
+ *  one survives an edit; `key: ''` is the single case that means remove it. */
+function toRow(c: Card): ProviderRow {
+  const row: ProviderRow = {
+    name: c.name.trim(),
+    base_url: c.base_url.trim(),
+    model: c.model.trim(),
+    context_window: c.context_window,
+    max_output_tokens: c.max_output_tokens,
+    temperature: c.temperature,
+    extra_body: bodyOf(c.extra_body).value,
+    images: c.images,
+    mock: c.mock,
+  };
+  if (c.key.trim()) row.key = c.key.trim();
+  else if (c.dropKey) row.key = '';
+  return row;
+}
+
+/** What a save would send. Test results are left out on purpose: asking a server a question is
+ *  not an edit, and it must not make the form claim to hold unsaved work. */
+const signature = (cards: Card[], def: string | null) =>
+  JSON.stringify([
+    def,
+    cards.map((c) => [
+      c.name.trim(),
+      c.base_url.trim(),
+      c.model.trim(),
+      c.context_window,
+      c.max_output_tokens,
+      c.temperature,
+      JSON.stringify(bodyOf(c.extra_body).value),
+      c.images,
+      c.mock,
+      c.key.trim(),
+      c.dropKey,
+    ]),
+  ]);
 
 export function Model() {
   const state = useStoreState();
-  const [draft, setDraft] = useState<Settings | null>(null);
-  const [params, setParams] = useState('{}');
-  const [probe, setProbe] = useState<Probe | null>(null);
-  const [probing, setProbing] = useState(false);
+  // The form and what the service agreed to, both as the same shape, so "unsaved" is one
+  // comparison and a test result can never make it true.
+  const [form, setForm] = useState<{ cards: Card[]; default: string | null }>({
+    cards: [],
+    default: null,
+  });
+  // A pristine form has a signature too, so the first load counts as untouched and follows
+  // the service instead of being refused as an edit in progress.
+  const [applied, setApplied] = useState(() => signature([], null));
   const [saving, setSaving] = useState(false);
-  // What is about to happen to the model server's key: a new one typed, the stored one dropped.
-  const [key, setKey] = useState('');
-  const [dropKey, setDropKey] = useState(false);
-  const [showKey, setShowKey] = useState(false);
-  const [providers, setProviders] = useState<Row[]>(NO_ROWS);
 
-  const applied = useRef<Settings | null>(null);
-  const appliedRows = useRef<Row[]>(NO_ROWS);
+  const cards = form.cards;
+  const defaultName = form.default;
+  const dirty = signature(cards, defaultName) !== applied;
 
+  const saved = state.providers;
   useEffect(() => {
-    const s = state.settings;
-    if (!s || applied.current === s) return;
-    // A live update must never eat what the operator is typing: a pristine form —
-    // one that still holds exactly what the last reseed put there — follows the
-    // service, an edited one keeps the operator's work until they save.
-    const clean = key === '' && !dropKey && (draft === null || draft === applied.current) && providers === appliedRows.current;
-    if (!clean) return;
-    const rows = (s.providers ?? []).map(({ name, url, model, key_hint, vision }) => ({
-      name,
-      url,
-      model,
-      key_hint,
-      vision,
-    }));
-    applied.current = s;
-    appliedRows.current = rows;
-    setDraft(s);
-    setParams(JSON.stringify(s.params, null, 2));
-    setProviders(rows);
-  }, [state.settings, key, dropKey, draft, providers]);
+    if (!saved) return;
+    const next = { cards: saved.providers.map(toCard), default: saved.default };
+    const sig = signature(next.cards, next.default);
+    if (sig === applied) return;
+    setApplied(sig);
+    // Only an untouched form follows the service. Someone mid-edit is never trampled by an
+    // event that arrived while they were typing.
+    setForm((f) => (signature(f.cards, f.default) === applied ? next : f));
+  }, [saved, applied]);
 
-  async function test() {
-    if (!draft) return;
-    setProbing(true);
+  const patch = (id: string, changes: Partial<Card>) =>
+    setForm((f) => ({ ...f, cards: f.cards.map((c) => (c.id === id ? { ...c, ...changes } : c)) }));
+
+  /** A copy lands under its original rather than at the end of the list: the two belong together. */
+  const clone = (id: string) =>
+    setForm((f) => {
+      const at = f.cards.findIndex((x) => x.id === id);
+      if (at < 0) return f;
+      const next = [...f.cards];
+      next.splice(
+        at + 1,
+        0,
+        cloneCard(
+          f.cards[at],
+          f.cards.map((x) => x.name),
+        ),
+      );
+      return { ...f, cards: next };
+    });
+
+  async function test(c: Card) {
+    const body = bodyOf(c.extra_body);
+    if (body.error) {
+      toast(`The extra fields of ${c.name || 'this provider'} ${body.error}`, 'error');
+      return;
+    }
+    patch(c.id, { testing: true, error: null, models: null });
     try {
-      // The typed key goes with the typed endpoint; without one the service decides.
-      const r = await api.testEndpoint(draft.llm_url, key.trim() || undefined);
-      setProbe({ ok: r.models.length > 0, mock: draft.llm_url.trim() === 'mock', models: r.models, latency: r.latency_ms, error: r.error });
+      const r = await api.testProvider(toRow(c));
+      patch(c.id, { testing: false, models: r.models, error: r.error });
     } catch (err) {
-      setProbe({ ok: false, mock: false, models: [], latency: null, error: messageOf(err) });
-    } finally {
-      setProbing(false);
+      patch(c.id, { testing: false, error: messageOf(err) });
     }
   }
 
   async function save() {
-    if (!draft) return;
-    let parsed: unknown = {};
-    try {
-      parsed = params.trim() ? JSON.parse(params) : {};
-    } catch {
-      toast('Extra params must be valid JSON', 'error');
+    // A row without a name is refused by the service, which can only name a row that has one.
+    // Say which row it is and put the caret in it, rather than pointing at a word on screen.
+    const unnamed = cards.findIndex((c) => !c.name.trim());
+    if (unnamed >= 0) {
+      const field = document.querySelectorAll<HTMLInputElement>('.provider-name')[unnamed];
+      field?.scrollIntoView({ block: 'center' });
+      field?.focus();
+      toast(`Provider ${unnamed + 1} has no name.`, 'error');
       return;
     }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      toast('Extra params must be a JSON object', 'error');
-      return;
+    for (const c of cards) {
+      const body = bodyOf(c.extra_body);
+      if (body.error) {
+        toast(`The extra fields of ${c.name || 'a provider'} ${body.error}`, 'error');
+        return;
+      }
     }
-    const { llm_key_hint: _hint, providers: _saved, ...rest } = draft;
-    const llm_key = key.trim() ? key.trim() : dropKey ? '' : undefined;
     setSaving(true);
     try {
-      await api.saveSettings({
-        ...rest,
-        params: parsed as Record<string, unknown>,
-        ...(llm_key === undefined ? {} : { llm_key }),
-        providers: providers.map(({ key: rowKey, key_hint: _kh, ...r }) => (rowKey === undefined ? r : { ...r, key: rowKey })),
+      const r = await api.saveProviders({
+        default: defaultName && cards.some((c) => c.name.trim() === defaultName) ? defaultName : null,
+        providers: cards.map(toRow),
       });
-      toast('Settings saved', 'ok');
-      // The verdict comes right away: the probe and the badge follow the new key.
-      setKey('');
-      setDropKey(false);
-      void test();
+      // The service's answer is the form now: it is the only place a key still exists, so what
+      // comes back is the truth about what each row holds.
+      const next = { cards: r.providers.map(toCard), default: r.default };
+      setForm(next);
+      setApplied(signature(next.cards, next.default));
       await store.load();
+      toast('Providers saved', 'ok');
     } catch (err) {
       toast(messageOf(err), 'error');
     } finally {
@@ -112,297 +257,215 @@ export function Model() {
     }
   }
 
-  // Switch to this row right away: the service moves the stored key itself.
-  async function switchTo(name: string) {
-    try {
-      await api.saveSettings({ use_provider: name });
-      toast(`Now talking to ${name}`, 'ok');
-      await store.load();
-    } catch (err) {
-      toast(messageOf(err), 'error');
-    }
+  async function remove(c: Card) {
+    const name = c.name.trim();
+    const isDefault = name !== '' && name === defaultName;
+    const question = isDefault
+      ? `Remove ${name}? It is the default, so new threads would have no server.`
+      : `Remove ${name || 'this provider'}? Threads naming it fall back to the default.`;
+    if (!(await confirm(question, 'Remove'))) return;
+    setForm((f) => ({
+      cards: f.cards.filter((x) => x.id !== c.id),
+      default: isDefault ? null : f.default,
+    }));
   }
 
-  // Whether the extra params take the temperature out of the request: the slider is moot then.
-  const temperatureRemoved = (() => {
-    try {
-      return JSON.parse(params)?.temperature === null;
-    } catch {
-      return false;
-    }
-  })();
-
-  if (!draft) return null;
-
   return (
-    <>
-      <section className="panel narrow">
-        <div className="panel-head">
-          <h2>Model server</h2>
-          <div className="row-actions">
-            <Button
-              size="s"
-              disabled={probing}
-              icon={probing ? <Spinner size={12} /> : <RefreshCw size={13} />}
-              onClick={() => void test()}
-            >
-              Test connection
-            </Button>
-            <Button
-              size="s"
-              variant="primary"
-              disabled={saving}
-              icon={saving ? <Spinner size={12} /> : <Save size={13} />}
-              onClick={() => void save()}
-            >
-              Save
-            </Button>
-          </div>
-        </div>
+    <section className="panel">
+      <div className="panel-head">
+        <h2>Model providers</h2>
+        <span className="panel-count">{cards.length}</span>
+      </div>
+      <p className="panel-note">
+        A provider is one server and one model. A thread picks its own server above its composer; the default is what a thread with no pick
+        of its own asks. Everything here is stored encrypted beside the threads. A key is never shown again, so leaving its field empty
+        keeps the saved one — only a typed key replaces it, and only an empty one removes it.
+      </p>
 
-        {probe && (
-          <div className={cx('probe', probe.ok ? 'ok' : 'fail', probe.mock && 'mock')} role="status">
-            {probe.ok ? <Check size={14} /> : <TriangleAlert size={14} />}
-            <div className="probe-text">
-              {probe.ok ? (
-                <>
-                  <strong>{probe.mock ? 'Built-in mock provider' : 'Connected'}</strong>
-                  <span className="muted">
-                    {' '}
-                    · {probe.models.length} {probe.models.length === 1 ? 'model' : 'models'}
-                    {probe.mock ? '' : probe.latency !== null ? ` · ${probe.latency} ms` : ''}
-                  </span>
-                  {probe.error && <div className="probe-warn">{probe.error}</div>}
-                </>
-              ) : (
-                <>
-                  <strong>No answer</strong>
-                  <div className="probe-warn">{probe.error ?? 'No models listed.'}</div>
-                </>
-              )}
-            </div>
-          </div>
-        )}
+      {cards.length === 0 && <p className="inline-error">No providers yet — a thread has nothing to ask without one.</p>}
 
-        <Field label="LLM endpoint" hint="OpenAI-compatible base URL — Ollama, llama.cpp, LM Studio, mlx-lm, vLLM — or `mock`">
-          <div className="row-actions">
-            <input
-              className="input code"
-              spellCheck={false}
-              value={draft.llm_url}
-              placeholder="http://127.0.0.1:11434/v1"
-              onChange={(e) => setDraft({ ...draft, llm_url: e.target.value })}
-            />
-            {draft.llm_url !== 'mock' && (
-              <Button size="s" onClick={() => setDraft({ ...draft, llm_url: 'mock', model: 'mock:chat' })}>
-                Use mock
-              </Button>
-            )}
-          </div>
-        </Field>
-
-        <Field label="API key" hint="sent to the model server; kept in settings.md and never shown again">
-          <div className="row-actions">
-            <input
-              className="input code"
-              type={showKey ? 'text' : 'password'}
-              aria-label="API key"
-              autoComplete="new-password"
-              spellCheck={false}
-              value={key}
-              placeholder={draft.llm_key_hint && !dropKey ? '••••••••••••' : 'no key'}
-              onChange={(e) => {
-                setKey(e.target.value);
-                setDropKey(false);
-              }}
-            />
-            {key && (
-              <IconButton
-                label={showKey ? 'Hide the key' : 'Show the key'}
-                active={showKey}
-                icon={showKey ? <EyeOff size={14} /> : <Eye size={14} />}
-                onClick={() => setShowKey(!showKey)}
-              />
-            )}
-            {draft.llm_key_hint &&
-              !key &&
-              (dropKey ? (
-                <Button size="s" onClick={() => setDropKey(false)}>
-                  Keep
-                </Button>
-              ) : (
-                <Button size="s" onClick={() => setDropKey(true)}>
-                  Remove
-                </Button>
-              ))}
-          </div>
-          <span className={cx('key-state', key ? 'replace' : dropKey ? 'remove' : draft.llm_key_hint && 'saved')} aria-live="polite">
-            {key
-              ? draft.llm_key_hint
-                ? 'A new key replaces the saved one when you save.'
-                : 'Saved with the settings.'
-              : dropKey
-                ? 'The stored key is removed when you save.'
-                : draft.llm_key_hint
-                  ? `Saved, ends with ${draft.llm_key_hint}`
-                  : 'No key: the endpoint is open.'}
-            {(key || dropKey) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setKey('');
-                  setDropKey(false);
-                }}
-              >
-                Undo
-              </button>
-            )}
-          </span>
-        </Field>
-
-        <Field label="Model">
-          <input
-            className="input code"
-            list="known-models"
-            spellCheck={false}
-            value={draft.model}
-            onChange={(e) => setDraft({ ...draft, model: e.target.value })}
-          />
-          <datalist id="known-models">
-            {(probe?.models ?? state.models).map((m) => (
-              <option key={m} value={m} />
-            ))}
-          </datalist>
-          {(probe?.models ?? state.models).length > 0 && (
-            <div className="chips">
-              {(probe?.models ?? state.models).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  className={cx('chip', 'mono', m === draft.model && 'active')}
-                  onClick={() => setDraft({ ...draft, model: m })}
-                >
-                  {m}
-                </button>
-              ))}
-            </div>
-          )}
-          {state.llmError && !probe && <p className="inline-error">{state.llmError}</p>}
-        </Field>
-
-        <div className="form-grid">
-          <Field label="Context window" hint="tokens the server actually allocates — check its own config">
-            <input
-              className="input code num"
-              type="number"
-              min={2048}
-              step={1024}
-              value={draft.context}
-              onChange={(e) => setDraft({ ...draft, context: Number(e.target.value) })}
-            />
-          </Field>
-          <Field label="Max reply" hint="tokens per model call">
-            <input
-              className="input code num"
-              type="number"
-              min={64}
-              step={256}
-              value={draft.max_tokens}
-              onChange={(e) => setDraft({ ...draft, max_tokens: Number(e.target.value) })}
-            />
-          </Field>
-        </div>
-
-        <label className="check-line">
-          <input type="checkbox" checked={draft.vision} onChange={(e) => setDraft({ ...draft, vision: e.target.checked })} />
-          <span>
-            The model looks at images itself — <code>image_describe</code> goes to it instead of DeepSeek
-          </span>
-        </label>
-        <Field
-          label={temperatureRemoved ? 'Temperature' : `Temperature · ${draft.temperature.toFixed(2)}`}
-          hint={temperatureRemoved ? 'not sent: removed in the extra params, so the model server’s own default applies' : undefined}
-        >
-          <input
-            type="range"
-            min={0}
-            max={2}
-            step={0.05}
-            value={draft.temperature}
-            disabled={temperatureRemoved}
-            onChange={(e) => setDraft({ ...draft, temperature: Number(e.target.value) })}
-          />
-        </Field>
-
-        <Field label="Extra params" hint="merged into the request body; a JSON `null` removes the field (e.g. `stream_options`)">
-          <textarea className="input code" spellCheck={false} rows={5} value={params} onChange={(e) => setParams(e.target.value)} />
-        </Field>
-      </section>
-      <section className="panel narrow">
-        <div className="panel-head">
-          <h2>
-            Providers <span className="panel-count num">{providers.length}</span>
-          </h2>
-          <Button size="s" icon={<Plus size={13} />} onClick={() => setProviders([...providers, { name: '', url: '', model: '' }])}>
-            Add provider
-          </Button>
-        </div>
-        <p className="panel-note">
-          Servers to switch between from the model chip in the sidebar. Keys live in settings.md only: a blank key keeps the stored one.
-        </p>
-        <div className="provider-rows">
-          {providers.map((p, i) => {
-            const active = p.url.trim().replace(/\/$/, '') === draft.llm_url && p.model.trim() === draft.model;
-            const setRow = (patch: Partial<Row>) => setProviders(providers.map((r, j) => (j === i ? { ...r, ...patch } : r)));
-            return (
-              <div key={i} className={cx('provider-row', active && 'active')}>
-                <div className="provider-row-main">
-                  <input
-                    className="input provider-name"
-                    placeholder="name"
-                    value={p.name}
-                    onChange={(e) => setRow({ name: e.target.value })}
-                  />
-                  {active && <span className="badge">in use</span>}
-                  <label className="check-line tight" data-tip="This model has eyes of its own: it looks at images itself">
-                    <input type="checkbox" checked={p.vision ?? false} onChange={(e) => setRow({ vision: e.target.checked })} />
-                    vision
-                  </label>
-                  {!active && p.name.trim() && (
-                    <Button size="s" onClick={() => void switchTo(p.name.trim())}>
-                      Use
-                    </Button>
-                  )}
-                  <IconButton
-                    size="s"
-                    danger
-                    label="Remove provider"
-                    icon={<Trash2 size={13} />}
-                    onClick={() => setProviders(providers.filter((_, j) => j !== i))}
-                  />
-                </div>
-                <div className="provider-row-grid">
-                  <input
-                    className="input mono"
-                    placeholder="https://api.example.com/v1"
-                    value={p.url}
-                    onChange={(e) => setRow({ url: e.target.value })}
-                  />
-                  <input className="input mono" placeholder="model" value={p.model} onChange={(e) => setRow({ model: e.target.value })} />
-                  <input
-                    className="input mono"
-                    type="password"
-                    autoComplete="new-password"
-                    placeholder={p.key === undefined && p.key_hint ? `key ${p.key_hint}` : 'key (optional)'}
-                    value={p.key ?? ''}
-                    onChange={(e) => setRow({ key: e.target.value })}
-                  />
-                </div>
+      <ul className="provider-rows">
+        {cards.map((c) => {
+          const isDefault = c.name.trim() !== '' && c.name.trim() === defaultName;
+          // A row at a URL the service already holds a key for needs none typed: the credential
+          // belongs to the server, not the label, so a clone arrives with it. Say so, or the
+          // operator pastes the same key into one more field. Never the row's own saved self, and
+          // never a server that never had a key to give.
+          const keyFrom =
+            !c.keyHint && !c.key.trim()
+              ? saved?.providers.find((p) => p.name !== c.name.trim() && p.base_url === c.base_url.trim() && p.key_hint)
+              : undefined;
+          return (
+            <li key={c.id} className={cx('provider-row', isDefault && 'active')}>
+              <div className="provider-row-main">
+                <input
+                  className="input provider-name"
+                  value={c.name}
+                  placeholder="name"
+                  aria-label="Provider name"
+                  spellCheck={false}
+                  onChange={(e) => patch(c.id, { name: e.target.value })}
+                />
+                {isDefault && <span className="badge">default</span>}
+                {c.mock && <span className="badge">mock</span>}
+                {!isDefault && c.name.trim() !== '' && (
+                  <Button size="s" variant="ghost" onClick={() => setForm((f) => ({ ...f, default: c.name.trim() }))}>
+                    Make default
+                  </Button>
+                )}
+                <IconButton label="Copy this provider" size="s" icon={<Copy size={13} />} onClick={() => clone(c.id)} />
+                <IconButton
+                  label="Test this provider"
+                  size="s"
+                  icon={c.testing ? <Spinner size={13} /> : <RefreshCw size={13} />}
+                  disabled={c.testing}
+                  onClick={() => void test(c)}
+                />
+                <IconButton label="Remove this provider" size="s" danger icon={<Trash2 size={13} />} onClick={() => void remove(c)} />
               </div>
-            );
-          })}
-        </div>
-      </section>
-    </>
+
+              <div className="provider-row-grid">
+                <Field label="Base URL" hint={c.mock ? 'the built-in mock reaches no server' : 'OpenAI-compatible, ending in /v1'}>
+                  <input
+                    className="input code"
+                    value={c.base_url}
+                    disabled={c.mock}
+                    spellCheck={false}
+                    placeholder="https://host/v1"
+                    onChange={(e) => patch(c.id, { base_url: e.target.value })}
+                  />
+                </Field>
+                <Field label="Model" hint={c.models && c.models.length > 0 ? `${c.models.length} offered` : undefined}>
+                  <input
+                    className="input code"
+                    value={c.model}
+                    spellCheck={false}
+                    placeholder="glm-5.3"
+                    onChange={(e) => patch(c.id, { model: e.target.value })}
+                  />
+                </Field>
+              </div>
+
+              <div className="provider-row-grid thirds">
+                <Field label="Context window">
+                  <input
+                    className="input num"
+                    type="number"
+                    min={2048}
+                    step={1024}
+                    value={c.context_window}
+                    onChange={(e) => patch(c.id, { context_window: Number(e.target.value) })}
+                  />
+                </Field>
+                <Field label="Max reply tokens">
+                  <input
+                    className="input num"
+                    type="number"
+                    min={64}
+                    step={256}
+                    value={c.max_output_tokens}
+                    onChange={(e) => patch(c.id, { max_output_tokens: Number(e.target.value) })}
+                  />
+                </Field>
+                <Field label="Temperature" hint="0…2">
+                  <input
+                    className="input num"
+                    type="number"
+                    min={0}
+                    max={2}
+                    step={0.05}
+                    value={c.temperature}
+                    onChange={(e) => patch(c.id, { temperature: Number(e.target.value) })}
+                  />
+                </Field>
+              </div>
+
+              <Field label="Extra request fields" hint='a JSON object, like {"top_p": 0.95}'>
+                <input
+                  className="input code"
+                  value={c.extra_body}
+                  spellCheck={false}
+                  onChange={(e) => patch(c.id, { extra_body: e.target.value })}
+                />
+              </Field>
+
+              <div className="provider-row-flags">
+                <label className="check-line tight">
+                  <input type="checkbox" checked={c.images} onChange={(e) => patch(c.id, { images: e.target.checked })} />
+                  This model looks at images itself
+                </label>
+                <label className="check-line tight" data-tip="No server, no key, no network.">
+                  <input type="checkbox" checked={c.mock} onChange={(e) => patch(c.id, { mock: e.target.checked })} />
+                  Built-in mock model
+                </label>
+              </div>
+
+              <Field
+                label="API key"
+                as="div"
+                hint={c.keyHint ? `saved · ${c.keyHint}` : keyFrom ? `same server as ${keyFrom.name} — its key is reused` : 'none saved'}
+              >
+                <div className="row-actions">
+                  <input
+                    className="input code"
+                    type="password"
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder={c.key ? '' : c.keyHint ? 'unchanged' : 'sk-…'}
+                    value={c.key}
+                    onChange={(e) => patch(c.id, { key: e.target.value, dropKey: false })}
+                  />
+                  {c.dropKey ? (
+                    <span className="badge dirty">will be removed</span>
+                  ) : (
+                    (c.keyHint || c.key) && (
+                      <Button size="s" variant="ghost" onClick={() => patch(c.id, { key: '', dropKey: true })}>
+                        Remove key
+                      </Button>
+                    )
+                  )}
+                </div>
+              </Field>
+
+              {(c.error || c.models) && (
+                <div className="provider-test">
+                  {c.error && <p className="inline-error">{c.error}</p>}
+                  {c.models && c.models.length === 0 && <p className="panel-note">The server named no models.</p>}
+                  {c.models && c.models.length > 0 && (
+                    <>
+                      <p className="panel-note">
+                        {c.models.length} model{c.models.length === 1 ? '' : 's'} on this server. Click one to use it.
+                      </p>
+                      <div className="chips">
+                        {c.models.map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            className={cx('chip', m === c.model && 'active')}
+                            onClick={() => patch(c.id, { model: m })}
+                          >
+                            {m}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+
+      <div className="panel-foot">
+        <Button variant="ghost" icon={<Plus size={14} />} onClick={() => setForm((f) => ({ ...f, cards: [...f.cards, blank()] }))}>
+          Add provider
+        </Button>
+        <span className="panel-note">{dirty ? 'unsaved changes' : 'saved'}</span>
+        <Button icon={saving ? <Spinner size={13} /> : <Save size={14} />} disabled={!dirty || saving} onClick={() => void save()}>
+          Save
+        </Button>
+      </div>
+    </section>
   );
 }

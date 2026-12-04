@@ -19,12 +19,29 @@ use crate::{
 /// Blocks sent in a snapshot to a freshly connected client.
 const SNAPSHOT_BLOCKS: usize = 60;
 
+/// Why the running turn was asked to stop.
+///
+/// Carried with the cancellation instead of guessed afterwards. Reading the front
+/// of the queue to work out what happened could not tell an interrupt from a Stop
+/// pressed a second before it, and the transcript recorded "Stopped by user." for
+/// both — a sentence that was, in one of those cases, not true.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StopReason {
+    /// The operator pressed Stop.
+    User,
+    /// A message asked for the floor, so the turn was cut short for it.
+    Interrupt,
+}
+
 pub(crate) struct Inner {
     pub n: u64,
     pub meta: ThreadMeta,
     pub blocks: Vec<Block>,
     pub queue: VecDeque<Queued>,
     pub cancel: Option<CancellationToken>,
+    /// Set when a running turn is cancelled, and read by that turn to say why it ended.
+    pub stop_reason: Option<StopReason>,
+
     /// What the running turn is busy with; `None` when idle.
     pub phase: Option<String>,
     pub(super) tx: broadcast::Sender<Event>,
@@ -85,6 +102,20 @@ impl ThreadHandle {
 
     pub fn cancel_token(&self) -> Option<CancellationToken> {
         self.lock().cancel.clone()
+    }
+
+    /// Ask the running turn to stop, recording why, so the transcript can say so.
+    pub(crate) fn request_stop(&self, reason: StopReason) {
+        let mut inner = self.lock();
+        inner.stop_reason = Some(reason);
+        if let Some(cancel) = inner.cancel.as_ref() {
+            cancel.cancel();
+        }
+    }
+
+    /// The reason this turn was cancelled, once, clearing it for the next one.
+    pub(crate) fn take_stop_reason(&self) -> Option<StopReason> {
+        self.lock().stop_reason.take()
     }
 
     pub(super) fn next_seq(&self) -> u64 {

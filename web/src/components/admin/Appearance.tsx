@@ -13,7 +13,7 @@ export function Appearance() {
       <div className="panel-head">
         <h2>Theme</h2>
       </div>
-      <p className="panel-note">The page takes the system&apos;s appearance. Pick one here to keep it regardless of the system.</p>
+      <p className="panel-note">Follows the system until you pick one.</p>
       <div>
         <Segmented label="Theme" value={choice} options={THEME_OPTIONS} onChange={(next) => setThemeChoice(next)} />
       </div>

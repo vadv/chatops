@@ -60,6 +60,19 @@ impl App {
         }
         writer.sync().await?;
 
+        // A queued message whose text already reached the transcript was delivered: the
+        // process can die after that append and before the drained queue is rewritten.
+        // Dropping it here is what stops a restart from running the same instruction twice,
+        // which in an act chat would mean carrying out real commands a second time.
+        let delivered: std::collections::HashSet<String> = blocks
+            .iter()
+            .filter_map(|b| b.attrs.get("queued_id").and_then(Value::as_str))
+            .map(str::to_string)
+            .collect();
+        let queue: Vec<Queued> = queue
+            .into_iter()
+            .filter(|q| !delivered.contains(&q.id))
+            .collect();
         let (tx, _) = broadcast::channel(EVENT_CAPACITY);
         let handle = Arc::new(ThreadHandle {
             id: thread_id.to_string(),
@@ -70,6 +83,7 @@ impl App {
                 blocks,
                 queue: queue.into(),
                 cancel: None,
+                stop_reason: None,
                 phase: None,
                 tx,
             }),
@@ -103,6 +117,7 @@ impl App {
             updated: now,
             digest_upto: 0,
             last_error: None,
+            provider: None,
         };
         self.store.create_thread(&meta, &ids::nonce()).await?;
         let h = self.load_thread(chat_id, &meta.id).await?;
@@ -152,7 +167,7 @@ impl App {
         h: &Arc<ThreadHandle>,
         text: String,
     ) -> Result<Posted, AppError> {
-        self.post_message_with(h, text, Vec::new(), crate::store::Delivery::Step)
+        self.post_message_with(h, text, Vec::new(), crate::store::Delivery::Queue)
             .await
     }
 
@@ -222,9 +237,9 @@ impl App {
         if start_turn {
             turn::kick(self.clone(), h.clone());
         } else if when == crate::store::Delivery::Interrupt {
-            // The runner seals what it was writing; the kick loop sees the interrupt
-            // at the front of the queue and gives it the floor right after the stop.
-            self.stop(h);
+            // The runner seals what it was writing and records why it stopped, so the
+            // kick loop hands this message the floor right after the cut.
+            h.request_stop(super::thread::StopReason::Interrupt);
         }
         Ok(posted)
     }
@@ -250,9 +265,7 @@ impl App {
 
     /// Ask the running turn to stop at the first opportunity.
     pub fn stop(&self, h: &ThreadHandle) {
-        if let Some(cancel) = h.cancel_token() {
-            cancel.cancel();
-        }
+        h.request_stop(super::thread::StopReason::User);
     }
 
     pub async fn patch_thread(
@@ -260,13 +273,12 @@ impl App {
         h: &Arc<ThreadHandle>,
         title: Option<String>,
         status: Option<String>,
+        provider: Option<String>,
     ) -> Result<(), AppError> {
         if let Some(status) = status {
             match status.as_str() {
                 CLOSED => {
-                    if let Some(cancel) = h.cancel_token() {
-                        cancel.cancel();
-                    }
+                    h.request_stop(super::thread::StopReason::User);
                     // Let the runner seal what it was writing, then park the thread.
                     let _permit = h.gate.lock().await;
                     let mut inner = h.lock();
@@ -290,6 +302,21 @@ impl App {
         if let Some(title) = title {
             let mut inner = h.lock();
             inner.meta.title = title.trim().to_string();
+            inner.meta.updated = ids::now_rfc3339();
+            emit_status(&mut inner);
+        }
+        if let Some(provider) = provider {
+            let wanted = provider.trim();
+            // An empty name means "follow the service default again", and that is stored as
+            // nothing, never as an empty string a later reader would have to guess about.
+            let wanted = (!wanted.is_empty()).then(|| wanted.to_string());
+            if let Some(name) = &wanted
+                && !self.providers().await.names().contains(name)
+            {
+                return Err(AppError::bad_request(format!("no such provider: {name}")));
+            }
+            let mut inner = h.lock();
+            inner.meta.provider = wanted;
             inner.meta.updated = ids::now_rfc3339();
             emit_status(&mut inner);
         }

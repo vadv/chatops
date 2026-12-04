@@ -96,6 +96,9 @@
   background: var(--bg-3);
   border: 1px solid var(--line-2);
   color: var(--fg-0);
+  /* A long identifier (a GCP label, a hostname) is one unbreakable word: without this it
+     runs past the message column and the chip is cut mid-name. */
+  overflow-wrap: break-word;
 }
 
 /* code block with a header: language on the left, copy on the right */

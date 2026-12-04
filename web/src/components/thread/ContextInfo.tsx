@@ -2,7 +2,7 @@
 // is, and — opened — which pieces of the next prompt take the room.
 
 import { ChevronDown, Gauge } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../../lib/api';
 import { compact } from '../../lib/format';
 import type { ContextReport } from '../../lib/types';
@@ -33,11 +33,23 @@ export function ContextInfo({
 }) {
   const [report, setReport] = useState<ContextReport | null>(null);
 
-  // Fresh once, and again whenever a turn ends; while it runs the numbers move with every step.
+  // Fresh once, and again whenever a turn ends. While a turn runs the numbers move with
+  // every step, and re-reading them on each of those is noise — but the first reading is
+  // taken whatever the turn is doing, so a page opened on a running thread does not sit
+  // on "ctx …" until it finishes.
+  const read = useRef('');
   useEffect(() => {
-    if (running) return;
+    if (running && read.current === thread) return;
+    read.current = thread;
     // An information chip never nags: unreadable numbers are simply not shown.
-    api.context(thread).then(setReport, () => setReport(null));
+    let gone = false;
+    api.context(thread).then(
+      (r) => !gone && setReport(r),
+      () => !gone && setReport(null),
+    );
+    return () => {
+      gone = true;
+    };
   }, [thread, running, stamp]);
 
   const used = report?.estimated ?? 0;

@@ -275,8 +275,10 @@ impl Tail {
 // ---------------------------------------------------------------------------------------
 // The engine
 
-/// What a container gets. The engine is asked for exactly this and nothing more:
-/// no host path but the workspace, no capability, no device.
+/// What a container gets. The engine is asked for exactly this and nothing more: no host
+/// path but the workspace, and no capability but the one that was asked for. The container
+/// is not a wall against the agent — it is where its work is kept tidy — so a device node
+/// goes to it as the agent named it.
 #[derive(Clone, Debug)]
 pub struct RunSpec {
     pub name: String,
@@ -294,6 +296,11 @@ pub struct RunSpec {
     /// `(engine volume, where it is mounted)`: data that outlives the container.
     pub volumes: Vec<(String, String)>,
     pub internet: bool,
+    /// `NET_ADMIN`: make and address interfaces, set routes. A WireGuard interface needs
+    /// this together with `/dev/net/tun`.
+    pub net_admin: bool,
+    /// Host device nodes handed in, as the agent named them — `/dev/net/tun` for a tunnel.
+    pub devices: Vec<String>,
     pub thread: Option<String>,
 }
 
@@ -648,6 +655,19 @@ impl Engine {
             }),
             host_config: Some(HostConfig {
                 init: Some(true),
+                // One capability, named here, and only when asked. A list a model may fill
+                // in is an invitation to reach for SYS_ADMIN.
+                cap_add: spec.net_admin.then(|| vec!["NET_ADMIN".to_string()]),
+                devices: (!spec.devices.is_empty()).then(|| {
+                    spec.devices
+                        .iter()
+                        .map(|node| DeviceMapping {
+                            path_on_host: Some(node.clone()),
+                            path_in_container: Some(node.clone()),
+                            cgroup_permissions: Some("rwm".into()),
+                        })
+                        .collect()
+                }),
                 // The engine's own capabilities, so that root inside is root and a stock
                 // image (`postgres` switching to its own user) starts as it should.
                 // no-new-privileges stays on the services; the agent's own container is the
@@ -2136,6 +2156,8 @@ mod tests {
                     secrets: vec![],
                     volumes: vec![],
                     internet: false,
+                    net_admin: false,
+                    devices: vec![],
                     thread: None,
                 },
                 false,
@@ -2265,6 +2287,8 @@ mod tests {
             secrets: vec![],
             volumes: vec![],
             internet: false,
+            net_admin: false,
+            devices: vec![],
             thread: None,
         };
 

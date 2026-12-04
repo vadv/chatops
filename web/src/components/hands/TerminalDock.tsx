@@ -129,7 +129,7 @@ export function TerminalDock({ chat, thread }: { chat: string; thread: string })
     const text = selection().trim();
     if (!text) return toast('Select the output first', 'info');
     putInComposer(thread, `\`\`\`\n${text}\n\`\`\``);
-    toast('In the message box — ask about it', 'ok');
+    toast('In the message box', 'ok');
     collapseDock();
   }
 
@@ -211,7 +211,7 @@ export function TerminalDock({ chat, thread }: { chat: string; thread: string })
           }
         >
           {(running ?? []).length === 0 ? (
-            <div className="menu-note">Nothing is running. The agent&apos;s own container starts the first time it runs a command.</div>
+            <div className="menu-note">The agent&apos;s container starts the first time it runs a command.</div>
           ) : (
             (running ?? []).map((c) => (
               <button key={c.id} type="button" className="menu-item" onClick={() => void newShell(chat, c.name)}>
@@ -353,7 +353,7 @@ export function TerminalDock({ chat, thread }: { chat: string; thread: string })
         {empty && (
           <div className="tdock-empty">
             {(running ?? []).length === 0 ? (
-              <p>No container is running. The agent&apos;s own container starts the first time it runs a command.</p>
+              <p>No container is running. It starts the first time the agent runs a command.</p>
             ) : (
               <>
                 <p>Open a shell in:</p>

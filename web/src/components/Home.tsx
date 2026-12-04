@@ -35,7 +35,10 @@ export function Home() {
   const jobs = jobsByNext(state.jobs);
   const recent = threads.filter((t) => t.status !== 'running').slice(0, 8);
   const chatTitle = (chat: string) => state.chats.find((c) => c.id === chat)?.title ?? 'chat';
-  const settings = state.settings;
+  const providers = state.providers?.providers ?? [];
+  // The card answers "what will a new thread be talking to", so it shows the default server
+  // and not a service-wide setting that no longer exists.
+  const fallback = providers.find((p) => p.name === state.providers?.default);
 
   async function start() {
     const message = text.trim();
@@ -186,20 +189,24 @@ export function Home() {
               <Bot size={13} /> model
             </h2>
             <dl className="facts">
+              <dt>default</dt>
+              <dd className="ellipsis">{fallback?.name ?? 'none set'}</dd>
               <dt>endpoint</dt>
-              <dd className="mono ellipsis" data-tip={settings?.llm_url}>
-                {settings?.llm_url || '—'}
+              <dd className="mono ellipsis" data-tip={fallback?.base_url}>
+                {fallback?.base_url || '—'}
               </dd>
               <dt>model</dt>
-              <dd className="mono ellipsis">{settings?.model || '—'}</dd>
+              <dd className="mono ellipsis">{fallback?.model || '—'}</dd>
               <dt>context</dt>
-              <dd className="num">{settings ? `${compact(settings.context)} tok` : '—'}</dd>
+              <dd className="num">{fallback ? `${compact(fallback.context_window)} tok` : '—'}</dd>
+              <dt>providers</dt>
+              <dd className="num">{providers.length}</dd>
               <dt>tools</dt>
               <dd className="num">{state.tools.length}</dd>
             </dl>
-            {state.llmError && <p className="inline-error">{state.llmError}</p>}
+            {!fallback && <p className="inline-error">No provider is set as the default — a new thread has nothing to ask.</p>}
             <button type="button" className="btn btn-default btn-s" onClick={() => navigate('/admin/model')}>
-              <Cpu size={13} /> Model settings
+              <Cpu size={13} /> Model
             </button>
             <button type="button" className="btn btn-ghost btn-s" onClick={() => navigate('/admin/prompts')}>
               <Wrench size={13} /> Prompts

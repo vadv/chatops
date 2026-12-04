@@ -210,6 +210,13 @@
   overflow-y: auto;
 }
 
+/* In the thread's drawer the body itself scrolls, so the tree is not capped: the list runs
+   to its last file instead of stopping 420px down with the whole drawer empty under it. */
+.sheet-wide .ws-tree {
+  max-height: none;
+  overflow-y: visible;
+}
+
 /* A guide rail per level, under the parent's icon: a long subtree must never make
    the next root file look like its last child. */
 .ws-tree li {

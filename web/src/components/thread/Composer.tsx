@@ -1,7 +1,7 @@
 // Message input. Enter sends, Shift+Enter breaks the line, Esc stops the running turn.
 // Drafts survive navigation: one per thread, for as long as the tab lives.
 
-import { ArrowUp, CalendarClock, ChevronDown, Check, Cpu, Hourglass, Paperclip, Sparkles, Square, StepForward, X, Zap } from 'lucide-react';
+import { ArrowUp, CalendarClock, ChevronDown, Check, Paperclip, Server, Sparkles, Square, StepForward, X, Zap } from 'lucide-react';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { api, messageOf } from '../../lib/api';
 import type { Delivery } from '../../lib/types';
@@ -16,22 +16,23 @@ const drafts = new Map<string, string>();
 
 /** What a message to a busy agent can ask for. */
 const DELIVERY: ReadonlyArray<readonly [Delivery, string, string]> = [
-  ['step', 'Next step', 'It joins the conversation at the next step of the running turn.'],
-  ['turn', 'When free', 'It waits until the current turn is over, then starts a new one.'],
-  ['interrupt', 'Interrupt', 'The running turn stops and this message takes the floor at once.'],
+  ['queue', 'Queue', 'At the next step, after the ones ahead of it'],
+  ['interrupt', 'Interrupt', 'Stops the running turn'],
 ];
 
 const DELIVERY_ICON: Record<Delivery, ReactNode> = {
-  step: <StepForward size={12} />,
-  turn: <Hourglass size={12} />,
+  queue: <StepForward size={12} />,
   interrupt: <Zap size={12} />,
 };
 
 /** Lets other parts of the page (the empty-thread suggestions) put text in the composer. */
 export const composerFill = new EventTarget();
 
-export function putInComposer(thread: string, text: string) {
-  composerFill.dispatchEvent(new CustomEvent('fill', { detail: text }));
+/** What a fill carries: the text, plus files already sitting in the workspace. */
+type Fill = { text: string; attachments: string[] };
+
+export function putInComposer(thread: string, text: string, attachments: string[] = []) {
+  composerFill.dispatchEvent(new CustomEvent<Fill>('fill', { detail: { text, attachments } }));
   drafts.set(thread, text);
 }
 
@@ -47,16 +48,28 @@ const IMAGE = /^image\/(jpeg|png|gif|webp)$/i;
 // Enter sends on a keyboard; a touch screen has the send button, Enter makes a new line.
 const COARSE = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
 
+/** Point the thread at a server. The chip changes at once and goes back if the service says
+ * no: a chip showing a choice the service refused is the same lie as a stale one. */
+function pick(
+  name: string | null,
+  onChange: (name: string | null) => Promise<void> | void,
+  previous: string | null,
+  setChoice: (name: string | null) => void,
+) {
+  setChoice(name);
+  void Promise.resolve(onChange(name)).catch(() => setChoice(previous));
+}
+
 export function Composer({
   thread,
   running,
   disabled,
   chat,
   promptId,
-  model,
+  provider,
   contextStamp,
   onPromptChange,
-  onModelChange,
+  onProviderChange,
   canSchedule,
   onSent,
 }: {
@@ -65,13 +78,14 @@ export function Composer({
   disabled: boolean;
   /** The chat of the thread: images go into its attachments/ before the message. */
   chat?: string;
-  /** The chat's system prompt and the service's model: shown here, and switched here too. */
+  /** The chat's system prompt: shown here, and switched here too. */
   promptId?: string;
-  model?: string;
   /** Changes with the transcript: the context readout reads its numbers again. */
   contextStamp?: number;
   onPromptChange?: (id: string) => void;
-  onModelChange?: (model: string) => void;
+  /** The named server this thread asks, or nothing to follow the service. */
+  provider?: string | null;
+  onProviderChange?: (name: string | null) => void;
   /** When true and something is typed, offer to put it on a schedule instead of sending it. */
   canSchedule?: boolean;
   onSent?: () => void;
@@ -81,14 +95,28 @@ export function Composer({
   const [attached, setAttached] = useState<Pending[]>([]);
   const [uploading, setUploading] = useState(0);
   // How to deliver while the agent is busy; the default is the next step, as always.
-  const [delivery, setDelivery] = useState<Delivery>('step');
-  useEffect(() => setDelivery('step'), [thread]);
+  const [delivery, setDelivery] = useState<Delivery>('queue');
+  useEffect(() => setDelivery('queue'), [thread]);
   const ref = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   // Images stay for the thread, like a draft, until they are sent or removed.
   useEffect(() => setAttached([]), [thread]);
+
+  // Which server this thread asks. Seeded from the thread's own record, so a reload shows
+  // what is really set rather than the service default.
+  const [providerChoice, setProviderChoice] = useState<string | null>(provider ?? null);
+  useEffect(() => setProviderChoice(provider ?? null), [thread, provider]);
+
+  const providers = state.providers?.providers ?? [];
+  const chosen = providers.find((p) => p.name === providerChoice);
+  // Following the service means asking its default. The chip says which server that is,
+  // because "the service" is not a thing an operator can check.
+  const fallback = providers.find((p) => p.name === state.providers?.default);
+  // Which model would look at an attached image: this thread's own server if it has eyes of
+  // its own, otherwise the service's fallback. Saying "DeepSeek" when the server itself has
+  // eyes would send the operator looking at the wrong bill.
+  const eyes = chosen ?? fallback;
   const prompts = state.prompts;
-  const models = state.models;
   const prompt = prompts.find((p) => p.id === promptId);
 
   useEffect(() => {
@@ -97,14 +125,39 @@ export function Composer({
 
   useEffect(() => {
     const onFill = (e: Event) => {
-      const detail = (e as CustomEvent<string>).detail;
-      setText(detail);
-      drafts.set(thread, detail);
+      const { text: fill, attachments } = (e as CustomEvent<Fill>).detail;
+
+      setText(fill);
+      drafts.set(thread, fill);
+
       ref.current?.focus();
+      // A message taken back out of the queue carries images that are already in the
+      // workspace. Fetching them back is the difference between "take it back" and
+      // "take the text back and quietly lose the files".
+      if (chat) {
+        for (const path of attachments) {
+          api.workspaceFileRaw(chat, path).then(
+            (blob) =>
+              setAttached((all) =>
+                all.some((a) => a.path === path)
+                  ? all
+                  : [
+                      ...all,
+                      {
+                        path,
+                        name: path.split('/').pop() ?? path,
+                        url: URL.createObjectURL(blob),
+                      },
+                    ],
+              ),
+            (err) => toast(messageOf(err), 'error'),
+          );
+        }
+      }
     };
     composerFill.addEventListener('fill', onFill);
     return () => composerFill.removeEventListener('fill', onFill);
-  }, [thread]);
+  }, [thread, chat]);
 
   function change(value: string) {
     setText(value);
@@ -176,9 +229,7 @@ export function Composer({
           value={text}
           disabled={disabled}
           spellCheck
-          placeholder={
-            disabled ? 'This thread is closed.' : running ? 'Queue a message — it enters the conversation at the next step' : 'Message'
-          }
+          placeholder={disabled ? 'This thread is closed.' : running ? 'Queue a message' : 'Message'}
           onChange={(e) => change(e.target.value)}
           onKeyDown={keydown}
           onPaste={(e) => {
@@ -205,7 +256,7 @@ export function Composer({
               </span>
             ))}
             {uploading > 0 && <Spinner size={14} />}
-            <span className="pending-note">The agent looks at them with {state.settings?.vision ? state.settings.model : 'DeepSeek'}</span>
+            <span className="pending-note">The agent looks at them with {eyes?.images ? eyes.model : 'DeepSeek'}</span>
           </div>
         )}
         <input
@@ -243,7 +294,7 @@ export function Composer({
                   </span>
                 }
               >
-                <div className="menu-note">System prompt of this chat, from the next turn on.</div>
+                <div className="menu-note">From the next turn on.</div>
                 {prompts.map((p) => (
                   <button
                     key={p.id}
@@ -260,36 +311,59 @@ export function Composer({
                 ))}
               </Menu>
             )}
-            {model && onModelChange && models.length > 0 && (
+            {onProviderChange && providers.length > 0 && (
               <Menu
-                label="Model"
+                label="Server"
                 align="left"
                 drop="up"
                 panelClassName="opt-pop"
                 summary={
-                  <span className="composer-chip opens">
-                    <Cpu size={12} />
-                    <span className="ellipsis">{model}</span>
+                  <span
+                    className={cx('composer-chip', 'opens', !chosen && !fallback && 'warn')}
+                    data-tip={
+                      chosen
+                        ? `${chosen.name} · ${chosen.model}`
+                        : fallback
+                          ? `Service default · ${fallback.name} · ${fallback.model}`
+                          : 'No provider is configured'
+                    }
+                  >
+                    <Server size={12} />
+                    <span className="ellipsis">{chosen?.name ?? fallback?.name ?? 'no server'}</span>
                     <ChevronDown size={11} className="chev" />
                   </span>
                 }
               >
-                <div className="menu-note">The service&apos;s model: every chat, from the next turn on.</div>
-                {models.map((m) => (
-                  <button key={m} type="button" className={cx('menu-item', m === model && 'current')} onClick={() => onModelChange(m)}>
-                    <span className="opt-mark">{m === model && <Check size={12} />}</span>
+                <div className="menu-note">Which server answers this thread. Nothing else changes.</div>
+                <button
+                  type="button"
+                  className={cx('menu-item', !chosen && 'current')}
+                  onClick={() => pick(null, onProviderChange, providerChoice, setProviderChoice)}
+                >
+                  <span className="opt-mark">{!chosen && <Check size={12} />}</span>
+                  <span className="opt-text">
+                    <span className="opt-title">Follow the service</span>
+                    <span className="opt-sub">{fallback ? `${fallback.name} · ${fallback.model}` : 'no default is set'}</span>
+                  </span>
+                </button>
+                {providers.map((p) => (
+                  <button
+                    key={p.name}
+                    type="button"
+                    className={cx('menu-item', p.name === providerChoice && 'current')}
+                    onClick={() => pick(p.name, onProviderChange, providerChoice, setProviderChoice)}
+                  >
+                    <span className="opt-mark">{p.name === providerChoice && <Check size={12} />}</span>
                     <span className="opt-text">
-                      <span className="opt-title mono">{m}</span>
+                      <span className="opt-title">{p.name}</span>
+                      <span className="opt-sub mono">
+                        {p.model}
+                        {p.key_hint ? ` · key ${p.key_hint}` : ' · no key'}
+                      </span>
                     </span>
                   </button>
                 ))}
               </Menu>
-            )}
-            {model && !(onModelChange && models.length > 0) && (
-              <span className="composer-chip" data-tip="Model">
-                <Cpu size={12} />
-                <span className="ellipsis">{model}</span>
-              </span>
             )}
           </div>
           <div className="composer-right">
@@ -318,14 +392,14 @@ export function Composer({
                 drop="up"
                 panelClassName="opt-pop"
                 summary={
-                  <span className="composer-chip opens" data-tip="The agent is busy: when this message enters">
+                  <span className="composer-chip opens" data-tip="When this message enters">
                     {DELIVERY_ICON[delivery]}
                     <span>{DELIVERY.find(([id]) => id === delivery)?.[1]}</span>
                     <ChevronDown size={11} className="chev" />
                   </span>
                 }
               >
-                <div className="menu-note">The agent is busy. This message enters:</div>
+                <div className="menu-note">This message enters:</div>
                 {DELIVERY.map(([id, title, desc]) => (
                   <button key={id} type="button" className={cx('menu-item', delivery === id && 'current')} onClick={() => setDelivery(id)}>
                     <span className="opt-mark">{delivery === id && <Check size={12} />}</span>

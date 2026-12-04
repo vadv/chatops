@@ -462,6 +462,13 @@
     var(--shadow-1);
 }
 
+/* a call the process died on: nothing more will arrive, so it is not waiting */
+.tool.interrupted {
+  box-shadow:
+    inset 3px 0 0 var(--fg-3),
+    var(--shadow-1);
+}
+
 .tool-head {
   display: flex;
   align-items: center;
@@ -516,6 +523,10 @@
 
 .tool.fail .tool-state {
   color: var(--red);
+}
+
+.tool.interrupted .tool-state {
+  color: var(--fg-2);
 }
 
 .tool-head .chev {
@@ -770,6 +781,230 @@
   font-size: 11.5px;
   line-height: 1.5;
   color: var(--fg-3);
+}
+
+/* ---- the queue: the operator's own words, waiting to be said ------------------------ */
+
+/* No frame of its own. The rows sit on the composer's own gradient, so the tray and the
+   input read as one device rather than two boxes stacked on each other. */
+.queue-card {
+  width: 100%;
+  max-width: var(--content);
+  margin: 0 auto;
+  padding: 0 29px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.queue-head {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 4px;
+  margin-left: 3px;
+  padding: 2px 9px 2px 5px;
+  border: 1px solid var(--line-1);
+  border-radius: var(--pill);
+  background: none;
+  color: var(--fg-3);
+  font: inherit;
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition:
+    color var(--t-1) var(--ease),
+    border-color var(--t-1) var(--ease);
+}
+
+.queue-head:hover {
+  color: var(--fg-2);
+  border-color: var(--line-2);
+}
+
+.queue-caret {
+  flex: none;
+  transition: transform var(--t-1) var(--ease);
+}
+
+.queue-caret.closed {
+  transform: rotate(-90deg);
+}
+
+.queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 11rem;
+  overflow-y: auto;
+  margin: 0;
+  padding: 1px 0 0;
+  list-style: none;
+}
+
+/* A queued message is the operator's own words that have not entered the conversation
+   yet, so it is the same bubble as a sent one and simply unlit: less of the blue, a
+   quieter edge. The tail sits at the bottom left, the way a line comes from the person
+   typing rather than from the agent. */
+.queue-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  /* A message, not a form field: it hugs a readable measure instead of spanning the
+     page, so a queue of them still reads as things someone typed. */
+  width: fit-content;
+  max-width: min(64ch, 100%);
+  padding: 8px 10px 8px 12px;
+  border: 1px solid color-mix(in oklab, var(--blue) 13%, var(--line-1));
+  border-radius: 4px var(--r-14) var(--r-14) var(--r-14);
+  background: color-mix(in oklab, var(--blue) 4%, var(--bg-2));
+  /* the state is a bar inset in the left edge, the way a tool card says its state:
+     no extra column, nothing shifts as the state changes */
+  box-shadow:
+    inset 3px 0 0 var(--fg-4),
+    var(--shadow-1);
+  animation: rise var(--t-2) var(--ease-out);
+  transition:
+    border-color var(--t-1) var(--ease),
+    background var(--t-1) var(--ease),
+    transform var(--t-1) var(--ease);
+}
+
+.queue-item:hover {
+  border-color: color-mix(in oklab, var(--blue) 26%, var(--line-2));
+  background: color-mix(in oklab, var(--blue) 7%, var(--bg-2));
+  transform: translateY(-1px);
+}
+
+.queue-item.next {
+  box-shadow:
+    inset 3px 0 0 var(--blue),
+    var(--shadow-1);
+  /* The one that goes next is the one about to be read, so waiting has a direction
+     instead of being a still image. The global reduced-motion guard stops it. */
+  animation:
+    rise var(--t-2) var(--ease-out),
+    queue-breathe 2.6s var(--ease) infinite;
+}
+
+.queue-item.later {
+  box-shadow:
+    inset 3px 0 0 var(--fg-3),
+    var(--shadow-1);
+}
+
+/* The bar and the edge say "this one cuts"; a whole slab of amber would outshout the
+   notices below it, which are the same kind of fact and are barely tinted at all. */
+.queue-item.cuts {
+  border-color: var(--amber-line);
+  background: color-mix(in oklab, var(--amber) 6%, var(--bg-2));
+  box-shadow:
+    inset 3px 0 0 var(--amber),
+    var(--shadow-1);
+}
+
+@keyframes queue-breathe {
+  0%,
+  100% {
+    box-shadow:
+      inset 3px 0 0 var(--blue),
+      var(--shadow-1);
+  }
+
+  50% {
+    box-shadow:
+      inset 3px 0 0 color-mix(in oklab, var(--blue) 30%, transparent),
+      var(--shadow-1);
+  }
+}
+
+.queue-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.queue-text {
+  color: var(--fg-0);
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: break-word;
+}
+
+.queue-text em {
+  color: var(--fg-3);
+}
+
+.queue-note,
+.queue-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.queue-tag,
+.queue-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  padding: 1px 7px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--pill);
+  color: var(--fg-3);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* the same amber the "stopped" notice wears, because it is the same kind of fact */
+.queue-tag.cut {
+  color: var(--amber);
+  border-color: var(--amber-line);
+  background: color-mix(in oklab, var(--amber) 8%, transparent);
+}
+
+.queue-file {
+  background: var(--bg-3);
+}
+
+/* Revealed on hover, but kept visible while focused: an opacity-0 button is still
+   focusable, and a keyboard user would otherwise type blind. Touch has no hover, so
+   there they are always shown. */
+.queue-actions {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity var(--t-1) var(--ease);
+}
+
+.queue-item:hover .queue-actions,
+.queue-actions:focus-within {
+  opacity: 1;
+}
+
+.queue-actions .icon-btn {
+  color: var(--fg-3);
+}
+
+.queue-actions .icon-btn:hover {
+  color: var(--fg-1);
+}
+
+@media (hover: none) {
+  .queue-actions {
+    opacity: 1;
+  }
+}
+
+@media (max-width: 860px) {
+  .queue-card {
+    padding-inline: 13px;
+  }
 }
 
 /* ---- composer ----------------------------------------------------------------------- */
@@ -1055,6 +1290,24 @@
 
   .starters {
     grid-template-columns: 1fr;
+  }
+}
+
+/* Below a phone's width the call's arguments share their row with the duration and the
+   state and get about sixty pixels left — unreadable. They take a line of their own. */
+@media (max-width: 600px) {
+  .tool-head {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .tool-hint {
+    flex: 1 1 100%;
+    order: 9;
+  }
+
+  .tool-state {
+    margin-left: auto;
   }
 }
 

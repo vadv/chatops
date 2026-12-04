@@ -188,7 +188,7 @@ export function SecretsPanel({
         <div className="notice warn" role="status">
           <strong>Secrets are off in this service</strong>
           <p>{key?.error}</p>
-          <p className="muted">The agent&apos;s containers then get no secrets, and its secret tools answer with this message.</p>
+          <p className="muted">The agent&apos;s containers get no secrets, and its secret tools refuse.</p>
         </div>
       )}
       {key?.ok && (

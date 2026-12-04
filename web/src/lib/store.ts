@@ -1,4 +1,4 @@
-// Service-wide state: chats, threads, prompts, settings. Loaded once from /bootstrap,
+// Service-wide state: chats, threads, prompts, providers. Loaded once from /bootstrap,
 // then kept current by the /events stream. Entities are replaced immutably so that
 // memoized components only re-render when their own data changes.
 
@@ -7,16 +7,14 @@ import { api } from './api';
 import { navigate } from './router';
 import { threadStores } from './thread';
 import { toast } from './toasts';
-import type { BusEvent, ChatMeta, EngineStatus, Job, PromptMeta, SecretsStatus, Settings, ThreadMeta, ToolCategory } from './types';
+import type { BusEvent, ChatMeta, EngineStatus, Job, PromptMeta, SecretsStatus, ProviderConfig, ThreadMeta, ToolCategory } from './types';
 
 export interface State {
   ready: boolean;
-  settings: Settings | null;
+  providers: ProviderConfig | null;
   chats: ChatMeta[];
   threads: Record<string, ThreadMeta>;
   prompts: PromptMeta[];
-  models: string[];
-  llmError: string | null;
   /** Every tool the service has, by category. What a chat gets is its own policy. */
   tools: ToolCategory[];
   /** Scheduled injections by id. */
@@ -51,12 +49,10 @@ function announceFinished(prev: ThreadMeta | undefined, next: ThreadMeta) {
 class Store {
   state: State = {
     ready: false,
-    settings: null,
+    providers: null,
     chats: [],
     threads: {},
     prompts: [],
-    models: [],
-    llmError: null,
     tools: [],
     jobs: {},
     memoryVersion: {},
@@ -89,12 +85,10 @@ class Store {
     for (const t of b.threads) threads[t.id] = t;
     this.set({
       ready: true,
-      settings: b.settings,
+      providers: b.providers,
       chats: [...b.chats].sort(byNewest),
       threads,
       prompts: b.prompts,
-      models: b.models,
-      llmError: b.llm_error,
       tools: b.tools,
       jobs: Object.fromEntries(b.jobs.map((j) => [j.id, j])),
       engine: b.docker,
@@ -145,8 +139,8 @@ class Store {
         this.set({ jobs });
         break;
       }
-      case 'settings':
-        this.set({ settings: event.data as Settings });
+      case 'providers':
+        this.set({ providers: event.data as ProviderConfig });
         break;
       case 'prompts':
         api

@@ -153,7 +153,7 @@ function PolicyEditor({ policy, onChange }: { policy: ToolPolicy; onChange: (nex
       {always.length > 0 && (
         <div className="policy-always" data-tip={always.flatMap((c) => c.tools.map((t) => `${t.name} — ${t.description}`)).join('\n')}>
           <ShieldCheck size={12} />
-          <span className="policy-always-label">always on, safe</span>
+          <span className="policy-always-label">always on</span>
           <span className="policy-always-list ellipsis">{always.flatMap((c) => c.tools.map((t) => t.name)).join(' · ')}</span>
         </div>
       )}

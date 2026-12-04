@@ -21,8 +21,11 @@ function StepMeta({ block }: { block: AssistantBlock }) {
   const bits: string[] = [];
   if (block.stop && block.stop !== 'stop' && block.stop !== 'tool_calls') bits.push(block.stop);
   if (block.ms !== undefined) bits.push(duration(block.ms));
-  const { input, output } = block.usage ?? {};
+  const { input, output, cached } = block.usage ?? {};
   if (input != null || output != null) bits.push(`${input ?? '–'} → ${output ?? '–'} tok`);
+  // How much of the input the server served from its prefix cache. A 0 next to a large input
+  // means the whole prompt was re-read, which is exactly what the operator pays for.
+  if (cached != null) bits.push(`${cached} cached`);
   if (!bits.length) return null;
   return (
     <div className="step-meta">
@@ -40,6 +43,7 @@ export const AssistantStep = memo(function AssistantStep({
   liveOutput,
   chat,
   turnLive = false,
+  turnRunning = false,
 }: {
   block: AssistantBlock;
   results: Map<string, ToolBlock>;
@@ -48,6 +52,8 @@ export const AssistantStep = memo(function AssistantStep({
   chat?: string;
   /** The turn is still going: its reasoning stays open to be read. */
   turnLive?: boolean;
+  /** The turn is in play: its tool calls can still be running. */
+  turnRunning?: boolean;
   /** Output running tools have pushed, by the seq of their block. */
   liveOutput: Record<number, string>;
 }) {
@@ -74,6 +80,7 @@ export const AssistantStep = memo(function AssistantStep({
             result={result}
             chat={chat}
             liveText={result ? liveOutput[result.seq] : undefined}
+            turnRunning={turnRunning}
           />
         );
       })}

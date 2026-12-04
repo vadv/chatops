@@ -394,7 +394,9 @@
   opacity: 1;
 }
 
-.thread-row.active {
+/* The row the operator is on, whether it is a thread or a page of the sidebar. */
+.thread-row.active,
+.nav-row.active {
   background: var(--bg-3);
   box-shadow: inset 2px 0 0 var(--acc);
 }
@@ -830,7 +832,9 @@
 }
 
 /* A phone is too narrow for one row of everything: the title takes its own row
-   and the actions follow below it, whole instead of squeezed. */
+   and the actions follow below it, whole instead of squeezed. The actions wrap too —
+   with the running instrument in the row it needs ~406px, and past that the overflow
+   menu was pushed off-screen where no finger could reach it. */
 @media (max-width: 600px) {
   .topbar {
     flex-wrap: wrap;
@@ -839,5 +843,11 @@
 
   .topbar-heading {
     flex: 1 1 55%;
+  }
+
+  .topbar-tools {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    row-gap: 6px;
   }
 }

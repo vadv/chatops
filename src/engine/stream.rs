@@ -246,11 +246,11 @@ impl<'a> StreamState<'a> {
 pub(super) async fn stream_step(
     app: &Arc<App>,
     h: &Arc<ThreadHandle>,
-    provider: &dyn Provider,
-    settings: &Settings,
+    model: &dyn ChatModel,
+    provider: &Provider,
     cancel: &CancellationToken,
 ) -> Result<StepResult, AppError> {
-    let built = match build_context(app, h, provider, settings).await {
+    let built = match build_context(app, h, model, provider).await {
         Ok(built) => built,
         Err(e) => {
             notice(
@@ -271,18 +271,18 @@ pub(super) async fn stream_step(
     phase(app, h, "generating");
     let policy = policy(app, &h.chat_id).await;
     let req = CompletionRequest {
-        model: settings.model.clone(),
+        model: provider.model.clone(),
         messages: built.messages,
         tools: app.tools.specs_for(&policy),
-        max_tokens: settings.max_tokens,
-        temperature: settings.temperature,
-        params: settings.params.clone(),
+        max_tokens: provider.max_output_tokens,
+        temperature: provider.temperature,
+        params: provider.extra_body.clone(),
         session: Some(h.id.clone()),
     };
     if let Some(level) = (built.level > 0).then_some(built.level) {
         tracing::debug!(thread = %h.id, level, tokens = built.tokens, window_from = built.window_from, "context squeezed");
     }
-    let mut stream = match provider.stream(req).await {
+    let mut stream = match model.stream(req).await {
         Ok(stream) => stream,
         Err(e) => {
             notice(h, "error", &format!("Model request failed: {}", e.message)).await?;
@@ -296,7 +296,7 @@ pub(super) async fn stream_step(
     let started = Instant::now();
     let mut w = h.writer.lock().await;
     let seq = h.next_seq();
-    let block = Block::assistant(seq, ids::now_rfc3339(), &settings.model);
+    let block = Block::assistant(seq, ids::now_rfc3339(), &provider.model);
     {
         let mut inner = h.lock();
         inner.blocks.push(block.clone());

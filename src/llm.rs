@@ -131,6 +131,9 @@ pub enum StreamItem {
 pub struct Usage {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
+    /// How much of the input the server served from its prefix cache. Kept because without
+    /// it a prompt that is re-read in full on every call looks exactly like one that is not.
+    pub cached_tokens: Option<u64>,
 }
 
 impl Usage {
@@ -141,10 +144,17 @@ impl Usage {
         if other.output_tokens.is_some() {
             self.output_tokens = other.output_tokens;
         }
+        if other.cached_tokens.is_some() {
+            self.cached_tokens = other.cached_tokens;
+        }
     }
 
     pub fn to_json(&self) -> Value {
-        json!({ "input": self.input_tokens, "output": self.output_tokens })
+        json!({
+            "input": self.input_tokens,
+            "output": self.output_tokens,
+            "cached": self.cached_tokens
+        })
     }
 }
 
@@ -211,7 +221,7 @@ impl CompletionRequest {
 }
 
 #[async_trait]
-pub trait Provider: Send + Sync {
+pub trait ChatModel: Send + Sync {
     async fn stream(&self, req: CompletionRequest) -> Result<ItemStream, LlmError>;
     async fn models(&self) -> Result<Vec<String>, LlmError>;
 }
@@ -236,7 +246,7 @@ impl HttpProvider {
 }
 
 #[async_trait]
-impl Provider for HttpProvider {
+impl ChatModel for HttpProvider {
     async fn stream(&self, req: CompletionRequest) -> Result<ItemStream, LlmError> {
         let mut request = self
             .client
@@ -516,6 +526,10 @@ fn parse_usage(u: &Value) -> Usage {
     Usage {
         input_tokens: u.get("prompt_tokens").and_then(Value::as_u64),
         output_tokens: u.get("completion_tokens").and_then(Value::as_u64),
+        cached_tokens: u
+            .get("prompt_tokens_details")
+            .and_then(|d| d.get("cached_tokens"))
+            .and_then(Value::as_u64),
     }
 }
 
@@ -601,7 +615,7 @@ talk to a real model.
 ";
 
 #[async_trait]
-impl Provider for MockProvider {
+impl ChatModel for MockProvider {
     async fn stream(&self, req: CompletionRequest) -> Result<ItemStream, LlmError> {
         let available: HashSet<String> = req
             .tools
@@ -698,6 +712,7 @@ impl Provider for MockProvider {
                 usage: Usage {
                     input_tokens: Some(512),
                     output_tokens: Some(96),
+                    cached_tokens: Some(0),
                 },
             },
             Duration::ZERO,

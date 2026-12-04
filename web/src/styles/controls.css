@@ -328,6 +328,16 @@ button.chip:hover {
   color: var(--acc);
 }
 
+/* A second line under a menu entry: which model, which key. The detail decides the choice, so
+   it belongs on the entry rather than behind a hover. */
+.menu-item .opt-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-3);
+  font-size: 11.5px;
+}
+
 .menu-item .menu-count {
   margin-left: auto;
   color: var(--fg-4);
@@ -1034,6 +1044,15 @@ button.chip:hover {
 .code-editor.fill .cm-editor {
   flex: 1;
   min-height: 0;
+}
+
+/* CodeMirror's own theme caps the scroller at 60vh for editors sitting in a form, and its
+   generated class has the same weight as the `fill` theme that lifts the cap — so which
+   one wins is a matter of stylesheet order, and a window's editor stopped short of its own
+   footer. This outranks both. */
+.code-editor.fill .cm-scroller {
+  max-height: none;
+  height: 100%;
 }
 
 /* A field's name, with the way into the editor beside it. */

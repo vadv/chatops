@@ -104,4 +104,28 @@ describe('ToolCard', () => {
     expect(link).toHaveAttribute('target', '_blank');
     expect(link).toHaveAttribute('rel', 'noopener noreferrer');
   });
+  it('keeps a call whose result block is still open working', () => {
+    render(<ToolCard part={call({})} streaming={false} turnRunning result={done({ complete: false })} />);
+    expect(screen.queryByText('interrupted')).toBeNull();
+    expect(document.querySelector('.tool.running')).not.toBeNull();
+  });
+
+  it('shows a call the model is still writing as calling', () => {
+    render(<ToolCard part={call({ name: '' })} streaming turnRunning />);
+    expect(screen.getByText('calling')).toBeInTheDocument();
+  });
+
+  // The stopwatch of a call with no result is always zero, so a call that lost its result
+  // block used to sit at 00:00.0 with a spinner forever — and it kept doing so when the
+  // thread ran a later turn, which is what the operator saw after a restart.
+  it('shows a call left without a result as interrupted, even on a thread that runs again', () => {
+    for (const turnRunning of [false, true]) {
+      const { unmount } = render(<ToolCard part={call({})} streaming={false} turnRunning={turnRunning} />);
+      expect(screen.getByText('interrupted')).toBeInTheDocument();
+      expect(screen.queryByText('00:00.0')).toBeNull();
+      expect(document.querySelector('.tool.running')).toBeNull();
+      expect(document.querySelector('.tool.interrupted')).not.toBeNull();
+      unmount();
+    }
+  });
 });

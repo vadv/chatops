@@ -1,7 +1,7 @@
 // One tool call: what was asked, what came back, how long it took. The result block
 // is rendered here rather than on its own, so a call and its outcome read as one thing.
 
-import { Check, ChevronDown, Copy, Database, FolderOpen, History, Terminal, Wrench, X, type LucideIcon } from 'lucide-react';
+import { Ban, Check, ChevronDown, Copy, Database, FolderOpen, History, Terminal, Wrench, X, type LucideIcon } from 'lucide-react';
 import { copyText } from '../../lib/clipboard';
 
 // The icons here are module-level components looked up by name; the linter reads that
@@ -133,16 +133,29 @@ export function ToolCard({
   result,
   liveText,
   chat,
+  turnRunning = false,
 }: {
   part: ToolPart;
   streaming: boolean;
   result?: ToolBlock;
   liveText?: string;
   chat?: string;
+  /** Whether the turn that made this call is still in play. */
+  turnRunning?: boolean;
 }) {
-  const running = !result || !result.complete;
+  // A running call has a result block that is not complete yet: the engine opens that block
+  // before the call runs, so it also carries the moment the call started. A call with no
+  // block at all was left behind by a process that died on it — the transcript kept the
+  // call and lost its result — and a block left incomplete with no turn in play is the same.
+  // Neither is waiting, and both used to spin forever: the elapsed time of a call with no
+  // result is always zero, so the stopwatch did not even move.
+  const calling = streaming && turnRunning;
+  const working = !!result && !result.complete && turnRunning;
+  const live = calling || working;
+  const running = live && !calling;
+  const interrupted = !live && (!result || !result.complete);
   const [open, setOpen] = useState(false);
-  const shown = running && liveText ? liveText : undefined;
+  const shown = live && liveText ? liveText : undefined;
   const talking = shown !== undefined;
   // A tool that has been running for a moment and says something opens itself: the
   // waiting should not be blind. (It opens again only if the user has not closed it.)
@@ -153,7 +166,7 @@ export function ToolCard({
   }, [talking]);
   const failed = result?.complete === true && result.ok === false;
   const announced = useRef(false);
-  const now = useNow(100, running);
+  const now = useNow(100, live);
 
   // A failed call opens itself once, so the error is not hidden behind a summary.
   useEffect(() => {
@@ -171,12 +184,12 @@ export function ToolCard({
       : null;
   const shell = target && chat ? { chat, ...target } : null;
   const pretty = part.input && typeof part.input === 'object' ? JSON.stringify(part.input, null, 2) : null;
-  const input = streaming || !pretty ? part.args : pretty;
-  const state = streaming ? 'streaming' : running ? 'running' : failed ? 'fail' : 'ok';
-  const elapsed = running && result ? now - Date.parse(result.ts) : 0;
+  const input = calling || !pretty ? part.args : pretty;
+  const state = live ? (calling ? 'streaming' : 'running') : interrupted ? 'interrupted' : failed ? 'fail' : 'ok';
+  const elapsed = live && result ? now - Date.parse(result.ts) : 0;
 
   return (
-    <section className={cx('tool', state)} aria-busy={running}>
+    <section className={cx('tool', state)} aria-busy={live}>
       <button type="button" className="tool-head" onClick={() => setOpen(!open)} aria-expanded={open}>
         <span className="tool-icon">
           <Icon size={13} />
@@ -186,7 +199,7 @@ export function ToolCard({
           {shown ? shown.trimEnd().split('\n').pop() || subject(part) : subject(part)}
         </span>
         <span className="tool-state">
-          {streaming ? (
+          {calling ? (
             <>
               <Spinner size={11} />
               <span>calling</span>
@@ -195,6 +208,11 @@ export function ToolCard({
             <>
               <Spinner size={11} />
               <span>{stopwatch(elapsed)}</span>
+            </>
+          ) : interrupted ? (
+            <>
+              <Ban size={12} />
+              <span>interrupted</span>
             </>
           ) : failed ? (
             <>

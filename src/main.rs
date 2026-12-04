@@ -13,6 +13,7 @@ mod http;
 mod ids;
 mod jobs;
 mod llm;
+mod providers;
 mod sandbox;
 mod search;
 mod secrets;
@@ -23,10 +24,10 @@ mod transcript;
 mod web;
 mod workspace;
 
-use std::{net::SocketAddr, time::Duration};
+use std::net::SocketAddr;
 
 use clap::Parser;
-use config::{Config, Settings};
+use config::Config;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -39,6 +40,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let cfg = Config::parse();
+    // The identity is named before anything is read, because both files are sealed to it.
     let store = store::Store::new(cfg.data_dir.clone());
     store.init().await?;
 
@@ -50,8 +52,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    let settings = store.load_settings(initial_settings(&cfg).await).await?;
-    let app = engine::App::new(cfg.clone(), store, keys, settings);
+    // The provider file holds the whole model config and is encrypted. A file that exists and
+    // cannot be opened stops the service here: booting an empty config over it would let the
+    // next save overwrite the only copy that can still be recovered.
+    let providers = providers::ProviderStore::new(cfg.providers_path(), cfg.secrets_path())
+        .load()
+        .await?;
+    if providers.providers.is_empty() {
+        tracing::warn!(
+            file = %cfg.providers_path().display(),
+            "no model providers configured — add one under Admin → Model"
+        );
+    }
+    let app = engine::App::new(cfg.clone(), store, keys, providers);
     app.init().await?;
     app.start_scheduler();
     app.start_container_events();
@@ -68,36 +81,4 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // `interrupted` the next time its thread loads, and queued messages resume then.
     axum::serve(listener, api::router(app).into_make_service()).await?;
     Ok(())
-}
-
-const OLLAMA: &str = "http://127.0.0.1:11434/v1";
-
-/// The LLM endpoint for the very first start: explicit configuration wins, then a
-/// running Ollama on its default port, otherwise the built-in mock provider.
-async fn initial_settings(cfg: &Config) -> Settings {
-    let mut settings = Settings::default();
-    if let Some(url) = &cfg.llm_url {
-        settings.llm_url = url.clone();
-    } else if let Some(model) = probe_ollama().await {
-        settings.llm_url = OLLAMA.into();
-        settings.model = model;
-    }
-    settings.normalize();
-    settings
-}
-
-async fn probe_ollama() -> Option<String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(1))
-        .build()
-        .ok()?;
-    let response = client.get(format!("{OLLAMA}/models")).send().await.ok()?;
-    if !response.status().is_success() {
-        return None;
-    }
-    let models = response.json::<serde_json::Value>().await.ok()?;
-    models
-        .pointer("/data/0/id")
-        .and_then(|v| v.as_str())
-        .map(str::to_string)
 }

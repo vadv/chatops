@@ -136,6 +136,10 @@ fn hands_spec(
         secrets,
         volumes: vec![],
         internet: true,
+        // The agent's own container does not get to route the host: it asks for a
+        // container with net_admin when it needs a tunnel.
+        net_admin: false,
+        devices: vec![],
         thread: Some(ctx.thread_id.clone()),
     }
 }
@@ -191,6 +195,22 @@ fn numbers(list: Option<&Value>) -> Result<Vec<u32>, String> {
                 .ok_or_else(|| {
                     "`ports` must be a list of container ports, such as [5432]".to_string()
                 })
+        })
+        .collect()
+}
+
+/// `["/dev/net/tun"]` as a list of strings; nothing given is an empty list.
+fn strings(list: Option<&Value>) -> Result<Vec<String>, String> {
+    let Some(list) = list else { return Ok(vec![]) };
+    let Value::Array(items) = list else {
+        return Err("expected a list of strings".into());
+    };
+    items
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .map(str::to_string)
+                .ok_or_else(|| "expected a list of strings, such as [\"/dev/net/tun\"]".to_string())
         })
         .collect()
 }
@@ -505,8 +525,10 @@ pub fn register(r: &mut Registry) {
              a public reference (`postgres:17`) or one of this chat's tags (`workspace`, \
              `tools`). It joins the chat's own network, where the others reach it by `name`. \
              Data that must outlive the container goes on a volume. `workspace: true` mounts \
-             the chat's folder at `/workspace`; `internet: true` lets it reach the internet \
-             (the host's services included). `replace: true` recreates a container of that \
+             the chat's folder at `/workspace`. The container reaches the internet — the \
+             host's services included — unless `internet: false`. `net_admin: true` adds \
+             `NET_ADMIN` and `devices` hands in a host node such as `/dev/net/tun`: a \
+             WireGuard interface needs both. `replace: true` recreates a container of that \
              name. Ports are published on the host's 127.0.0.1 on a free port each.",
             obj(&[
                 ("name", "string", "1–40 characters of a-z, 0-9, '-'. Also its name on the chat's network."),
@@ -516,7 +538,9 @@ pub fn register(r: &mut Registry) {
                 ("env", "object", "Environment variables, {\"NAME\": \"value\"}."),
                 ("volumes", "object", "{\"volume\": \"/path/in/container\"} — named volumes that keep the container's data."),
                 ("workspace", "boolean", "Mount the chat's folder at /workspace."),
-                ("internet", "boolean", "Let the container reach the internet."),
+                ("internet", "boolean", "Reach the internet, the host's own services included. On unless said otherwise."),
+                ("net_admin", "boolean", "NET_ADMIN: create and address network interfaces, set routes. For a VPN in the container."),
+                ("devices", "array", "Host device nodes to hand in, e.g. [\"/dev/net/tun\"] — what a WireGuard interface reads."),
                 ("secrets", "array", "Names of the chat's secrets to put at /run/secrets/<name>; [\"*\"] for all of them."),
                 ("replace", "boolean", "Recreate the container if the name is taken."),
             ], &["name", "image"]),
@@ -584,7 +608,9 @@ pub fn register(r: &mut Registry) {
                         workspace: mount_workspace.then(|| ws.root().to_path_buf()),
                         secrets,
                         volumes,
-                        internet: args.get("internet").and_then(Value::as_bool).unwrap_or(false),
+                        internet: args.get("internet").and_then(Value::as_bool).unwrap_or(true),
+                        net_admin: args.get("net_admin").and_then(Value::as_bool).unwrap_or(false),
+                        devices: strings(args.get("devices"))?,
                         thread: Some(ctx.thread_id.clone()),
                     },
                     args.get("replace").and_then(Value::as_bool).unwrap_or(false),

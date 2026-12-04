@@ -3,7 +3,6 @@
 //! ```text
 //! <data>/
 //!   keys                          access keys, one per line
-//!   settings.md                   runtime settings (frontmatter)
 //!   prompts/<id>.md               system prompt library
 //!   chats/<chat-id>/
 //!     chat.md                     title, prompt, free-form description
@@ -22,7 +21,6 @@ use serde_json::{Map, Value, json};
 use tokio::io::AsyncReadExt;
 
 use crate::{
-    config::Settings,
     doc,
     error::AppError,
     ids,
@@ -34,8 +32,6 @@ pub const RUNNING: &str = "running";
 pub const CLOSED: &str = "closed";
 
 pub const MAX_MEMORY_FILE: usize = 1024 * 1024;
-
-const SETTINGS_NOTE: &str = "_Service settings. Editable here or in the admin UI._";
 
 const DEFAULT_PROMPT: &str = "\
 You are a helpful, precise assistant working inside a long-lived chat.
@@ -133,18 +129,33 @@ pub struct ThreadMeta {
     pub digest_upto: u64,
     #[serde(default)]
     pub last_error: Option<String>,
+    /// Which named provider this thread talks to; None follows the service default. It lives
+    /// with the thread so the next turn, and the next restart, ask the same server.
+    #[serde(default)]
+    pub provider: Option<String>,
 }
 
 /// When a message sent to a busy agent enters the conversation.
+///
+/// Two verbs, not three modes. There is no "wait until the agent is free" option,
+/// because that is not a choice the operator can make: it is simply what already
+/// happens when the turn ends before the next step boundary. Offering it as a
+/// per-message switch meant offering a setting whose consequences nobody could
+/// predict or check after the fact.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Delivery {
-    /// At the next step boundary of the running turn — the default.
+    /// At the next step boundary, in the order it arrived — the default.
+    ///
+    /// Aliases, not a migration: state files already on disk carry the old names,
+    /// and a queue record that fails to read takes the whole thread down with it,
+    /// because `load_thread` propagates the error. Both old names meant "put it in
+    /// the queue" as far as the operator could tell.
     #[default]
-    Step,
-    /// When the agent is free again: after the current turn is over.
-    Turn,
-    /// Cut the running turn short and take the floor at once.
+    #[serde(alias = "step")]
+    #[serde(alias = "turn")]
+    Queue,
+    /// Cut the running turn short so this message is the next thing said.
     Interrupt,
 }
 
@@ -154,7 +165,9 @@ pub struct Queued {
     pub id: String,
     pub ts: String,
     pub text: String,
-    /// The moment it asked for. Old records predate the field: they are `step`.
+    /// The moment it asked for. Records that predate the field, and records naming
+    /// the removed modes, are all `Queue`.
+
     #[serde(default)]
     pub when: Delivery,
     /// Set when the message comes from a scheduled injection rather than a person.
@@ -226,10 +239,6 @@ impl Store {
 
     pub fn keys_path(&self) -> PathBuf {
         self.root.join("keys")
-    }
-
-    pub fn settings_path(&self) -> PathBuf {
-        self.root.join("settings.md")
     }
 
     fn prompts_dir(&self) -> PathBuf {
@@ -462,7 +471,11 @@ impl Store {
 
     // ---- threads
 
-    pub async fn list_threads(&self, chat: &str) -> Vec<ThreadMeta> {
+    /// Every thread's stored state and how many messages it still holds undelivered.
+    /// Recovery needs the queue, not just the status: a message is accepted and persisted
+    /// while the thread is still idle, so a process that dies before the turn starts leaves
+    /// real work behind in a thread whose status says nothing is happening.
+    pub async fn thread_states(&self, chat: &str) -> Vec<(ThreadMeta, usize)> {
         let mut out = Vec::new();
         let Ok(mut rd) = tokio::fs::read_dir(self.threads_dir(chat)).await else {
             return out;
@@ -475,12 +488,22 @@ impl Store {
                 continue;
             };
             match from_meta::<StateDoc>(&src) {
-                Ok(state) => out.push(state.meta),
+                Ok(state) => out.push((state.meta, state.queue.len())),
                 Err(e) => {
                     tracing::warn!(path = ?entry.path(), error = %e.message, "unreadable thread state")
                 }
             }
         }
+        out
+    }
+
+    pub async fn list_threads(&self, chat: &str) -> Vec<ThreadMeta> {
+        let mut out: Vec<ThreadMeta> = self
+            .thread_states(chat)
+            .await
+            .into_iter()
+            .map(|(meta, _)| meta)
+            .collect();
         out.sort_by(|a, b| b.updated.cmp(&a.updated));
         out
     }
@@ -706,55 +729,6 @@ impl Store {
             other => other.map_err(Into::into),
         }
     }
-
-    // ---- settings
-
-    pub async fn load_settings(&self, default: Settings) -> Result<Settings, AppError> {
-        match tokio::fs::read_to_string(self.settings_path()).await {
-            Ok(src) => {
-                let mut settings: Settings = from_meta(&src)?;
-                settings.normalize();
-                Ok(settings)
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                self.save_settings(&default).await?;
-                Ok(default)
-            }
-            Err(e) => Err(e.into()),
-        }
-    }
-
-    pub async fn save_settings(&self, settings: &Settings) -> Result<(), AppError> {
-        // Keep whatever free-form notes live below the frontmatter.
-        let body = tokio::fs::read_to_string(self.settings_path())
-            .await
-            .map(|src| doc::split(&src).body)
-            .unwrap_or_else(|_| SETTINGS_NOTE.to_string());
-        let mut meta = serde_json::to_value(settings)?
-            .as_object()
-            .cloned()
-            .ok_or_else(|| AppError::internal("metadata is not an object"))?;
-        // `Settings` serializes without its key wherever it goes; the file is where it lives.
-        if let Some(key) = settings.llm_key.get() {
-            let mut with_key = Map::new();
-            for (name, value) in &meta {
-                with_key.insert(name.clone(), value.clone());
-                if name == "llm_url" {
-                    with_key.insert("llm_key".into(), json!(key));
-                }
-            }
-            meta = with_key;
-        }
-        let path = self.settings_path();
-        self.write_meta(&path, &meta, &body).await?;
-        // The file may hold a key: nobody else on the machine needs to read it.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).await?;
-        }
-        Ok(())
-    }
 }
 
 async fn file_title(path: &Path) -> String {
@@ -817,7 +791,6 @@ pub fn sanitize_rel(input: &str) -> Result<PathBuf, AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Secret;
 
     async fn store() -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();
@@ -843,6 +816,20 @@ mod tests {
         assert_eq!(store.list_prompts().await.len(), 2);
     }
 
+    #[test]
+    fn a_queued_record_naming_a_removed_delivery_mode_still_loads() {
+        // State files on disk predate the two-verb delivery. A record that fails to
+        // read is not a cosmetic problem: load_thread propagates the error, and the
+        // whole thread stops opening.
+        for old in ["step", "turn", "queue"] {
+            let q: Queued = serde_json::from_str(&format!(
+                r#"{{"id":"q1","ts":"2026-11-30T10:00:00.000Z","text":"x","when":"{old}"}}"#
+            ))
+            .unwrap_or_else(|e| panic!("{old}: {e}"));
+            assert_eq!(q.when, Delivery::Queue, "{old} must still load");
+        }
+    }
+
     #[tokio::test]
     async fn thread_state_round_trips_with_queue() {
         let (_dir, store) = store().await;
@@ -857,11 +844,12 @@ mod tests {
             updated: now,
             digest_upto: 0,
             last_error: None,
+            provider: None,
         };
         store.create_thread(&meta, "NONCE12345").await.unwrap();
 
         let queue = vec![Queued {
-            when: Delivery::Step,
+            when: Delivery::Queue,
             id: "q1".into(),
             ts: ids::now_rfc3339(),
             text: "also check mem".into(),
@@ -954,102 +942,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn settings_persist_and_normalize() {
-        let (_dir, store) = store().await;
-        let settings = Settings {
-            context: 8_192,
-            max_tokens: 99_999, // above the window
-            ..Settings::default()
-        };
-        store.save_settings(&settings).await.unwrap();
-        let back = store.load_settings(Settings::default()).await.unwrap();
-        assert_eq!(back.context, 8_192);
-        assert!(back.max_tokens < back.context);
-    }
-
-    #[tokio::test]
-    async fn settings_keep_their_key_in_the_file_and_nowhere_else() {
-        let (dir, store) = store().await;
-        let settings = Settings {
-            temperature: 0.6,
-            llm_key: Secret(Some("sk-router-4f2b50".into())),
-            ..Settings::default()
-        };
-        store.save_settings(&settings).await.unwrap();
-
-        let file = tokio::fs::read_to_string(store.settings_path())
-            .await
-            .unwrap();
-        assert!(
-            file.contains("\nllm_key: sk-router-4f2b50\n"),
-            "the key is in the file:\n{file}"
-        );
-        assert!(
-            file.contains("\ntemperature: 0.6\n"),
-            "no f32 tail in the file:\n{file}"
-        );
-        assert!(
-            !file.contains("llm_key_hint"),
-            "the hint is for the API only:\n{file}"
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = tokio::fs::metadata(store.settings_path())
-                .await
-                .unwrap()
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o777, 0o600, "owner-only");
-        }
-
-        // Every serialization of the settings leaves the key out.
-        let json = serde_json::to_string(&settings).unwrap();
-        assert!(!json.contains("4f2b50"), "not in JSON: {json}");
-        assert!(
-            !format!("{settings:?}").contains("4f2b50"),
-            "not in debug output"
-        );
-        assert_eq!(settings.llm_key.hint().as_deref(), Some("…2b50"));
-
-        let back = store.load_settings(Settings::default()).await.unwrap();
-        assert_eq!(back.llm_key.get(), Some("sk-router-4f2b50"));
-
-        // Without a key the line is gone; a file written by hand is read just the same.
-        let mut none = back.clone();
-        none.llm_key = Secret::default();
-        store.save_settings(&none).await.unwrap();
-        let file = tokio::fs::read_to_string(store.settings_path())
-            .await
-            .unwrap();
-        assert!(!file.contains("llm_key"), "{file}");
-        assert_eq!(
-            store
-                .load_settings(Settings::default())
-                .await
-                .unwrap()
-                .llm_key
-                .get(),
-            None
-        );
-        let path = dir.path().join("settings.md");
-        let hand = file.replace(
-            "model: mock:chat\n",
-            "model: mock:chat\nllm_key: typed-by-hand\n",
-        );
-        tokio::fs::write(&path, hand).await.unwrap();
-        assert_eq!(
-            store
-                .load_settings(Settings::default())
-                .await
-                .unwrap()
-                .llm_key
-                .get(),
-            Some("typed-by-hand")
-        );
-    }
-
-    #[tokio::test]
     async fn trash_keeps_the_files() {
         let (dir, store) = store().await;
         let chat = store.create_chat("gone soon", "default").await.unwrap();
@@ -1106,6 +998,7 @@ mod tests {
             updated: crate::ids::now_rfc3339(),
             digest_upto: 0,
             last_error: None,
+            provider: None,
         };
         store.create_thread(&meta, "nonce").await.unwrap();
         let listed = store.list_threads(&chat.id).await;

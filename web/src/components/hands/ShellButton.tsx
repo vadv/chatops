@@ -54,7 +54,7 @@ export function ShellButton({ chat }: { chat: string }) {
         {containers === null ? (
           <div className="menu-note">Loading…</div>
         ) : running.length === 0 ? (
-          <div className="menu-note">Nothing is running. The agent&apos;s own container starts the first time it runs a command.</div>
+          <div className="menu-note">The agent&apos;s container starts the first time it runs a command.</div>
         ) : (
           running.map((c) => (
             <button key={c.name} type="button" className="menu-item" onClick={() => void openDock(chat, c.name)}>
