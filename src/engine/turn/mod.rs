@@ -86,14 +86,21 @@ async fn stop_outcome(h: &ThreadHandle) -> Outcome {
 
 async fn run_turn(app: &Arc<App>, h: &Arc<ThreadHandle>) -> Outcome {
     let cancel = CancellationToken::new();
-    {
+    let answered = {
         let mut inner = h.lock();
         inner.cancel = Some(cancel.clone());
         inner.meta.status = RUNNING.into();
         inner.meta.last_error = None;
-        inner.meta.waiting_for_user = None;
+        // A typed, queued, injected or interrupt answer clears the same pending state as a
+        // button. Tell every notification too, or its choices would remain on other devices.
+        let answered = inner.meta.waiting_for_user.take();
         inner.meta.updated = ids::now_rfc3339();
         emit_status(&mut inner);
+        answered
+    };
+    if let Some(question) = answered {
+        app.notifications
+            .question_answered(h.meta(), question.id, "Answered in chat".into());
     }
     h.persist(&app.store).await;
     app.bus
@@ -188,17 +195,7 @@ async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &Cancellation
             .find(|call| call.name == "wait_for_user")
             .and_then(|call| {
                 let args = transcript::parse_args(&call.args);
-                tools::wait_question(&args).ok().map(|(question, choices)| {
-                    crate::store::PendingQuestion {
-                        id: ids::ulid(),
-                        question,
-                        choices,
-                        expires: ids::system_time_rfc3339(
-                            std::time::SystemTime::now() + Duration::from_secs(60 * 60),
-                        ),
-                        action_token: ids::random(40),
-                    }
-                })
+                tools::wait_question(&args).ok()
             });
         if let Err(e) = run_tools(app, h, step.calls, cancel).await {
             notice(
@@ -213,10 +210,21 @@ async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &Cancellation
         if cancel.is_cancelled() {
             return stop_outcome(h).await;
         }
-        if let Some(question) = waiting {
+        if let Some((question, choices)) = waiting {
             // Do not send the tool result back into another model step: the tool is the turn's
             // explicit endpoint. Its question, not punctuation in prose, is the waiting state.
-            return Outcome::Waiting(question);
+            // The hour starts after the tools have finished, not before a potentially long call.
+            let pending = crate::store::PendingQuestion {
+                id: ids::ulid(),
+                question,
+                choices,
+                expires: ids::system_time_rfc3339(
+                    std::time::SystemTime::now() + Duration::from_secs(60 * 60),
+                ),
+                action_token: ids::random(40),
+            };
+            app.schedule_question_expiry(h.id.clone(), pending.id.clone(), pending.expires.clone());
+            return Outcome::Waiting(pending);
         }
     }
 }

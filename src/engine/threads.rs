@@ -147,7 +147,7 @@ impl App {
                 out.push(match self.peek(&meta.id) {
                     Some(h) => h.meta_api(),
                     None => {
-                        let mut v = serde_json::to_value(&meta).unwrap_or(Value::Null);
+                        let mut v = meta.public_json();
                         if let Some(obj) = v.as_object_mut() {
                             obj.insert("queue".into(), json!([]));
                             obj.insert("blocks".into(), json!(0));
@@ -267,6 +267,56 @@ impl App {
     /// Resolve one explicit question and put its answer into the normal message queue. The gate
     /// makes two devices racing an Approve harmless: the second sees no pending question. The UI
     /// route is access-key authenticated; the push route additionally requires the one-time token.
+    /// Expire one pending question even if nobody clicks it. Restart schedules the same deadline
+    /// again; a question answered meanwhile fails the id check and leaves no trace.
+    pub(crate) fn schedule_question_expiry(
+        self: &Arc<Self>,
+        thread_id: String,
+        question_id: String,
+        expires: String,
+    ) {
+        let app = self.clone();
+        tokio::spawn(async move {
+            let wait = time::OffsetDateTime::parse(
+                &expires,
+                &time::format_description::well_known::Rfc3339,
+            )
+            .map(|deadline| {
+                (deadline - time::OffsetDateTime::now_utc())
+                    .whole_milliseconds()
+                    .max(0) as u64
+            })
+            .unwrap_or(0);
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            let Ok(h) = app.thread(&thread_id).await else {
+                return;
+            };
+            let _permit = h.gate.lock().await;
+            let expired = {
+                let mut inner = h.lock();
+                let matches = inner
+                    .meta
+                    .waiting_for_user
+                    .as_ref()
+                    .is_some_and(|pending| pending.id == question_id);
+                if matches {
+                    inner.meta.waiting_for_user = None;
+                    inner.meta.updated = ids::now_rfc3339();
+                    emit_status(&mut inner);
+                }
+                matches
+            };
+            if !expired {
+                return;
+            }
+            h.persist(&app.store).await;
+            app.bus
+                .send(json!({ "type": "thread", "data": h.meta_api() }));
+            app.notifications
+                .question_answered(h.meta(), question_id, "Expired".into());
+        });
+    }
+
     pub async fn answer_question(
         self: &Arc<Self>,
         h: Arc<ThreadHandle>,
@@ -371,6 +421,7 @@ impl App {
         status: Option<String>,
         provider: Option<String>,
     ) -> Result<(), AppError> {
+        let mut resolved = None;
         if let Some(status) = status {
             match status.as_str() {
                 CLOSED => {
@@ -380,6 +431,7 @@ impl App {
                     let mut inner = h.lock();
                     inner.meta.status = CLOSED.into();
                     inner.queue.clear();
+                    resolved = inner.meta.waiting_for_user.take();
                     inner.meta.updated = ids::now_rfc3339();
                     emit_status(&mut inner);
                 }
@@ -419,6 +471,10 @@ impl App {
         h.persist(&self.store).await;
         self.bus
             .send(json!({ "type": "thread", "data": h.meta_api() }));
+        if let Some(question) = resolved {
+            self.notifications
+                .question_answered(h.meta(), question.id, "Thread closed".into());
+        }
         Ok(())
     }
 
@@ -435,11 +491,16 @@ impl App {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&h.id);
+        let pending = h.meta().waiting_for_user;
         self.store
             .trash(&self.store.thread_dir_path(&h.chat_id, &h.id))
             .await?;
         self.bus
             .send(json!({ "type": "thread_deleted", "data": { "id": h.id, "chat": h.chat_id } }));
+        if let Some(question) = pending {
+            self.notifications
+                .question_answered(h.meta(), question.id, "Thread deleted".into());
+        }
         Ok(())
     }
 

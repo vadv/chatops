@@ -356,7 +356,9 @@ impl Notifications {
             Completion::Failed(_) => events.failed,
             Completion::Waiting(_) => events.waiting,
             Completion::Message(_) => events.agent,
-            Completion::Resolved { .. } => events.waiting,
+            // A resolution is cleanup of a notification that may already exist, not a new
+            // question. It must still go out if Waiting was switched off after the question.
+            Completion::Resolved { .. } => true,
         };
         if subscriptions.is_empty() || !enabled {
             return Ok(());
@@ -486,7 +488,7 @@ impl Notifications {
             .client
             .execute(request)
             .await
-            .map_err(|e| format!("push request failed: {e}"))?;
+            .map_err(|e| format!("push request failed: {}", e.without_url()))?;
         Ok(response.status().as_u16())
     }
 }
@@ -714,6 +716,13 @@ mod tests {
         };
         notifications
             .send(thread(), Completion::Waiting(pending))
+            .await
+            .unwrap();
+        notifications
+            .set_events(NotificationEvents {
+                waiting: false,
+                ..Default::default()
+            })
             .await
             .unwrap();
         notifications

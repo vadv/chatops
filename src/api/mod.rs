@@ -298,7 +298,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_push_answer_needs_the_question_token_but_not_a_master_key() {
-        let (_dir, app, _key) = bed().await;
+        let (_dir, app, key) = bed().await;
         let chat = app.store.create_chat("c", "default").await.unwrap();
         let h = app
             .create_thread(&chat.id, Some("VPN".into()))
@@ -316,11 +316,35 @@ mod tests {
             ),
             action_token: "question-secret".into(),
         }));
+        for path in [
+            "/api/bootstrap".to_string(),
+            format!("/api/chats/{}", chat.id),
+        ] {
+            let (status, page) = call(&app, "GET", &path, Some(&key), None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(
+                page["threads"][0]["waiting_for_user"]["action_token"].is_null(),
+                "{path} exposed the push credential"
+            );
+        }
         let uri = format!("/api/threads/{}/answer-from-push", h.id);
         let body =
             |token: &str| Some(json!({ "question": "q1", "choice": "approve", "token": token }));
         let (status, _) = call(&app, "POST", &uri, None, body("wrong")).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = call(
+            &app,
+            "POST",
+            &uri,
+            None,
+            Some(json!({ "question": "q1", "choice": "approve" })),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "a missing token is not a bypass"
+        );
         let (status, _) = call(
             &app,
             "POST",

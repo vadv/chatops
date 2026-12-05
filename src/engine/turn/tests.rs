@@ -891,12 +891,16 @@ async fn a_finished_turn_pushes_once_but_an_operator_stop_does_not() {
     // The explicit agent tool is independent of routine completion spam: with Finished off,
     // notify(message) still goes out, and the final answer does not add another push.
     for _ in 0..100 {
-        if server.received_requests().await.unwrap().len() == 3 {
+        if server.received_requests().await.unwrap().len() == 4 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert_eq!(server.received_requests().await.unwrap().len(), 3);
+    assert_eq!(
+        server.received_requests().await.unwrap().len(),
+        4,
+        "the typed answer replaced its question and then reported the finished turn"
+    );
     app.notifications
         .set_events(crate::notifications::NotificationEvents {
             finished: false,
@@ -907,7 +911,7 @@ async fn a_finished_turn_pushes_once_but_an_operator_stop_does_not() {
     app.post_message(&h, "notify user".into()).await.unwrap();
     assert!(wait_until(Duration::from_secs(30), || answered(&h, 3)).await);
     for _ in 0..100 {
-        if server.received_requests().await.unwrap().len() == 4 {
+        if server.received_requests().await.unwrap().len() == 5 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -915,7 +919,7 @@ async fn a_finished_turn_pushes_once_but_an_operator_stop_does_not() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(
         server.received_requests().await.unwrap().len(),
-        4,
+        5,
         "Agent message is on; the disabled Finished event stayed silent"
     );
 }
@@ -1018,5 +1022,117 @@ async fn a_question_answer_is_single_use_and_resumes_without_escalating_plan_mod
     assert!(
         answered(&h, 1),
         "an expired answer did not start another turn"
+    );
+}
+
+#[tokio::test]
+async fn a_pending_question_survives_restart_without_leaking_through_bootstrap() {
+    let dir = tempfile::tempdir().unwrap();
+    let thread_id;
+    {
+        let app = App::for_tests(dir.path()).await;
+        let chat = app.store.create_chat("c", "default").await.unwrap();
+        let h = app
+            .create_thread(&chat.id, Some("VPN".into()))
+            .await
+            .unwrap();
+        thread_id = h.id.clone();
+        h.set_pending_for_tests(Some(crate::store::PendingQuestion {
+            id: "restart-question".into(),
+            question: "Start VPN?".into(),
+            choices: vec![crate::store::QuestionChoice {
+                id: "approve".into(),
+                title: "Approve".into(),
+            }],
+            expires: ids::system_time_rfc3339(
+                std::time::SystemTime::now() + Duration::from_secs(3600),
+            ),
+            action_token: "restart-secret".into(),
+        }));
+        h.persist(&app.store).await;
+    }
+
+    let app = App::for_tests(dir.path()).await;
+    assert!(
+        app.peek(&thread_id).is_none(),
+        "an idle waiting question is not resumed as a running turn"
+    );
+    let threads = app.all_thread_apis().await;
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0]["waiting_for_user"]["id"], "restart-question");
+    assert!(
+        threads[0]["waiting_for_user"]["action_token"].is_null(),
+        "the non-resident bootstrap path strips the token too"
+    );
+
+    let h = app.thread(&thread_id).await.unwrap();
+    app.answer_question(
+        h.clone(),
+        "restart-question",
+        "approve",
+        Some("restart-secret"),
+    )
+    .await
+    .unwrap();
+    assert!(wait_until(Duration::from_secs(30), || answered(&h, 1)).await);
+}
+
+#[tokio::test]
+async fn a_question_expires_without_a_click_and_the_timer_survives_restart() {
+    fn pending(id: &str) -> crate::store::PendingQuestion {
+        crate::store::PendingQuestion {
+            id: id.into(),
+            question: "Start VPN?".into(),
+            choices: vec![crate::store::QuestionChoice {
+                id: "approve".into(),
+                title: "Approve".into(),
+            }],
+            expires: ids::system_time_rfc3339(
+                std::time::SystemTime::now() + Duration::from_millis(100),
+            ),
+            action_token: "secret".into(),
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let thread_id;
+    {
+        let app = App::for_tests(dir.path()).await;
+        let chat = app.store.create_chat("c", "default").await.unwrap();
+        let h = app
+            .create_thread(&chat.id, Some("VPN".into()))
+            .await
+            .unwrap();
+        thread_id = h.id.clone();
+        let question = pending("short-lived");
+        app.schedule_question_expiry(h.id.clone(), question.id.clone(), question.expires.clone());
+        h.set_pending_for_tests(Some(question));
+        h.persist(&app.store).await;
+        assert!(
+            wait_until(Duration::from_secs(5), || {
+                h.meta().waiting_for_user.is_none()
+            })
+            .await
+        );
+        assert!(
+            h.queue().is_empty(),
+            "expiry is not an answer and starts no turn"
+        );
+    }
+
+    let app = App::for_tests(dir.path()).await;
+    let h = app.thread(&thread_id).await.unwrap();
+    h.set_pending_for_tests(Some(pending("expired-while-down")));
+    h.persist(&app.store).await;
+    drop(h);
+    drop(app);
+
+    // Startup sees the saved deadline and schedules it even though the thread was non-resident.
+    let app = App::for_tests(dir.path()).await;
+    let h = app.thread(&thread_id).await.unwrap();
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            h.meta().waiting_for_user.is_none()
+        })
+        .await
     );
 }

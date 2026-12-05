@@ -159,6 +159,21 @@ pub struct ThreadMeta {
     pub provider: Option<String>,
 }
 
+impl ThreadMeta {
+    /// Public thread metadata. The one-time push credential is persisted with the question but
+    /// must not appear in bootstrap, chat detail, snapshots, or events.
+    pub fn public_json(&self) -> Value {
+        let mut value = serde_json::to_value(self).unwrap_or(Value::Null);
+        if let Some(question) = value
+            .get_mut("waiting_for_user")
+            .and_then(Value::as_object_mut)
+        {
+            question.remove("action_token");
+        }
+        value
+    }
+}
+
 /// When a message sent to a busy agent enters the conversation.
 ///
 /// Two verbs, not three modes. There is no "wait until the agent is free" option,

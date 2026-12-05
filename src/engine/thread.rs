@@ -160,7 +160,7 @@ pub(crate) fn emit_status(inner: &mut Inner) {
 }
 
 pub(crate) fn meta_api(inner: &Inner) -> Value {
-    let mut v = serde_json::to_value(&inner.meta).unwrap_or(Value::Null);
+    let mut v = inner.meta.public_json();
     if let Some(obj) = v.as_object_mut() {
         obj.insert(
             "queue".into(),
@@ -172,13 +172,6 @@ pub(crate) fn meta_api(inner: &Inner) -> Value {
             json!(inner.blocks.last().map_or(0, |b| b.seq)),
         );
         obj.insert("phase".into(), json!(inner.phase));
-        // The one-time token authorizes a push action; it is not browser-readable metadata.
-        if let Some(question) = obj
-            .get_mut("waiting_for_user")
-            .and_then(Value::as_object_mut)
-        {
-            question.remove("action_token");
-        }
     }
     v
 }

@@ -381,6 +381,9 @@ impl App {
                 if meta.status == RUNNING || pending > 0 {
                     resume.push((meta.id.clone(), chat.id.clone()));
                 }
+                if let Some(question) = meta.waiting_for_user {
+                    self.schedule_question_expiry(meta.id.clone(), question.id, question.expires);
+                }
             }
         }
         for (thread_id, chat_id) in resume {

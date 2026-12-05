@@ -126,4 +126,48 @@ describe('the push-only service worker', () => {
     await event.waitUntil.mock.calls[0][0];
     expect(sw.clients.openWindow).toHaveBeenCalledWith('https://chat.example/t/t1');
   });
+
+  it('a losing device closes without opening, while a body click opens the thread', async () => {
+    const { handlers, sw } = worker();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 409 }));
+    const answered = {
+      action: 'approve',
+      notification: {
+        data: { url: '/t/t1', thread: 't1', question: 'q1', token: 'secret' },
+        close: vi.fn(),
+      },
+      waitUntil: vi.fn(),
+    };
+    handlers.notificationclick(answered);
+    await answered.waitUntil.mock.calls[0][0];
+    expect(answered.notification.close).toHaveBeenCalledOnce();
+    expect(sw.clients.openWindow).not.toHaveBeenCalled();
+
+    const body = {
+      action: '',
+      notification: {
+        data: { url: '/t/t1', thread: 't1', question: 'q1', token: 'secret' },
+        close: vi.fn(),
+      },
+      waitUntil: vi.fn(),
+    };
+    handlers.notificationclick(body);
+    await body.waitUntil.mock.calls[0][0];
+    expect(sw.clients.openWindow).toHaveBeenCalledWith('https://chat.example/t/t1');
+  });
+
+  it('a resolved replacement is silent and does not renotify', async () => {
+    const { handlers, sw } = worker();
+    const event = {
+      data: { json: () => ({ title: 'VPN', resolved: true }) },
+      waitUntil: vi.fn(),
+    };
+    handlers.push(event);
+    await event.waitUntil.mock.calls[0][0];
+    expect(sw.registration.showNotification.mock.calls[0][1]).toMatchObject({
+      silent: true,
+      renotify: false,
+      actions: [],
+    });
+  });
 });

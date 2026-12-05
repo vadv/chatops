@@ -15,21 +15,30 @@ self.addEventListener('push', (event) => {
   const supportsActions = 'actions' in self.Notification.prototype;
   const requested = supportsActions && Array.isArray(data.actions) ? data.actions : [];
   const maxActions = self.Notification.maxActions ?? requested.length;
+  const options = {
+    body: data.body || '',
+    tag: data.tag,
+    icon: '/icons/icon-192.png',
+    actions: requested.slice(0, maxActions),
+    silent: data.resolved === true,
+    renotify: false,
+    data: {
+      url: data.url || '/',
+      thread: data.thread,
+      question: data.question,
+      token: data.token,
+    },
+  };
   event.waitUntil(
-    self.registration.showNotification(data.title || 'chat', {
-      body: data.body || '',
-      tag: data.tag,
-      icon: '/icons/icon-192.png',
-      actions: requested.slice(0, maxActions),
-      silent: data.resolved === true,
-      renotify: false,
-      data: {
-        url: data.url || '/',
-        thread: data.thread,
-        question: data.question,
-        token: data.token,
-      },
-    }),
+    (async () => {
+      try {
+        await self.registration.showNotification(data.title || 'chat', options);
+      } catch {
+        // An action-bearing notification can be rejected even when feature detection was wrong.
+        // A visible plain fallback keeps the userVisibleOnly promise.
+        await self.registration.showNotification(data.title || 'chat', { ...options, actions: [] });
+      }
+    })(),
   );
 });
 
@@ -38,8 +47,12 @@ async function openThread(url) {
   const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
   const app = windows.find((client) => new URL(client.url).origin === target.origin);
   if (app) {
-    await app.navigate(target.href);
-    return app.focus();
+    try {
+      await app.navigate(target.href);
+      return await app.focus();
+    } catch {
+      // `includeUncontrolled` can return a client that cannot be navigated by this worker.
+    }
   }
   return self.clients.openWindow(target.href);
 }
@@ -53,12 +66,18 @@ async function answerFromPush(notification, action) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ question, choice: action, token }),
     });
+    if (response.status === 409 || response.status === 410) {
+      // Another device answered first, or the question expired. This is already resolved, not
+      // a reason to yank the operator into a chat they just acted on.
+      notification.close();
+      return;
+    }
     if (!response.ok) throw new Error(`answer failed: ${response.status}`);
     // The backend broadcasts the answer and sends the same-tag replacement to every browser.
     // Do not open a chat the operator explicitly answered without leaving the notification.
     notification.close();
   } catch {
-    // Offline, expired, already answered, or an mTLS failure: the thread is the safe fallback.
+    // Offline or an mTLS failure: the thread is the safe fallback.
     notification.close();
     await openThread(url);
   }
