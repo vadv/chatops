@@ -177,6 +177,8 @@ export interface ThreadMeta {
   updated: string;
   digest_upto: number;
   last_error: string | null;
+  /** Explicit wait_for_user question; absent during ordinary idle. */
+  waiting_for_user?: string | null;
   queue: Queued[];
   blocks: number;
   last_seq: number;

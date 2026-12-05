@@ -129,6 +129,10 @@ pub struct ThreadMeta {
     pub digest_upto: u64,
     #[serde(default)]
     pub last_error: Option<String>,
+    /// The explicit question from `wait_for_user`; absent during ordinary idle. Cleared when
+    /// the next turn starts, so it cannot survive the operator's answer into a later turn.
+    #[serde(default)]
+    pub waiting_for_user: Option<String>,
     /// Which named provider this thread talks to; None follows the service default. It lives
     /// with the thread so the next turn, and the next restart, ask the same server.
     #[serde(default)]
@@ -844,6 +848,7 @@ mod tests {
             updated: now,
             digest_upto: 0,
             last_error: None,
+            waiting_for_user: None,
             provider: None,
         };
         store.create_thread(&meta, "NONCE12345").await.unwrap();
@@ -998,6 +1003,7 @@ mod tests {
             updated: crate::ids::now_rfc3339(),
             digest_upto: 0,
             last_error: None,
+            waiting_for_user: None,
             provider: None,
         };
         store.create_thread(&meta, "nonce").await.unwrap();

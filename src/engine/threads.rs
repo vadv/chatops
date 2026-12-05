@@ -117,6 +117,7 @@ impl App {
             updated: now,
             digest_upto: 0,
             last_error: None,
+            waiting_for_user: None,
             provider: None,
         };
         self.store.create_thread(&meta, &ids::nonce()).await?;

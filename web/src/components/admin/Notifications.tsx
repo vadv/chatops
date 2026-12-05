@@ -57,7 +57,7 @@ export function Notifications() {
               ? 'Notifications are blocked in the browser or operating system.'
               : enabled
                 ? 'Enabled on this browser.'
-                : 'When a turn finishes or fails.'}
+                : 'When a turn finishes, fails, or needs your answer.'}
       </p>
       {status?.supported && !denied && (
         <div>

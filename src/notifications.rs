@@ -81,6 +81,7 @@ fn decode(value: &str) -> Result<Vec<u8>, base64::DecodeError> {
 /// is news worth pushing to another device.
 pub enum Completion {
     Finished,
+    Waiting(String),
     Failed(String),
 }
 
@@ -286,6 +287,10 @@ impl Notifications {
         };
         let body = match completion {
             Completion::Finished => "Finished".to_string(),
+            Completion::Waiting(question) => format!("Waiting for you: {question}")
+                .chars()
+                .take(240)
+                .collect(),
             Completion::Failed(error) => format!("Stopped with an error: {error}")
                 .chars()
                 .take(240)
@@ -446,6 +451,7 @@ mod tests {
             updated: ids::now_rfc3339(),
             digest_upto: 0,
             last_error: None,
+            waiting_for_user: None,
             provider: None,
         }
     }

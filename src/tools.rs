@@ -382,6 +382,31 @@ pub fn build() -> Registry {
     crate::web::register(&mut r);
     crate::sandbox::register(&mut r);
     crate::jobs::register(&mut r);
+    // Always available: asking for missing input is not a workspace operation and is just as
+    // necessary in plan mode. Appended last so every existing tool keeps its registration order.
+    r.register(
+        ToolSpec::new(
+            "wait_for_user",
+            "thread",
+            true,
+            "Ask the operator a question only when you cannot finish without their answer. Call \
+             it alone: it ends the turn and marks the thread as waiting. Do not use it for a \
+             rhetorical question or an ordinary final answer.",
+            obj(
+                &[(
+                    "question",
+                    "string",
+                    "The concrete question the operator must answer.",
+                )],
+                &["question"],
+            ),
+        )
+        .always(),
+        |_ctx, args| async move {
+            required(&args, "question")?;
+            Ok("The question is recorded. This turn is waiting for the operator.".into())
+        },
+    );
     r
 }
 
@@ -725,6 +750,7 @@ mod tests {
                 "thread_list",
                 "thread_search",
                 "thread_read",
+                "wait_for_user",
                 "workspace_list",
                 "workspace_read",
                 "workspace_write",
@@ -807,7 +833,7 @@ mod tests {
             categories: vec![],
         };
         // plan keeps the read-only tools and drops everything that changes things
-        assert_eq!(names(&act).len(), 35);
+        assert_eq!(names(&act).len(), 36);
         assert_eq!(
             names(&plan),
             vec![
@@ -829,6 +855,7 @@ mod tests {
                 "web_research",
                 "image_describe",
                 "lua",
+                "wait_for_user",
             ]
         );
         // a category withheld from the chat is gone entirely, whatever the mode — except
@@ -848,6 +875,7 @@ mod tests {
                 "web_research",
                 "image_describe",
                 "lua",
+                "wait_for_user",
             ]
         );
         let blind = Policy {
@@ -860,6 +888,7 @@ mod tests {
             "web_research",
             "image_describe",
             "lua",
+            "wait_for_user",
         ] {
             assert!(r.allows(&blind, name), "{name} is on without its category");
         }

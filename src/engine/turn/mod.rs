@@ -31,6 +31,10 @@ pub(crate) fn kick(app: Arc<App>, h: Arc<ThreadHandle>) {
                 Outcome::Done => {
                     completed = Some(crate::notifications::Completion::Finished);
                 }
+                Outcome::Waiting(question) => {
+                    completed = Some(crate::notifications::Completion::Waiting(question));
+                    // Continue: an answer that arrived during the tool call takes precedence.
+                }
                 // A message that cut the turn short takes the floor right after the cut
                 // it caused. A plain stop leaves the rest waiting, as before.
                 Outcome::Stopped(StopReason::Interrupt) => completed = None,
@@ -57,6 +61,9 @@ pub(crate) fn kick(app: Arc<App>, h: Arc<ThreadHandle>) {
 enum Outcome {
     /// The model gave a final answer; carry on with whatever is queued.
     Done,
+    /// The model explicitly asked for missing input. A queued answer may already be waiting,
+    /// so the outer loop gets to look before it tells anyone.
+    Waiting(String),
     Stopped(StopReason),
 
     Failed(String),
@@ -84,6 +91,7 @@ async fn run_turn(app: &Arc<App>, h: &Arc<ThreadHandle>) -> Outcome {
         inner.cancel = Some(cancel.clone());
         inner.meta.status = RUNNING.into();
         inner.meta.last_error = None;
+        inner.meta.waiting_for_user = None;
         inner.meta.updated = ids::now_rfc3339();
         emit_status(&mut inner);
     }
@@ -102,6 +110,10 @@ async fn run_turn(app: &Arc<App>, h: &Arc<ThreadHandle>) -> Outcome {
             inner.meta.status = IDLE.into();
         }
         inner.meta.updated = ids::now_rfc3339();
+        inner.meta.waiting_for_user = match &outcome {
+            Outcome::Waiting(question) => Some(question.clone()),
+            _ => None,
+        };
         if let Outcome::Failed(e) = &outcome {
             inner.meta.last_error = Some(e.clone());
         }
@@ -170,6 +182,14 @@ async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &Cancellation
         if step.calls.is_empty() {
             return Outcome::Done;
         }
+        let waiting = step
+            .calls
+            .iter()
+            .find(|call| call.name == "wait_for_user")
+            .and_then(|call| {
+                let args = transcript::parse_args(&call.args);
+                tools::arg(&args, "question").map(str::to_string)
+            });
         if let Err(e) = run_tools(app, h, step.calls, cancel).await {
             notice(
                 h,
@@ -182,6 +202,11 @@ async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &Cancellation
         }
         if cancel.is_cancelled() {
             return stop_outcome(h).await;
+        }
+        if let Some(question) = waiting {
+            // Do not send the tool result back into another model step: the tool is the turn's
+            // explicit endpoint. Its question, not punctuation in prose, is the waiting state.
+            return Outcome::Waiting(question);
         }
     }
 }

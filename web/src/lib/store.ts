@@ -4,6 +4,7 @@
 
 import { useSyncExternalStore } from 'react';
 import { api } from './api';
+import { notificationStatus } from './notifications';
 import { navigate } from './router';
 import { threadStores } from './thread';
 import { toast } from './toasts';
@@ -37,12 +38,20 @@ type Dated = { updated: string };
 const byNewest = (a: Dated, b: Dated) => b.updated.localeCompare(a.updated);
 
 /** A turn that ended while its thread was not on screen is worth a word. */
-function announceFinished(prev: ThreadMeta | undefined, next: ThreadMeta) {
+async function announceFinished(prev: ThreadMeta | undefined, next: ThreadMeta) {
   if (!prev || prev.status !== 'running' || next.status === 'running') return;
   if (next.status === 'closed' || location.pathname === `/t/${next.id}`) return;
+  // Web Push is the one completion signal for a subscribed browser. Keeping the toast too
+  // made the same finished turn arrive twice, once from SSE and once from the push service.
+  try {
+    if ((await notificationStatus()).subscribed) return;
+  } catch {
+    // If the worker cannot answer, the in-app signal is the safe fallback.
+  }
   const name = next.title || 'Untitled thread';
   const open = { label: 'Open', run: () => navigate(`/t/${next.id}`) };
-  if (next.last_error) toast(`“${name}” stopped with an error: ${next.last_error}`, 'error', open);
+  if (next.waiting_for_user) toast(`“${name}” asks: ${next.waiting_for_user}`, 'ok', open);
+  else if (next.last_error) toast(`“${name}” stopped with an error: ${next.last_error}`, 'error', open);
   else toast(`“${name}” finished`, 'ok', open);
 }
 
@@ -113,7 +122,7 @@ class Store {
       }
       case 'thread': {
         const next = event.data as ThreadMeta;
-        announceFinished(s.threads[next.id], next);
+        void announceFinished(s.threads[next.id], next);
         this.set({ threads: { ...s.threads, [next.id]: next } });
         break;
       }

@@ -358,7 +358,14 @@ export function ThreadView({ id }: { id: string }) {
         <div className="topbar-tools">
           {/* Left: what is going on and what the model may do. Middle: the one creation
               action, then this chat's instruments. Right: everything else in one menu. */}
-          <StatusInstrument running={running} closed={closed} phase={meta?.phase} since={state.runningSince} rate={state.rate} />
+          <StatusInstrument
+            running={running}
+            closed={closed}
+            waiting={Boolean(meta?.waiting_for_user)}
+            phase={meta?.phase}
+            since={state.runningSince}
+            rate={state.rate}
+          />
           {meta && chat && (
             <PolicyControl
               policy={policyOf(chat)}

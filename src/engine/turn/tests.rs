@@ -848,4 +848,40 @@ async fn a_finished_turn_pushes_once_but_an_operator_stop_does_not() {
         1,
         "the operator already knows about their own Stop"
     );
+
+    app.post_message(&h, "wait for user".into()).await.unwrap();
+    assert!(
+        wait_until(Duration::from_secs(30), || {
+            h.meta().waiting_for_user.is_some()
+        })
+        .await
+    );
+    assert_eq!(
+        h.meta().waiting_for_user.as_deref(),
+        Some("Which environment should I use?")
+    );
+    assert_eq!(
+        h.status(),
+        IDLE,
+        "waiting is an idle thread, not a new run state"
+    );
+    for _ in 0..100 {
+        if server.received_requests().await.unwrap().len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        server.received_requests().await.unwrap().len(),
+        2,
+        "the explicit wait_for_user call notified once, without another model step"
+    );
+
+    app.post_message(&h, "use staging".into()).await.unwrap();
+    assert!(wait_until(Duration::from_secs(30), || answered(&h, 2)).await);
+    assert_eq!(
+        h.meta().waiting_for_user,
+        None,
+        "the answer clears the question"
+    );
 }
