@@ -788,6 +788,40 @@
   color: var(--fg-3);
 }
 
+/* An explicit model question stays above the composer and mirrors the push actions. */
+.question-card {
+  width: calc(100% - 32px);
+  max-width: var(--content);
+  margin: 0 auto 10px;
+  padding: 13px 16px;
+  border: 1px solid var(--amber-line);
+  border-radius: var(--r-14);
+  background: var(--amber-soft);
+}
+
+.question-kicker {
+  margin-bottom: 5px;
+  color: var(--amber);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.question-text {
+  color: var(--fg-0);
+  font-size: 14px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.question-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
 /* ---- the queue: the operator's own words, waiting to be said ------------------------ */
 
 /* No frame of its own. The rows sit on the composer's own gradient, so the tray and the

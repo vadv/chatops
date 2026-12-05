@@ -23,7 +23,7 @@ use crate::{
     error::{ApiResult, AppError},
     ids,
     secrets::Key,
-    store::ThreadMeta,
+    store::{PendingQuestion, ThreadMeta},
 };
 
 /// A subscription is not worth showing hours after the work finished.
@@ -113,7 +113,12 @@ fn decode(value: &str) -> Result<Vec<u8>, base64::DecodeError> {
 /// is news worth pushing to another device.
 pub enum Completion {
     Finished,
-    Waiting(String),
+    Waiting(PendingQuestion),
+    /// Replace the question on every device, removing its buttons after an answer.
+    Resolved {
+        question_id: String,
+        answer: String,
+    },
     /// An explicit `notify(message)` tool call, independent of the turn's final outcome.
     Message(String),
     Failed(String),
@@ -312,6 +317,23 @@ impl Notifications {
         self.dispatch(thread, Completion::Message(message));
     }
 
+    /// Replace the actionable notification everywhere; `tag` is the question id, so the old
+    /// buttons disappear instead of lingering on another device.
+    pub fn question_answered(
+        self: &Arc<Self>,
+        thread: ThreadMeta,
+        question_id: String,
+        answer: String,
+    ) {
+        self.dispatch(
+            thread,
+            Completion::Resolved {
+                question_id,
+                answer,
+            },
+        );
+    }
+
     fn dispatch(self: &Arc<Self>, thread: ThreadMeta, completion: Completion) {
         let this = self.clone();
         tokio::spawn(async move {
@@ -334,6 +356,7 @@ impl Notifications {
             Completion::Failed(_) => events.failed,
             Completion::Waiting(_) => events.waiting,
             Completion::Message(_) => events.agent,
+            Completion::Resolved { .. } => events.waiting,
         };
         if subscriptions.is_empty() || !enabled {
             return Ok(());
@@ -347,14 +370,15 @@ impl Notifications {
         } else {
             thread.title.chars().take(160).collect()
         };
-        let tag = if matches!(&completion, Completion::Message(_)) {
-            format!("message:{}:{}", thread.id, ids::ulid())
-        } else {
-            format!("turn:{}:{}", thread.id, thread.updated)
+        let tag = match &completion {
+            Completion::Message(_) => format!("message:{}:{}", thread.id, ids::ulid()),
+            Completion::Waiting(question) => format!("question:{}", question.id),
+            Completion::Resolved { question_id, .. } => format!("question:{question_id}"),
+            _ => format!("turn:{}:{}", thread.id, thread.updated),
         };
-        let body = match completion {
+        let body = match &completion {
             Completion::Finished => "Finished".to_string(),
-            Completion::Waiting(question) => format!("Waiting for you: {question}")
+            Completion::Waiting(pending) => format!("Waiting for you: {}", pending.question)
                 .chars()
                 .take(240)
                 .collect(),
@@ -363,14 +387,34 @@ impl Notifications {
                 .chars()
                 .take(240)
                 .collect(),
+            Completion::Resolved { answer, .. } => {
+                format!("Answered: {answer}").chars().take(240).collect()
+            }
         };
-        let payload = json!({
+        let mut payload = json!({
             "title": title,
             "body": body,
             "tag": tag,
+            "thread": thread.id,
             "url": format!("/t/{}", thread.id),
-        })
-        .to_string();
+        });
+        if let Completion::Waiting(question) = &completion
+            && !question.choices.is_empty()
+        {
+            payload["question"] = json!(question.id);
+            payload["token"] = json!(question.action_token);
+            payload["actions"] = json!(
+                question
+                    .choices
+                    .iter()
+                    .map(|choice| { json!({ "action": choice.id, "title": choice.title }) })
+                    .collect::<Vec<_>>()
+            );
+        }
+        if matches!(&completion, Completion::Resolved { .. }) {
+            payload["resolved"] = json!(true);
+        }
+        let payload = payload.to_string();
 
         let requests = subscriptions.iter().map(|subscription| async {
             let result = self.send_one(pair, subscription, &payload).await;
@@ -494,6 +538,25 @@ mod tests {
         assert_eq!(public.len(), 65);
         assert_eq!(public[0], 4);
         assert_eq!(pair.to_bytes().len(), 32);
+    }
+
+    fn subscription_with_secret(
+        endpoint: String,
+    ) -> (Subscription, web_push_native::p256::SecretKey) {
+        use web_push_native::p256::elliptic_curve::{rand_core::OsRng, sec1::ToEncodedPoint};
+        let secret = web_push_native::p256::SecretKey::random(&mut OsRng);
+        let public = secret.public_key().to_encoded_point(false);
+        (
+            Subscription {
+                endpoint,
+                keys: SubscriptionKeys {
+                    p256dh: URL_SAFE_NO_PAD.encode(public.as_bytes()),
+                    auth: URL_SAFE_NO_PAD.encode([7u8; 16]),
+                },
+                created: String::new(),
+            },
+            secret,
+        )
     }
 
     fn subscription(endpoint: String) -> Subscription {
@@ -624,5 +687,73 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn an_actionable_push_decrypts_to_choices_and_its_resolution_removes_them() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(201))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let notifications = bed(dir.path());
+        let (subscription, secret) = subscription_with_secret(format!("{}/push", server.uri()));
+        notifications.subscribe(subscription).await.unwrap();
+        let pending = PendingQuestion {
+            id: "q1".into(),
+            question: "Start VPN?".into(),
+            choices: vec![crate::store::QuestionChoice {
+                id: "approve".into(),
+                title: "Approve".into(),
+            }],
+            expires: "2099-01-01T00:00:00.000Z".into(),
+            action_token: "question-secret".into(),
+        };
+        notifications
+            .send(thread(), Completion::Waiting(pending))
+            .await
+            .unwrap();
+        notifications
+            .send(
+                thread(),
+                Completion::Resolved {
+                    question_id: "q1".into(),
+                    answer: "Approve".into(),
+                },
+            )
+            .await
+            .unwrap();
+
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        let auth = Auth::clone_from_slice(&[7u8; 16]);
+        let question: Value = serde_json::from_slice(
+            &web_push_native::decrypt(requests[0].body.clone(), &secret, &auth).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(question["thread"], "01THREAD");
+        assert_eq!(question["question"], "q1");
+        assert_eq!(question["token"], "question-secret");
+        assert_eq!(question["actions"][0]["action"], "approve");
+        assert_eq!(question["tag"], "question:q1");
+
+        let resolved: Value = serde_json::from_slice(
+            &web_push_native::decrypt(requests[1].body.clone(), &secret, &auth).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(resolved["tag"], "question:q1");
+        assert_eq!(resolved["resolved"], true);
+        assert_eq!(resolved["body"], "Answered: Approve");
+        assert!(
+            resolved.get("actions").is_none(),
+            "the answered question has no buttons"
+        );
+        assert!(
+            resolved.get("token").is_none(),
+            "the one-time token is not sent again"
+        );
     }
 }

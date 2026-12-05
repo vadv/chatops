@@ -264,6 +264,101 @@ impl App {
         Ok(())
     }
 
+    /// Resolve one explicit question and put its answer into the normal message queue. The gate
+    /// makes two devices racing an Approve harmless: the second sees no pending question. The UI
+    /// route is access-key authenticated; the push route additionally requires the one-time token.
+    pub async fn answer_question(
+        self: &Arc<Self>,
+        h: Arc<ThreadHandle>,
+        question_id: &str,
+        choice_id: &str,
+        token: Option<&str>,
+    ) -> Result<Value, AppError> {
+        let _permit = h.gate.lock().await;
+        let answered = (|| -> Result<(String, String), AppError> {
+            let mut inner = h.lock();
+            let valid = inner
+                .meta
+                .waiting_for_user
+                .as_ref()
+                .filter(|pending| pending.id == question_id)
+                .cloned();
+            let Some(pending) = valid else {
+                return Err(AppError::conflict(
+                    "this question has already been answered",
+                ));
+            };
+            if let Some(token) = token
+                && !crate::auth::ct_eq(&pending.action_token, token)
+            {
+                return Err(AppError::unauthorized());
+            }
+            let expires = time::OffsetDateTime::parse(
+                &pending.expires,
+                &time::format_description::well_known::Rfc3339,
+            )
+            .map_err(|e| AppError::internal(format!("question expiry is invalid: {e}")))?;
+            if expires < time::OffsetDateTime::now_utc() {
+                inner.meta.waiting_for_user = None;
+                inner.meta.updated = ids::now_rfc3339();
+                emit_status(&mut inner);
+                return Err(AppError::new(
+                    axum::http::StatusCode::GONE,
+                    "expired",
+                    "this question expired; ask the agent again",
+                ));
+            }
+            let answer = pending
+                .choices
+                .iter()
+                .find(|choice| choice.id == choice_id)
+                .map(|choice| choice.title.clone())
+                .ok_or_else(|| AppError::bad_request("unknown choice for this question"))?;
+            Ok((pending.question.clone(), answer))
+        })();
+        let (question, answer) = match answered {
+            Ok(answer) => answer,
+            Err(error) => {
+                // Never hold the transcript mutex over async IO.
+                if error.status == axum::http::StatusCode::GONE {
+                    h.persist(&self.store).await;
+                    self.bus
+                        .send(json!({ "type": "thread", "data": h.meta_api() }));
+                    self.notifications.question_answered(
+                        h.meta(),
+                        question_id.to_string(),
+                        "Expired".into(),
+                    );
+                }
+                return Err(error);
+            }
+        };
+
+        // Persist the answer before clearing the question. If the process dies between the two
+        // writes, startup still resumes the queued answer and the next turn clears the pending
+        // state; the reverse order could lose the operator's decision.
+        self.post_message(&h, format!("Answer to “{question}”: {answer}"))
+            .await?;
+        {
+            let mut inner = h.lock();
+            if inner
+                .meta
+                .waiting_for_user
+                .as_ref()
+                .is_some_and(|pending| pending.id == question_id)
+            {
+                inner.meta.waiting_for_user = None;
+            }
+            inner.meta.updated = ids::now_rfc3339();
+            emit_status(&mut inner);
+        }
+        h.persist(&self.store).await;
+        self.bus
+            .send(json!({ "type": "thread", "data": h.meta_api() }));
+        self.notifications
+            .question_answered(h.meta(), question_id.to_string(), answer.clone());
+        Ok(json!({ "answered": true, "choice": answer }))
+    }
     /// Ask the running turn to stop at the first opportunity.
     pub fn stop(&self, h: &ThreadHandle) {
         h.request_stop(super::thread::StopReason::User);

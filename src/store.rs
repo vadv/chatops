@@ -115,6 +115,26 @@ impl ToolPolicy {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionChoice {
+    /// Stable wire id used by the notification button; the operator sees `title`.
+    pub id: String,
+    pub title: String,
+}
+
+/// A question that blocks the agent until the operator answers. The action token is persisted
+/// with the thread so a push still works after a restart, but `meta_api` removes it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingQuestion {
+    pub id: String,
+    pub question: String,
+    #[serde(default)]
+    pub choices: Vec<QuestionChoice>,
+    pub expires: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub action_token: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ThreadMeta {
     pub id: String,
@@ -132,7 +152,7 @@ pub struct ThreadMeta {
     /// The explicit question from `wait_for_user`; absent during ordinary idle. Cleared when
     /// the next turn starts, so it cannot survive the operator's answer into a later turn.
     #[serde(default)]
-    pub waiting_for_user: Option<String>,
+    pub waiting_for_user: Option<PendingQuestion>,
     /// Which named provider this thread talks to; None follows the service default. It lives
     /// with the thread so the next turn, and the next restart, ask the same server.
     #[serde(default)]

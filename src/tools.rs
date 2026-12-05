@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     engine::{App, ThreadHandle},
-    store::ToolPolicy as Policy,
+    store::{QuestionChoice, ToolPolicy as Policy},
     transcript::{Block, Kind},
 };
 
@@ -392,18 +392,34 @@ pub fn build() -> Registry {
             "Ask the operator a question only when you cannot finish without their answer. Call \
              it alone: it ends the turn and marks the thread as waiting. Do not use it for a \
              rhetorical question or an ordinary final answer.",
-            obj(
-                &[(
-                    "question",
-                    "string",
-                    "The concrete question the operator must answer.",
-                )],
-                &["question"],
-            ),
+            {
+                let mut parameters = obj(
+                    &[(
+                        "question",
+                        "string",
+                        "The concrete question the operator must answer.",
+                    )],
+                    &["question"],
+                );
+                parameters["properties"]["choices"] = json!({
+                    "type": "array",
+                    "description": "Optional response buttons. Use 1–4 short, distinct choices.",
+                    "maxItems": 4,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string", "description": "Stable ASCII id: letters, digits, - or _."},
+                            "title": {"type": "string", "description": "Short label the operator sees."}
+                        },
+                        "required": ["id", "title"]
+                    }
+                });
+                parameters
+            }
         )
         .always(),
         |_ctx, args| async move {
-            required(&args, "question")?;
+            wait_question(&args)?;
             Ok("The question is recorded. This turn is waiting for the operator.".into())
         },
     );
@@ -461,6 +477,48 @@ pub(crate) fn arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
 
 pub(crate) fn required<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
     arg(args, key).ok_or_else(|| format!("argument `{key}` is required"))
+}
+
+/// Validate the explicit question and its optional buttons once, for both the tool handler and
+/// the engine. An invalid choice must produce a tool error and another model step, never a
+/// pending question whose button cannot be answered.
+pub(crate) fn wait_question(args: &Value) -> Result<(String, Vec<QuestionChoice>), String> {
+    let question = required(args, "question")?.to_string();
+    if question.chars().count() > 1_000 {
+        return Err("argument `question` is over 1000 characters".into());
+    }
+    let raw = match args.get("choices") {
+        None | Some(Value::Null) => return Ok((question, Vec::new())),
+        Some(value) => value
+            .as_array()
+            .ok_or_else(|| "argument `choices` must be an array".to_string())?,
+    };
+    if raw.len() > 4 {
+        return Err("at most four choices can be shown".into());
+    }
+    let mut choices = Vec::new();
+    for value in raw {
+        let id = required(value, "id")?;
+        let title = required(value, "title")?;
+        if id.len() > 40
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        {
+            return Err("a choice id needs only ASCII letters, digits, - or _ (40 at most)".into());
+        }
+        if title.chars().count() > 80 {
+            return Err("a choice title is over 80 characters".into());
+        }
+        if choices.iter().any(|old: &QuestionChoice| old.id == id) {
+            return Err(format!("choice id `{id}` is listed twice"));
+        }
+        choices.push(QuestionChoice {
+            id: id.to_string(),
+            title: title.to_string(),
+        });
+    }
+    Ok((question, choices))
 }
 
 fn regex(query: &str) -> Result<regex::Regex, String> {
@@ -994,5 +1052,41 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("not available"), "{err}");
+    }
+
+    #[test]
+    fn a_question_choice_has_a_unique_safe_action_id() {
+        let (question, choices) = wait_question(&json!({
+            "question": "Start VPN?",
+            "choices": [
+                { "id": "approve", "title": "Approve" },
+                { "id": "deny", "title": "Deny" }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(question, "Start VPN?");
+        assert_eq!(choices.len(), 2);
+        assert_eq!(choices[0].id, "approve");
+
+        let duplicate = wait_question(&json!({
+            "question": "Start VPN?",
+            "choices": [
+                { "id": "same", "title": "One" },
+                { "id": "same", "title": "Two" }
+            ]
+        }));
+        assert!(duplicate.is_err(), "two buttons cannot share one action");
+        let unsafe_id = wait_question(&json!({
+            "question": "Start VPN?",
+            "choices": [{ "id": "approve?", "title": "Approve" }]
+        }));
+        assert!(unsafe_id.is_err());
+        let too_many = wait_question(&json!({
+            "question": "Pick one",
+            "choices": (0..5)
+                .map(|i| json!({ "id": format!("choice-{i}"), "title": "Choice" }))
+                .collect::<Vec<_>>()
+        }));
+        assert!(too_many.is_err());
     }
 }

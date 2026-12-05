@@ -171,6 +171,12 @@ export interface ScheduleInfo {
 }
 
 export type ThreadStatus = 'idle' | 'running' | 'closed';
+export interface PendingQuestion {
+  id: string;
+  question: string;
+  choices: { id: string; title: string }[];
+  expires: string;
+}
 
 export interface ThreadMeta {
   id: string;
@@ -186,7 +192,7 @@ export interface ThreadMeta {
   digest_upto: number;
   last_error: string | null;
   /** Explicit wait_for_user question; absent during ordinary idle. */
-  waiting_for_user?: string | null;
+  waiting_for_user?: PendingQuestion | null;
   queue: Queued[];
   blocks: number;
   last_seq: number;

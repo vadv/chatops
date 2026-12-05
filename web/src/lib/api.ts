@@ -208,6 +208,8 @@ export const api = {
       `/threads/${id}/messages`,
       attachments.length ? { text, attachments, when } : { text, when },
     ),
+  answerQuestion: (id: string, question: string, choice: string) =>
+    call<{ answered: boolean; choice: string }>('POST', `/threads/${id}/answer`, { question, choice }),
   digest: (id: string) => call<{ upto: number; text: string }>('GET', `/threads/${id}/digest`),
   context: (id: string) => call<ContextReport>('GET', `/threads/${id}/context`),
   /** Shells the service keeps in the chat's containers. */

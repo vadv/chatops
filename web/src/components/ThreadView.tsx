@@ -50,6 +50,7 @@ import { QueueCard } from './thread/QueueCard';
 
 import { EmptyThread } from './thread/EmptyThread';
 import { DigestChip, StatusInstrument } from './thread/Instruments';
+import { PendingQuestionCard } from './thread/PendingQuestion';
 import { Button, Empty, Hamburger, InlineRename, Menu, Modal, PolicyControl, Spinner, policyOf } from './ui';
 
 const RETRYABLE = new Set(['error', 'stopped', 'interrupted']);
@@ -577,6 +578,7 @@ export function ThreadView({ id }: { id: string }) {
                 .catch((err) => toast(messageOf(err), 'error'));
             }}
           />
+          {meta?.waiting_for_user && <PendingQuestionCard thread={id} pending={meta.waiting_for_user} />}
 
           {!closed && (
             <Composer

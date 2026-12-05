@@ -63,7 +63,7 @@ enum Outcome {
     Done,
     /// The model explicitly asked for missing input. A queued answer may already be waiting,
     /// so the outer loop gets to look before it tells anyone.
-    Waiting(String),
+    Waiting(crate::store::PendingQuestion),
     Stopped(StopReason),
 
     Failed(String),
@@ -188,7 +188,17 @@ async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &Cancellation
             .find(|call| call.name == "wait_for_user")
             .and_then(|call| {
                 let args = transcript::parse_args(&call.args);
-                tools::arg(&args, "question").map(str::to_string)
+                tools::wait_question(&args).ok().map(|(question, choices)| {
+                    crate::store::PendingQuestion {
+                        id: ids::ulid(),
+                        question,
+                        choices,
+                        expires: ids::system_time_rfc3339(
+                            std::time::SystemTime::now() + Duration::from_secs(60 * 60),
+                        ),
+                        action_token: ids::random(40),
+                    }
+                })
             });
         if let Err(e) = run_tools(app, h, step.calls, cancel).await {
             notice(

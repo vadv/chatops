@@ -857,7 +857,10 @@ async fn a_finished_turn_pushes_once_but_an_operator_stop_does_not() {
         .await
     );
     assert_eq!(
-        h.meta().waiting_for_user.as_deref(),
+        h.meta()
+            .waiting_for_user
+            .as_ref()
+            .map(|pending| pending.question.as_str()),
         Some("Which environment should I use?")
     );
     assert_eq!(
@@ -914,5 +917,106 @@ async fn a_finished_turn_pushes_once_but_an_operator_stop_does_not() {
         server.received_requests().await.unwrap().len(),
         4,
         "Agent message is on; the disabled Finished event stayed silent"
+    );
+}
+
+#[tokio::test]
+async fn a_question_answer_is_single_use_and_resumes_without_escalating_plan_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests(dir.path()).await;
+    let chat = app.store.create_chat("c", "default").await.unwrap();
+    let h = app
+        .create_thread(&chat.id, Some("VPN".into()))
+        .await
+        .unwrap();
+    let pending = crate::store::PendingQuestion {
+        id: "question-1".into(),
+        question: "Start the VPN client?".into(),
+        choices: vec![
+            crate::store::QuestionChoice {
+                id: "approve".into(),
+                title: "Approve".into(),
+            },
+            crate::store::QuestionChoice {
+                id: "deny".into(),
+                title: "Deny".into(),
+            },
+        ],
+        expires: ids::system_time_rfc3339(std::time::SystemTime::now() + Duration::from_secs(3600)),
+        action_token: "one-question-secret".into(),
+    };
+    h.set_pending_for_tests(Some(pending.clone()));
+    assert!(
+        h.meta_api()["waiting_for_user"]["action_token"].is_null(),
+        "the push credential is not browser-readable thread metadata"
+    );
+
+    let error = app
+        .clone()
+        .answer_question(h.clone(), "question-1", "approve", Some("wrong"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.status, axum::http::StatusCode::UNAUTHORIZED);
+    assert!(h.queue().is_empty());
+
+    // Two devices can race the same button. The gate admits one answer and the other sees the
+    // resolved question; no duplicate user message and no duplicate turn can result.
+    let first_app = app.clone();
+    let second_app = app.clone();
+    let (first, second) = futures::join!(
+        first_app.answer_question(
+            h.clone(),
+            "question-1",
+            "approve",
+            Some("one-question-secret")
+        ),
+        second_app.answer_question(
+            h.clone(),
+            "question-1",
+            "approve",
+            Some("one-question-secret")
+        )
+    );
+    assert_eq!(
+        [first, second]
+            .iter()
+            .filter(|result| result.is_ok())
+            .count(),
+        1
+    );
+    assert!(wait_until(Duration::from_secs(30), || answered(&h, 1)).await);
+    assert_eq!(h.meta().waiting_for_user, None);
+    assert!(
+        h.blocks().iter().any(|b| {
+            b.kind == Kind::User && b.text == "Answer to “Start the VPN client?”: Approve"
+        }),
+        "the model gets an explicit answer in the transcript"
+    );
+    let stored = app.store.read_chat_meta(&chat.id).await.unwrap();
+    assert_eq!(
+        stored.mode,
+        crate::store::MODE_PLAN,
+        "approval did not escalate tools"
+    );
+
+    h.set_pending_for_tests(Some(crate::store::PendingQuestion {
+        id: "expired-question".into(),
+        expires: "2000-01-01T00:00:00.000Z".into(),
+        ..pending
+    }));
+    let error = app
+        .answer_question(
+            h.clone(),
+            "expired-question",
+            "approve",
+            Some("one-question-secret"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.status, axum::http::StatusCode::GONE);
+    assert_eq!(h.meta().waiting_for_user, None);
+    assert!(
+        answered(&h, 1),
+        "an expired answer did not start another turn"
     );
 }

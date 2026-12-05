@@ -141,6 +141,11 @@ impl ThreadHandle {
         inner.meta.status = status.to_string();
         emit_status(&mut inner);
     }
+
+    #[cfg(test)]
+    pub fn set_pending_for_tests(&self, pending: Option<crate::store::PendingQuestion>) {
+        self.lock().meta.waiting_for_user = pending;
+    }
 }
 
 pub(crate) fn emit(inner: &mut Inner, kind: &'static str, data: Value) {
@@ -167,6 +172,13 @@ pub(crate) fn meta_api(inner: &Inner) -> Value {
             json!(inner.blocks.last().map_or(0, |b| b.seq)),
         );
         obj.insert("phase".into(), json!(inner.phase));
+        // The one-time token authorizes a push action; it is not browser-readable metadata.
+        if let Some(question) = obj
+            .get_mut("waiting_for_user")
+            .and_then(Value::as_object_mut)
+        {
+            question.remove("action_token");
+        }
     }
     v
 }

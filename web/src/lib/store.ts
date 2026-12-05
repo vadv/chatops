@@ -50,7 +50,7 @@ async function announceFinished(prev: ThreadMeta | undefined, next: ThreadMeta) 
   }
   const name = next.title || 'Untitled thread';
   const open = { label: 'Open', run: () => navigate(`/t/${next.id}`) };
-  if (next.waiting_for_user) toast(`“${name}” asks: ${next.waiting_for_user}`, 'ok', open);
+  if (next.waiting_for_user) toast(`“${name}” asks: ${next.waiting_for_user.question}`, 'ok', open);
   else if (next.last_error) toast(`“${name}” stopped with an error: ${next.last_error}`, 'error', open);
   else toast(`“${name}” finished`, 'ok', open);
 }

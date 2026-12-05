@@ -33,7 +33,12 @@ const finished = (waiting: string | null = null) => {
   store.state = { ...store.state, threads: { t1: previous } };
   store.apply({
     type: 'thread',
-    data: { ...previous, status: 'idle', waiting_for_user: waiting, last_error: null },
+    data: {
+      ...previous,
+      status: 'idle',
+      waiting_for_user: waiting ? { id: 'q1', question: waiting, choices: [], expires: '2099-01-01T00:00:00.000Z' } : null,
+      last_error: null,
+    },
   });
 };
 
