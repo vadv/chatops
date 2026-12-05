@@ -6,10 +6,22 @@ use axum::{Json, extract::State, http::StatusCode};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::{engine::App, error::ApiResult, notifications::Subscription};
+use crate::{
+    engine::App,
+    error::ApiResult,
+    notifications::{NotificationEvents, Subscription},
+};
 
 pub async fn config(State(app): State<Arc<App>>) -> Json<Value> {
-    Json(app.notifications.public_json())
+    Json(app.notifications.public_json().await)
+}
+
+pub async fn configure(
+    State(app): State<Arc<App>>,
+    Json(events): Json<NotificationEvents>,
+) -> ApiResult<StatusCode> {
+    app.notifications.set_events(events).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn subscribe(

@@ -36,7 +36,10 @@ pub fn router(app: Arc<App>) -> Router {
     let api = Router::new()
         .route("/bootstrap", get(admin::bootstrap))
         .route("/tools", get(admin::tools))
-        .route("/notifications", get(notifications::config))
+        .route(
+            "/notifications",
+            get(notifications::config).put(notifications::configure),
+        )
         .route(
             "/notifications/subscription",
             put(notifications::subscribe).delete(notifications::unsubscribe),

@@ -383,7 +383,7 @@ pub fn build() -> Registry {
     crate::sandbox::register(&mut r);
     crate::jobs::register(&mut r);
     // Always available: asking for missing input is not a workspace operation and is just as
-    // necessary in plan mode. Appended last so every existing tool keeps its registration order.
+    // necessary in plan mode. Appended after the existing tools to keep their order.
     r.register(
         ToolSpec::new(
             "wait_for_user",
@@ -405,6 +405,34 @@ pub fn build() -> Registry {
         |_ctx, args| async move {
             required(&args, "question")?;
             Ok("The question is recorded. This turn is waiting for the operator.".into())
+        },
+    );
+    r.register(
+        ToolSpec::new(
+            "notify",
+            "thread",
+            true,
+            "Send an immediate system notification to the operator. Use only for an important \
+             result that needs attention, never for routine progress or instead of a final answer.",
+            obj(
+                &[(
+                    "message",
+                    "string",
+                    "The short, concrete message worth interrupting for.",
+                )],
+                &["message"],
+            ),
+        )
+        .always(),
+        |ctx, args| async move {
+            let message = required(&args, "message")?.to_string();
+            let h = ctx
+                .app
+                .thread(&ctx.thread_id)
+                .await
+                .map_err(|e| e.message)?;
+            ctx.app.notifications.notify(h.meta(), message);
+            Ok("The notification was handed to browsers with Agent message enabled.".into())
         },
     );
     r
@@ -751,6 +779,7 @@ mod tests {
                 "thread_search",
                 "thread_read",
                 "wait_for_user",
+                "notify",
                 "workspace_list",
                 "workspace_read",
                 "workspace_write",
@@ -833,7 +862,7 @@ mod tests {
             categories: vec![],
         };
         // plan keeps the read-only tools and drops everything that changes things
-        assert_eq!(names(&act).len(), 36);
+        assert_eq!(names(&act).len(), 37);
         assert_eq!(
             names(&plan),
             vec![
@@ -856,6 +885,7 @@ mod tests {
                 "image_describe",
                 "lua",
                 "wait_for_user",
+                "notify",
             ]
         );
         // a category withheld from the chat is gone entirely, whatever the mode — except
@@ -876,6 +906,7 @@ mod tests {
                 "image_describe",
                 "lua",
                 "wait_for_user",
+                "notify",
             ]
         );
         let blind = Policy {
@@ -889,6 +920,7 @@ mod tests {
             "image_describe",
             "lua",
             "wait_for_user",
+            "notify",
         ] {
             assert!(r.allows(&blind, name), "{name} is on without its category");
         }

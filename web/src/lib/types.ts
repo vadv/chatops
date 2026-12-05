@@ -43,10 +43,18 @@ export interface ProviderConfig {
   providers: Provider[];
 }
 
+export interface NotificationEventSettings {
+  finished: boolean;
+  failed: boolean;
+  waiting: boolean;
+  agent: boolean;
+}
+
 export interface PushConfig {
   available: boolean;
   public_key: string | null;
   error: string | null;
+  events: NotificationEventSettings;
 }
 
 /** The browser's PushSubscription.toJSON(), with no expiration metadata needed here. */

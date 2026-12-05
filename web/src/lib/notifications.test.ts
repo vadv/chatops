@@ -53,7 +53,12 @@ beforeEach(() => {
   vi.stubGlobal('navigator', { serviceWorker });
   vi.stubGlobal('PushManager', {});
   vi.stubGlobal('Notification', { permission: 'granted', requestPermission: vi.fn().mockResolvedValue('granted') });
-  config.pushConfig.mockResolvedValue({ available: true, public_key: 'AQID', error: null });
+  config.pushConfig.mockResolvedValue({
+    available: true,
+    public_key: 'AQID',
+    error: null,
+    events: { finished: true, failed: true, waiting: true, agent: true },
+  });
   config.subscribePush.mockImplementation(() => Promise.resolve());
   config.unsubscribePush.mockImplementation(() => Promise.resolve());
 });

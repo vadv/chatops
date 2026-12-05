@@ -884,4 +884,35 @@ async fn a_finished_turn_pushes_once_but_an_operator_stop_does_not() {
         None,
         "the answer clears the question"
     );
+
+    // The explicit agent tool is independent of routine completion spam: with Finished off,
+    // notify(message) still goes out, and the final answer does not add another push.
+    for _ in 0..100 {
+        if server.received_requests().await.unwrap().len() == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 3);
+    app.notifications
+        .set_events(crate::notifications::NotificationEvents {
+            finished: false,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    app.post_message(&h, "notify user".into()).await.unwrap();
+    assert!(wait_until(Duration::from_secs(30), || answered(&h, 3)).await);
+    for _ in 0..100 {
+        if server.received_requests().await.unwrap().len() == 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        server.received_requests().await.unwrap().len(),
+        4,
+        "Agent message is on; the disabled Finished event stayed silent"
+    );
 }

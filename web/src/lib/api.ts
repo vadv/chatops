@@ -18,6 +18,7 @@ import type {
   ScheduleInfo,
   ProviderConfig,
   PushConfig,
+  NotificationEventSettings,
   ThreadMeta,
   ThreadPage,
   ToolPolicy,
@@ -90,6 +91,7 @@ async function call<T>(method: string, path: string, body?: unknown, plain = fal
 export const api = {
   bootstrap: () => call<Bootstrap>('GET', '/bootstrap'),
   pushConfig: () => call<PushConfig>('GET', '/notifications'),
+  savePushEvents: (events: NotificationEventSettings) => call<void>('PUT', '/notifications', events),
   subscribePush: (subscription: BrowserPushSubscription) => call<void>('PUT', '/notifications/subscription', subscription),
   unsubscribePush: (endpoint: string) => call<void>('DELETE', '/notifications/subscription', { endpoint }),
   /** The saved providers. A key never comes back: a row carries `key_hint` in its place. */

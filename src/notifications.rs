@@ -48,11 +48,42 @@ pub struct Subscription {
     pub created: String,
 }
 
+/// Which events the operator wants, shared by every subscribed browser. Enabling a browser and
+/// choosing the events are deliberately separate settings.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct NotificationEvents {
+    #[serde(default = "enabled")]
+    pub finished: bool,
+    #[serde(default = "enabled")]
+    pub failed: bool,
+    #[serde(default = "enabled")]
+    pub waiting: bool,
+    #[serde(default = "enabled")]
+    pub agent: bool,
+}
+
+fn enabled() -> bool {
+    true
+}
+
+impl Default for NotificationEvents {
+    fn default() -> Self {
+        Self {
+            finished: true,
+            failed: true,
+            waiting: true,
+            agent: true,
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct PushFile {
     vapid_private: String,
     #[serde(default)]
     subscriptions: Vec<Subscription>,
+    #[serde(default)]
+    events: NotificationEvents,
 }
 
 impl PushFile {
@@ -61,6 +92,7 @@ impl PushFile {
         Self {
             vapid_private: URL_SAFE_NO_PAD.encode(pair.to_bytes()),
             subscriptions: Vec::new(),
+            events: NotificationEvents::default(),
         }
     }
 
@@ -82,6 +114,8 @@ fn decode(value: &str) -> Result<Vec<u8>, base64::DecodeError> {
 pub enum Completion {
     Finished,
     Waiting(String),
+    /// An explicit `notify(message)` tool call, independent of the turn's final outcome.
+    Message(String),
     Failed(String),
 }
 
@@ -162,12 +196,22 @@ impl Notifications {
         }
     }
 
-    pub fn public_json(&self) -> Value {
+    pub async fn public_json(&self) -> Value {
         json!({
             "available": self.load_error.is_none(),
             "public_key": self.public_key,
             "error": self.load_error,
+            "events": self.state.read().await.events,
         })
+    }
+
+    pub async fn set_events(&self, events: NotificationEvents) -> ApiResult<()> {
+        self.ready()?;
+        self.mutate(|state| {
+            state.events = events;
+            Ok(())
+        })
+        .await
     }
 
     fn ready(&self) -> ApiResult<()> {
@@ -260,6 +304,15 @@ impl Notifications {
     /// Send after the thread has really become idle. The detached caller does not wait for push
     /// services, and a push outage never changes the turn's outcome.
     pub fn completed(self: &Arc<Self>, thread: ThreadMeta, completion: Completion) {
+        self.dispatch(thread, completion);
+    }
+
+    /// An explicit agent message goes out immediately, while its turn may still be running.
+    pub fn notify(self: &Arc<Self>, thread: ThreadMeta, message: String) {
+        self.dispatch(thread, Completion::Message(message));
+    }
+
+    fn dispatch(self: &Arc<Self>, thread: ThreadMeta, completion: Completion) {
         let this = self.clone();
         tokio::spawn(async move {
             if let Err(error) = this.send(thread, completion).await {
@@ -272,8 +325,17 @@ impl Notifications {
         if self.load_error.is_some() {
             return Ok(());
         }
-        let subscriptions = self.state.read().await.subscriptions.clone();
-        if subscriptions.is_empty() {
+        let (subscriptions, events) = {
+            let state = self.state.read().await;
+            (state.subscriptions.clone(), state.events)
+        };
+        let enabled = match &completion {
+            Completion::Finished => events.finished,
+            Completion::Failed(_) => events.failed,
+            Completion::Waiting(_) => events.waiting,
+            Completion::Message(_) => events.agent,
+        };
+        if subscriptions.is_empty() || !enabled {
             return Ok(());
         }
         let pair = self
@@ -285,12 +347,18 @@ impl Notifications {
         } else {
             thread.title.chars().take(160).collect()
         };
+        let tag = if matches!(&completion, Completion::Message(_)) {
+            format!("message:{}:{}", thread.id, ids::ulid())
+        } else {
+            format!("turn:{}:{}", thread.id, thread.updated)
+        };
         let body = match completion {
             Completion::Finished => "Finished".to_string(),
             Completion::Waiting(question) => format!("Waiting for you: {question}")
                 .chars()
                 .take(240)
                 .collect(),
+            Completion::Message(message) => message.chars().take(240).collect(),
             Completion::Failed(error) => format!("Stopped with an error: {error}")
                 .chars()
                 .take(240)
@@ -299,7 +367,7 @@ impl Notifications {
         let payload = json!({
             "title": title,
             "body": body,
-            "tag": format!("turn:{}:{}", thread.id, thread.updated),
+            "tag": tag,
             "url": format!("/t/{}", thread.id),
         })
         .to_string();
