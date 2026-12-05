@@ -12,6 +12,9 @@ pub(crate) fn kick(app: Arc<App>, h: Arc<ThreadHandle>) {
         if h.status() == CLOSED {
             return;
         }
+        // Notify once, when the queue has really run out. A Done followed by another queued
+        // message is not the end of the agent's work from the operator's point of view.
+        let mut completed = None;
         loop {
             // Everything waiting starts one turn together. Taking one at a time meant
             // that a thread coming back after a restart with three undelivered messages
@@ -20,19 +23,34 @@ pub(crate) fn kick(app: Arc<App>, h: Arc<ThreadHandle>) {
             if items.is_empty() {
                 break;
             }
-            if deliver(&app, &h, items).await.is_err() {
+            if let Err(error) = deliver(&app, &h, items).await {
+                completed = Some(crate::notifications::Completion::Failed(error.message));
                 break;
             }
             match run_turn(&app, &h).await {
-                Outcome::Done => {}
+                Outcome::Done => {
+                    completed = Some(crate::notifications::Completion::Finished);
+                }
                 // A message that cut the turn short takes the floor right after the cut
                 // it caused. A plain stop leaves the rest waiting, as before.
-                Outcome::Stopped(StopReason::Interrupt) => {}
-                Outcome::Stopped(StopReason::User) | Outcome::Failed(_) => break,
+                Outcome::Stopped(StopReason::Interrupt) => completed = None,
+                Outcome::Stopped(StopReason::User) => {
+                    completed = None;
+                    break;
+                }
+                Outcome::Failed(error) => {
+                    completed = Some(crate::notifications::Completion::Failed(error));
+                    break;
+                }
             }
         }
         app.bus
             .send(json!({ "type": "thread", "data": h.meta_api() }));
+        if h.status() != CLOSED
+            && let Some(completion) = completed
+        {
+            app.notifications.completed(h.meta(), completion);
+        }
     });
 }
 

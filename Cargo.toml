@@ -9,6 +9,7 @@ license = "MIT"
 tokio = { version = "1", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 tokio-util = "0.7"
+http = "1"
 futures = "0.3"
 async-trait = "0.1"
 bytes = "1"
@@ -36,6 +37,7 @@ tantivy = "0.27"
 frostem = { version = "1", features = ["english", "russian"] }
 imagesize = "0.15.0"
 mlua = { version = "0.12.3", features = ["lua54", "vendored"] }
+web-push-native = "0.5"
 
 md5 = "0.8"
 

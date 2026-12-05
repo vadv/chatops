@@ -43,6 +43,18 @@ export interface ProviderConfig {
   providers: Provider[];
 }
 
+export interface PushConfig {
+  available: boolean;
+  public_key: string | null;
+  error: string | null;
+}
+
+/** The browser's PushSubscription.toJSON(), with no expiration metadata needed here. */
+export interface BrowserPushSubscription {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+}
+
 /** `plan`: the model may only use read-only tools. `act`: every tool the chat has. */
 export type ChatMode = 'plan' | 'act';
 

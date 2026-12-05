@@ -786,3 +786,66 @@ async fn plan_mode_leaves_the_model_read_only() {
     assert!(wait_until(Duration::from_secs(30), || answered(&h, 2)).await);
     assert_eq!(app.store.list_memory(&chat.id).await.unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn a_finished_turn_pushes_once_but_an_operator_stop_does_not() {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    use web_push_native::jwt_simple::algorithms::{ECDSAP256PublicKeyLike, ES256KeyPair};
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(201))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests(dir.path()).await;
+    let pair = ES256KeyPair::generate();
+    app.notifications
+        .subscribe(crate::notifications::Subscription {
+            endpoint: format!("{}/push", server.uri()),
+            keys: crate::notifications::SubscriptionKeys {
+                p256dh: URL_SAFE_NO_PAD
+                    .encode(pair.public_key().public_key().to_bytes_uncompressed()),
+                auth: URL_SAFE_NO_PAD.encode([3u8; 16]),
+            },
+            created: String::new(),
+        })
+        .await
+        .unwrap();
+    let chat = app.store.create_chat("c", "default").await.unwrap();
+    let h = app
+        .create_thread(&chat.id, Some("Deploy".into()))
+        .await
+        .unwrap();
+
+    app.post_message(&h, "hello".into()).await.unwrap();
+    assert!(wait_until(Duration::from_secs(30), || answered(&h, 1)).await);
+    for _ in 0..100 {
+        if !server.received_requests().await.unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+
+    app.post_message(&h, "long running please".into())
+        .await
+        .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(30), || {
+            h.blocks()
+                .iter()
+                .any(|b| b.kind == Kind::Assistant && !b.complete)
+        })
+        .await
+    );
+    app.stop(&h);
+    assert!(wait_until(Duration::from_secs(10), || h.status() == IDLE).await);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        server.received_requests().await.unwrap().len(),
+        1,
+        "the operator already knows about their own Stop"
+    );
+}

@@ -1,0 +1,87 @@
+// Per-browser Web Push state. Permission and the browser subscription are the source of truth;
+// there is no second "enabled" flag in localStorage that could claim something untrue.
+import { api } from './api';
+
+export interface BrowserNotificationStatus {
+  supported: boolean;
+  permission: NotificationPermission | 'unsupported';
+  subscribed: boolean;
+}
+
+export function notificationsSupported(): boolean {
+  return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+}
+
+export async function notificationStatus(): Promise<BrowserNotificationStatus> {
+  if (!notificationsSupported()) return { supported: false, permission: 'unsupported', subscribed: false };
+  const registration = await navigator.serviceWorker.getRegistration();
+  const subscription = registration ? await registration.pushManager.getSubscription() : null;
+  return {
+    supported: true,
+    permission: Notification.permission,
+    subscribed: Boolean(subscription && Notification.permission === 'granted'),
+  };
+}
+
+export function applicationServerKey(value: string): Uint8Array<ArrayBuffer> {
+  const base64 = value.replaceAll('-', '+').replaceAll('_', '/');
+  const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, '=');
+  const decoded = atob(padded);
+  const bytes = new Uint8Array(decoded.length);
+  for (let index = 0; index < decoded.length; index += 1) bytes[index] = decoded.charCodeAt(index);
+  return bytes;
+}
+
+function sameKey(actual: ArrayBuffer | null, expected: Uint8Array): boolean {
+  if (!actual || actual.byteLength !== expected.length) return false;
+  const bytes = new Uint8Array(actual);
+  return expected.every((byte, index) => bytes[index] === byte);
+}
+
+/** Called only from the settings button: Safari requires an explicit user gesture. */
+export async function enableNotifications(): Promise<void> {
+  if (!notificationsSupported()) throw new Error('This browser cannot receive Web Push notifications.');
+  const permission = await Notification.requestPermission();
+  if (permission !== 'granted') throw new Error('Notifications were not allowed.');
+
+  const config = await api.pushConfig();
+  if (!config.available || !config.public_key) {
+    throw new Error(config.error || 'Web Push is not configured on the service.');
+  }
+  const publicKey = applicationServerKey(config.public_key);
+  await navigator.serviceWorker.register('/push-sw.js', { scope: '/', updateViaCache: 'none' });
+  const registration = await navigator.serviceWorker.ready;
+
+  let subscription = await registration.pushManager.getSubscription();
+  // A restored or freshly initialized service can have a new VAPID identity. A subscription
+  // made with the old application key cannot be reused with the new one.
+  if (subscription && !sameKey(subscription.options.applicationServerKey, publicKey)) {
+    await subscription.unsubscribe();
+    subscription = null;
+  }
+  const created = !subscription;
+  subscription ??= await registration.pushManager.subscribe({
+    userVisibleOnly: true,
+    applicationServerKey: publicKey,
+  });
+  const json = subscription.toJSON();
+  if (!json.endpoint || !json.keys?.p256dh || !json.keys.auth) {
+    throw new Error('The browser returned an incomplete push subscription.');
+  }
+  try {
+    await api.subscribePush({ endpoint: json.endpoint, keys: { p256dh: json.keys.p256dh, auth: json.keys.auth } });
+  } catch (error) {
+    if (created) await subscription.unsubscribe();
+    throw error;
+  }
+}
+
+export async function disableNotifications(): Promise<void> {
+  const registration = await navigator.serviceWorker.getRegistration();
+  const subscription = registration ? await registration.pushManager.getSubscription() : null;
+  if (!subscription) return;
+  // Remove the service side first. If that fails, the browser keeps its working subscription
+  // rather than claiming notifications are disabled while the service still knows the endpoint.
+  await api.unsubscribePush(subscription.endpoint);
+  await subscription.unsubscribe();
+}

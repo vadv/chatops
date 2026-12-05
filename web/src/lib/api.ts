@@ -5,6 +5,7 @@ import type {
   Delivery,
   Block,
   Bootstrap,
+  BrowserPushSubscription,
   ChatDetail,
   ChatMeta,
   ContextReport,
@@ -16,6 +17,7 @@ import type {
   ProviderRow,
   ScheduleInfo,
   ProviderConfig,
+  PushConfig,
   ThreadMeta,
   ThreadPage,
   ToolPolicy,
@@ -87,6 +89,9 @@ async function call<T>(method: string, path: string, body?: unknown, plain = fal
 
 export const api = {
   bootstrap: () => call<Bootstrap>('GET', '/bootstrap'),
+  pushConfig: () => call<PushConfig>('GET', '/notifications'),
+  subscribePush: (subscription: BrowserPushSubscription) => call<void>('PUT', '/notifications/subscription', subscription),
+  unsubscribePush: (endpoint: string) => call<void>('DELETE', '/notifications/subscription', { endpoint }),
   /** The saved providers. A key never comes back: a row carries `key_hint` in its place. */
   providers: () => call<ProviderConfig>('GET', '/providers'),
   /**

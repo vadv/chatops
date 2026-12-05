@@ -49,6 +49,11 @@ impl Config {
     pub fn providers_path(&self) -> PathBuf {
         self.data_dir.join("providers.age")
     }
+
+    /// Browser push subscriptions and the VAPID identity, sealed like the providers.
+    pub fn notifications_path(&self) -> PathBuf {
+        self.data_dir.join("notifications.age")
+    }
     /// Where the service's age identity lives: the file that seals the chat secrets and the
     /// model providers.
     pub fn secrets_path(&self) -> std::path::PathBuf {

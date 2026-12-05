@@ -139,6 +139,7 @@ pub struct App {
     /// configure, and a cache keyed by URL hands two threads on two providers a brand new
     /// client on every single call.
     pub(super) client: reqwest::Client,
+    pub notifications: Arc<crate::notifications::Notifications>,
     /// Scheduled injections, in memory; each is also a file under data/jobs/.
     pub(super) jobs: AsyncRwLock<Vec<Job>>,
     pub job_store: Jobs,
@@ -196,6 +197,15 @@ impl App {
             Err(error) => (None, Some(error)),
         };
         let provider_store = ProviderStore::new(cfg.providers_path(), cfg.secrets_path());
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .build()
+            .expect("a client with only a connect timeout builds");
+        let notifications = Arc::new(crate::notifications::Notifications::load(
+            cfg.notifications_path(),
+            key.clone(),
+            client.clone(),
+        ));
         Arc::new(Self {
             cfg,
             store,
@@ -207,10 +217,8 @@ impl App {
             threads: Mutex::new(HashMap::new()),
             chat_of: RwLock::new(HashMap::new()),
             loading: AsyncMutex::new(()),
-            client: reqwest::Client::builder()
-                .connect_timeout(Duration::from_secs(5))
-                .build()
-                .expect("a client with only a connect timeout builds"),
+            client,
+            notifications,
             jobs: AsyncRwLock::new(Vec::new()),
             job_store,
             jobs_changed: Notify::new(),

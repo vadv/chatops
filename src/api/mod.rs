@@ -6,6 +6,7 @@ mod chats;
 mod console;
 mod hands;
 mod jobs;
+mod notifications;
 mod secrets;
 mod streams;
 mod threads;
@@ -17,7 +18,7 @@ use axum::{
     extract::DefaultBodyLimit,
     http::StatusCode,
     middleware,
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
 use serde_json::{Value, json};
 
@@ -35,6 +36,11 @@ pub fn router(app: Arc<App>) -> Router {
     let api = Router::new()
         .route("/bootstrap", get(admin::bootstrap))
         .route("/tools", get(admin::tools))
+        .route("/notifications", get(notifications::config))
+        .route(
+            "/notifications/subscription",
+            put(notifications::subscribe).delete(notifications::unsubscribe),
+        )
         .route(
             "/providers",
             get(admin::get_providers).put(admin::put_providers),
