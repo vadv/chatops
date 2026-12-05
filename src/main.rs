@@ -13,6 +13,7 @@ mod http;
 mod ids;
 mod jobs;
 mod llm;
+mod notifications;
 mod providers;
 mod sandbox;
 mod search;

@@ -84,6 +84,46 @@ pub async fn post_message(
     Ok((StatusCode::ACCEPTED, Json(posted)))
 }
 
+#[derive(Deserialize)]
+pub struct Answer {
+    pub question: String,
+    pub choice: String,
+    /// Present only in the service-worker call. The UI route uses the ordinary access key.
+    #[serde(default)]
+    pub token: Option<String>,
+}
+
+pub async fn answer_question(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    Json(body): Json<Answer>,
+) -> ApiResult<Json<Value>> {
+    let handle = app.thread(&id).await?;
+    Ok(Json(
+        app.answer_question(handle, &body.question, &body.choice, None)
+            .await?,
+    ))
+}
+
+/// The one API route that does not require an access key. It authorizes exactly one pending
+/// question with its one-time token, and never accepts a command or a new question.
+pub async fn answer_question_from_push(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    Json(body): Json<Answer>,
+) -> ApiResult<Json<Value>> {
+    let handle = app.thread(&id).await?;
+    Ok(Json(
+        app.answer_question(
+            handle,
+            &body.question,
+            &body.choice,
+            Some(body.token.as_deref().unwrap_or_default()),
+        )
+        .await?,
+    ))
+}
+
 pub async fn stop(State(app): State<Arc<App>>, Path(id): Path<String>) -> StatusCode {
     match app.thread(&id).await {
         Ok(handle) => app.stop(&handle),

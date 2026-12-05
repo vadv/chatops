@@ -6,6 +6,7 @@ mod chats;
 mod console;
 mod hands;
 mod jobs;
+mod notifications;
 mod secrets;
 mod streams;
 mod threads;
@@ -14,9 +15,10 @@ use std::sync::Arc;
 
 use axum::{
     Json, Router,
+    extract::DefaultBodyLimit,
     http::StatusCode,
     middleware,
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
 use serde_json::{Value, json};
 
@@ -34,6 +36,14 @@ pub fn router(app: Arc<App>) -> Router {
     let api = Router::new()
         .route("/bootstrap", get(admin::bootstrap))
         .route("/tools", get(admin::tools))
+        .route(
+            "/notifications",
+            get(notifications::config).put(notifications::configure),
+        )
+        .route(
+            "/notifications/subscription",
+            put(notifications::subscribe).delete(notifications::unsubscribe),
+        )
         .route(
             "/providers",
             get(admin::get_providers).put(admin::put_providers),
@@ -106,7 +116,12 @@ pub fn router(app: Arc<App>) -> Router {
                 .delete(hands::file_delete),
         )
         .route("/chats/{id}/workspace/file/raw", get(hands::file_raw))
-        .route("/chats/{id}/workspace/upload", post(hands::file_upload))
+        // An upload is the one body allowed to be large, and "large" means the same
+        // number the tools carry: the default 2 MiB would refuse a real file.
+        .route(
+            "/chats/{id}/workspace/upload",
+            post(hands::file_upload).layer(DefaultBodyLimit::max(crate::workspace::MAX_ATTACHMENT)),
+        )
         .route("/chats/{id}/threads", post(chats::create_thread))
         .route(
             "/threads/{id}",
@@ -116,6 +131,7 @@ pub fn router(app: Arc<App>) -> Router {
         )
         .route("/threads/{id}/blocks", get(threads::blocks))
         .route("/threads/{id}/messages", post(threads::post_message))
+        .route("/threads/{id}/answer", post(threads::answer_question))
         .route("/threads/{id}/stop", post(threads::stop))
         .route("/threads/{id}/retry", post(threads::retry))
         .route("/threads/{id}/queue/{qid}", delete(threads::cancel_queued))
@@ -136,9 +152,17 @@ pub fn router(app: Arc<App>) -> Router {
             app.clone(),
             auth::require_key,
         ))
+        .with_state(app.clone());
+    // The service worker has no access to localStorage. This route authorizes one answer with
+    // the pending question's one-time token; every other API route remains behind require_key.
+    let push_answers = Router::new()
+        .route(
+            "/threads/{id}/answer-from-push",
+            post(threads::answer_question_from_push),
+        )
         .with_state(app);
     Router::new()
-        .nest("/api", api.fallback(no_route))
+        .nest("/api", api.merge(push_answers).fallback(no_route))
         .fallback(assets::serve)
 }
 
@@ -270,5 +294,73 @@ mod tests {
         .await;
         // A thread that is not there is a 404, not a script that runs nowhere.
         assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_push_answer_needs_the_question_token_but_not_a_master_key() {
+        let (_dir, app, key) = bed().await;
+        let chat = app.store.create_chat("c", "default").await.unwrap();
+        let h = app
+            .create_thread(&chat.id, Some("VPN".into()))
+            .await
+            .unwrap();
+        h.set_pending_for_tests(Some(crate::store::PendingQuestion {
+            id: "q1".into(),
+            question: "Start VPN?".into(),
+            choices: vec![crate::store::QuestionChoice {
+                id: "approve".into(),
+                title: "Approve".into(),
+            }],
+            expires: crate::ids::system_time_rfc3339(
+                std::time::SystemTime::now() + std::time::Duration::from_secs(3600),
+            ),
+            action_token: "question-secret".into(),
+        }));
+        for path in [
+            "/api/bootstrap".to_string(),
+            format!("/api/chats/{}", chat.id),
+        ] {
+            let (status, page) = call(&app, "GET", &path, Some(&key), None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(
+                page["threads"][0]["waiting_for_user"]["action_token"].is_null(),
+                "{path} exposed the push credential"
+            );
+        }
+        let uri = format!("/api/threads/{}/answer-from-push", h.id);
+        let body =
+            |token: &str| Some(json!({ "question": "q1", "choice": "approve", "token": token }));
+        let (status, _) = call(&app, "POST", &uri, None, body("wrong")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = call(
+            &app,
+            "POST",
+            &uri,
+            None,
+            Some(json!({ "question": "q1", "choice": "approve" })),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "a missing token is not a bypass"
+        );
+        let (status, _) = call(
+            &app,
+            "POST",
+            &format!("/api/threads/{}/answer", h.id),
+            None,
+            body("question-secret"),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "the UI route still uses require_key"
+        );
+        let (status, response) = call(&app, "POST", &uri, None, body("question-secret")).await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        assert_eq!(response["answered"], true);
+        assert_eq!(response["choice"], "Approve");
     }
 }

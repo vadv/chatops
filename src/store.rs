@@ -115,6 +115,26 @@ impl ToolPolicy {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionChoice {
+    /// Stable wire id used by the notification button; the operator sees `title`.
+    pub id: String,
+    pub title: String,
+}
+
+/// A question that blocks the agent until the operator answers. The action token is persisted
+/// with the thread so a push still works after a restart, but `meta_api` removes it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingQuestion {
+    pub id: String,
+    pub question: String,
+    #[serde(default)]
+    pub choices: Vec<QuestionChoice>,
+    pub expires: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub action_token: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ThreadMeta {
     pub id: String,
@@ -129,10 +149,29 @@ pub struct ThreadMeta {
     pub digest_upto: u64,
     #[serde(default)]
     pub last_error: Option<String>,
+    /// The explicit question from `wait_for_user`; absent during ordinary idle. Cleared when
+    /// the next turn starts, so it cannot survive the operator's answer into a later turn.
+    #[serde(default)]
+    pub waiting_for_user: Option<PendingQuestion>,
     /// Which named provider this thread talks to; None follows the service default. It lives
     /// with the thread so the next turn, and the next restart, ask the same server.
     #[serde(default)]
     pub provider: Option<String>,
+}
+
+impl ThreadMeta {
+    /// Public thread metadata. The one-time push credential is persisted with the question but
+    /// must not appear in bootstrap, chat detail, snapshots, or events.
+    pub fn public_json(&self) -> Value {
+        let mut value = serde_json::to_value(self).unwrap_or(Value::Null);
+        if let Some(question) = value
+            .get_mut("waiting_for_user")
+            .and_then(Value::as_object_mut)
+        {
+            question.remove("action_token");
+        }
+        value
+    }
 }
 
 /// When a message sent to a busy agent enters the conversation.
@@ -844,6 +883,7 @@ mod tests {
             updated: now,
             digest_upto: 0,
             last_error: None,
+            waiting_for_user: None,
             provider: None,
         };
         store.create_thread(&meta, "NONCE12345").await.unwrap();
@@ -998,6 +1038,7 @@ mod tests {
             updated: crate::ids::now_rfc3339(),
             digest_upto: 0,
             last_error: None,
+            waiting_for_user: None,
             provider: None,
         };
         store.create_thread(&meta, "nonce").await.unwrap();

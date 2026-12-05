@@ -5,6 +5,7 @@ import type {
   Delivery,
   Block,
   Bootstrap,
+  BrowserPushSubscription,
   ChatDetail,
   ChatMeta,
   ContextReport,
@@ -16,6 +17,8 @@ import type {
   ProviderRow,
   ScheduleInfo,
   ProviderConfig,
+  PushConfig,
+  NotificationEventSettings,
   ThreadMeta,
   ThreadPage,
   ToolPolicy,
@@ -87,6 +90,10 @@ async function call<T>(method: string, path: string, body?: unknown, plain = fal
 
 export const api = {
   bootstrap: () => call<Bootstrap>('GET', '/bootstrap'),
+  pushConfig: () => call<PushConfig>('GET', '/notifications'),
+  savePushEvents: (events: NotificationEventSettings) => call<void>('PUT', '/notifications', events),
+  subscribePush: (subscription: BrowserPushSubscription) => call<void>('PUT', '/notifications/subscription', subscription),
+  unsubscribePush: (endpoint: string) => call<void>('DELETE', '/notifications/subscription', { endpoint }),
   /** The saved providers. A key never comes back: a row carries `key_hint` in its place. */
   providers: () => call<ProviderConfig>('GET', '/providers'),
   /**
@@ -201,6 +208,8 @@ export const api = {
       `/threads/${id}/messages`,
       attachments.length ? { text, attachments, when } : { text, when },
     ),
+  answerQuestion: (id: string, question: string, choice: string) =>
+    call<{ answered: boolean; choice: string }>('POST', `/threads/${id}/answer`, { question, choice }),
   digest: (id: string) => call<{ upto: number; text: string }>('GET', `/threads/${id}/digest`),
   context: (id: string) => call<ContextReport>('GET', `/threads/${id}/context`),
   /** Shells the service keeps in the chat's containers. */

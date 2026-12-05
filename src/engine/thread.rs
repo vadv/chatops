@@ -141,6 +141,11 @@ impl ThreadHandle {
         inner.meta.status = status.to_string();
         emit_status(&mut inner);
     }
+
+    #[cfg(test)]
+    pub fn set_pending_for_tests(&self, pending: Option<crate::store::PendingQuestion>) {
+        self.lock().meta.waiting_for_user = pending;
+    }
 }
 
 pub(crate) fn emit(inner: &mut Inner, kind: &'static str, data: Value) {
@@ -155,7 +160,7 @@ pub(crate) fn emit_status(inner: &mut Inner) {
 }
 
 pub(crate) fn meta_api(inner: &Inner) -> Value {
-    let mut v = serde_json::to_value(&inner.meta).unwrap_or(Value::Null);
+    let mut v = inner.meta.public_json();
     if let Some(obj) = v.as_object_mut() {
         obj.insert(
             "queue".into(),

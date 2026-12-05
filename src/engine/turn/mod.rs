@@ -1,0 +1,390 @@
+//! One turn of a thread: a detached task that delivers what is queued, builds the
+//! context, streams the model's answer into the transcript, runs the tools it calls and
+//! folds the oldest turns into the digest. The file is the truth; the events are a view.
+
+use super::*;
+use compact::compact;
+use stream::{Stop, stream_step};
+
+pub(crate) fn kick(app: Arc<App>, h: Arc<ThreadHandle>) {
+    tokio::spawn(async move {
+        let _permit = h.gate.lock().await;
+        if h.status() == CLOSED {
+            return;
+        }
+        // Notify once, when the queue has really run out. A Done followed by another queued
+        // message is not the end of the agent's work from the operator's point of view.
+        let mut completed = None;
+        loop {
+            // Everything waiting starts one turn together. Taking one at a time meant
+            // that a thread coming back after a restart with three undelivered messages
+            // asked the model three separate questions.
+            let items = take_pending(h.as_ref());
+            if items.is_empty() {
+                break;
+            }
+            if let Err(error) = deliver(&app, &h, items).await {
+                completed = Some(crate::notifications::Completion::Failed(error.message));
+                break;
+            }
+            match run_turn(&app, &h).await {
+                Outcome::Done => {
+                    completed = Some(crate::notifications::Completion::Finished);
+                }
+                Outcome::Waiting(question) => {
+                    completed = Some(crate::notifications::Completion::Waiting(question));
+                    // Continue: an answer that arrived during the tool call takes precedence.
+                }
+                // A message that cut the turn short takes the floor right after the cut
+                // it caused. A plain stop leaves the rest waiting, as before.
+                Outcome::Stopped(StopReason::Interrupt) => completed = None,
+                Outcome::Stopped(StopReason::User) => {
+                    completed = None;
+                    break;
+                }
+                Outcome::Failed(error) => {
+                    completed = Some(crate::notifications::Completion::Failed(error));
+                    break;
+                }
+            }
+        }
+        app.bus
+            .send(json!({ "type": "thread", "data": h.meta_api() }));
+        if h.status() != CLOSED
+            && let Some(completion) = completed
+        {
+            app.notifications.completed(h.meta(), completion);
+        }
+    });
+}
+
+enum Outcome {
+    /// The model gave a final answer; carry on with whatever is queued.
+    Done,
+    /// The model explicitly asked for missing input. A queued answer may already be waiting,
+    /// so the outer loop gets to look before it tells anyone.
+    Waiting(crate::store::PendingQuestion),
+    Stopped(StopReason),
+
+    Failed(String),
+}
+
+/// Say why the turn ended, and hand the reason back to the loop that decides
+/// whether anything runs next.
+async fn stop_outcome(h: &ThreadHandle) -> Outcome {
+    let reason = h.take_stop_reason().unwrap_or(StopReason::User);
+    // A distinct code, not just distinct words: the transcript, the UI and the tests
+    // all key off it, and an interrupt that reported "stopped" was indistinguishable
+    // from the operator pressing Stop.
+    let (code, text) = match reason {
+        StopReason::User => ("stopped", "Stopped by user."),
+        StopReason::Interrupt => ("cut", "Turn cut short for a new message."),
+    };
+    notice(h, code, text).await.ok();
+    Outcome::Stopped(reason)
+}
+
+async fn run_turn(app: &Arc<App>, h: &Arc<ThreadHandle>) -> Outcome {
+    let cancel = CancellationToken::new();
+    let answered = {
+        let mut inner = h.lock();
+        inner.cancel = Some(cancel.clone());
+        inner.meta.status = RUNNING.into();
+        inner.meta.last_error = None;
+        // A typed, queued, injected or interrupt answer clears the same pending state as a
+        // button. Tell every notification too, or its choices would remain on other devices.
+        let answered = inner.meta.waiting_for_user.take();
+        inner.meta.updated = ids::now_rfc3339();
+        emit_status(&mut inner);
+        answered
+    };
+    if let Some(question) = answered {
+        app.notifications
+            .question_answered(h.meta(), question.id, "Answered in chat".into());
+    }
+    h.persist(&app.store).await;
+    app.bus
+        .send(json!({ "type": "thread", "data": h.meta_api() }));
+
+    let outcome = turn_steps(app, h, &cancel).await;
+    // A turn that stopped between steps leaves tool results as they came; mask them now.
+    sweep(h, app.masker(&h.chat_id).await);
+
+    {
+        let mut inner = h.lock();
+        inner.cancel = None;
+        if inner.meta.status == RUNNING {
+            inner.meta.status = IDLE.into();
+        }
+        inner.meta.updated = ids::now_rfc3339();
+        inner.meta.waiting_for_user = match &outcome {
+            Outcome::Waiting(question) => Some(question.clone()),
+            _ => None,
+        };
+        if let Outcome::Failed(e) = &outcome {
+            inner.meta.last_error = Some(e.clone());
+        }
+        derive_title(&mut inner);
+        inner.phase = None;
+        emit(&mut inner, "phase", json!({ "phase": "idle" }));
+        emit_status(&mut inner);
+    }
+    h.persist(&app.store).await;
+    app.bus
+        .send(json!({ "type": "thread", "data": h.meta_api() }));
+    outcome
+}
+
+async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &CancellationToken) -> Outcome {
+    // The thread decides which server answers it, so the whole turn — endpoint, key, model,
+    // context budget, sampling — follows that choice rather than whatever the service defaults
+    // to now.
+    let provider = match app.resolve(h.meta().provider.as_deref()).await {
+        Resolved::Found { provider, note } => {
+            if let Some(note) = note {
+                notice(h, "provider", &note).await.ok();
+            }
+            provider
+        }
+        Resolved::Unresolved(note) => {
+            notice(h, "provider", &note).await.ok();
+            return Outcome::Failed(note);
+        }
+    };
+    let model = app.model(&provider);
+    let mut first = true;
+    loop {
+        if !first {
+            // Step boundary: messages queued meanwhile can now enter the transcript.
+            let items = take_pending(h);
+
+            if let Err(e) = deliver(app, h, items).await {
+                return Outcome::Failed(e.message);
+            }
+        }
+        first = false;
+
+        let step = stream_step(app, h, model.as_ref(), &provider, cancel).await;
+        let step = match step {
+            Ok(step) => step,
+            Err(e) => {
+                notice(
+                    h,
+                    "error",
+                    &format!("Cannot write the transcript: {}", e.message),
+                )
+                .await
+                .ok();
+                return Outcome::Failed(e.message);
+            }
+        };
+        if cancel.is_cancelled() {
+            return stop_outcome(h).await;
+        }
+        match step.stop {
+            Stop::Failed(message) => return Outcome::Failed(message),
+            Stop::Cancelled => return stop_outcome(h).await,
+            Stop::Done => {}
+        }
+        if step.calls.is_empty() {
+            return Outcome::Done;
+        }
+        let waiting = step
+            .calls
+            .iter()
+            .find(|call| call.name == "wait_for_user")
+            .and_then(|call| {
+                let args = transcript::parse_args(&call.args);
+                tools::wait_question(&args).ok()
+            });
+        if let Err(e) = run_tools(app, h, step.calls, cancel).await {
+            notice(
+                h,
+                "error",
+                &format!("Cannot write the transcript: {}", e.message),
+            )
+            .await
+            .ok();
+            return Outcome::Failed(e.message);
+        }
+        if cancel.is_cancelled() {
+            return stop_outcome(h).await;
+        }
+        if let Some((question, choices)) = waiting {
+            // Do not send the tool result back into another model step: the tool is the turn's
+            // explicit endpoint. Its question, not punctuation in prose, is the waiting state.
+            // The hour starts after the tools have finished, not before a potentially long call.
+            let pending = crate::store::PendingQuestion {
+                id: ids::ulid(),
+                question,
+                choices,
+                expires: ids::system_time_rfc3339(
+                    std::time::SystemTime::now() + Duration::from_secs(60 * 60),
+                ),
+                action_token: ids::random(40),
+            };
+            app.schedule_question_expiry(h.id.clone(), pending.id.clone(), pending.expires.clone());
+            return Outcome::Waiting(pending);
+        }
+    }
+}
+
+pub(super) async fn build_context(
+    app: &App,
+    h: &Arc<ThreadHandle>,
+    model: &dyn ChatModel,
+    provider: &Provider,
+) -> Result<context::Built, String> {
+    let chat = app
+        .store
+        .read_chat_meta(&h.chat_id)
+        .await
+        .map_err(|e| e.message)?;
+    for _ in 0..MAX_COMPACT_ROUNDS {
+        let system = system_prompt(app, &chat, &h.meta()).await;
+        let built = {
+            // Build under the lock: the window is a view of the blocks as they are now.
+            let inner = h.lock();
+            context::build(&context::Ctx {
+                system,
+                blocks: &inner.blocks,
+                digest_upto: inner.meta.digest_upto,
+                budget_tokens: provider.prompt_budget(),
+                now: ids::now_rfc3339(),
+            })
+        };
+        match built.uncovered {
+            Some((from, to)) => {
+                phase(app, h, "compacting");
+                if let Err(e) = compact(app, h, model, provider, from, to).await {
+                    tracing::warn!(thread = %h.id, error = %e, "compaction failed");
+                    notice(
+                        h,
+                        "error",
+                        &format!("Could not fold older blocks into the digest: {e}"),
+                    )
+                    .await
+                    .ok();
+                    // Carry on without them: better a shorter memory than a dead thread.
+                    return Ok(built);
+                }
+            }
+            None => return Ok(built),
+        }
+    }
+    Err("the context window did not converge".into())
+}
+
+/// What the next prompt of a thread will hold, piece by piece: the readout under the
+/// composer. Nothing is folded here — that is a turn's business.
+pub async fn context_report(app: &App, id: &str) -> Result<serde_json::Value, AppError> {
+    let h = app.thread(id).await?;
+    let chat = app.store.read_chat_meta(&h.chat_id).await?;
+    let meta = h.meta();
+    // The readout has to describe the server this thread will actually ask, not whichever one
+    // The readout has to describe the server this thread will actually ask, not whichever one
+    // the service uses elsewhere: the ctx chip is a promise about a specific window. With no
+    // server to promise about it says so, rather than reporting a window of zero.
+    let provider = match app.resolve(meta.provider.as_deref()).await {
+        Resolved::Found { provider, .. } => provider,
+        Resolved::Unresolved(note) => {
+            return Err(AppError::new(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "no_provider",
+                note,
+            ));
+        }
+    };
+    let system = system_prompt(app, &chat, &meta).await;
+    let digest = if meta.digest_upto > 0 {
+        app.store
+            .read_digest(&chat.id, &meta.id)
+            .await
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let tools = app.tools.specs_for(&policy(app, &chat.id).await);
+    let (built, reported) = {
+        // The same view a turn would build, under the same lock.
+        let inner = h.lock();
+        let built = context::build(&context::Ctx {
+            system,
+            blocks: &inner.blocks,
+            digest_upto: inner.meta.digest_upto,
+            budget_tokens: provider.prompt_budget(),
+            now: ids::now_rfc3339(),
+        });
+        // The input count of the newest model call, as the model server reported it.
+        let reported = inner.blocks.iter().rev().find_map(|b| {
+            b.attrs
+                .get("usage")
+                .and_then(|u| u.get("input"))
+                .and_then(serde_json::Value::as_u64)
+        });
+        (built, reported)
+    };
+    let digest_tokens = context::estimate(&digest);
+    // Tool definitions travel with every request, outside the builder's count.
+    let tools_tokens = context::estimate(&serde_json::to_string(&tools).unwrap_or_default());
+    let t = built.tally;
+    Ok(json!({
+        "window": provider.context_window,
+        "budget": provider.prompt_budget(),
+        "reply": provider.max_output_tokens,
+        // The whole prompt: messages as the builder estimates them, plus the tools.
+        "estimated": built.tokens + tools_tokens,
+        "from": built.window_from,
+        "level": built.level,
+        "digest_upto": meta.digest_upto,
+        "reported": reported,
+        "parts": {
+            "instructions": t.system.saturating_sub(digest_tokens),
+            "tools": tools_tokens,
+            "digest": digest_tokens,
+            "user": t.user,
+            "assistant": t.assistant,
+            "reasoning": t.reasoning,
+            "calls": t.calls,
+            "results": t.results,
+        },
+    }))
+}
+
+/// What the model of this chat may use. A chat that cannot be read gets read-only.
+pub(super) async fn policy(app: &App, chat_id: &str) -> crate::store::ToolPolicy {
+    match app.store.read_chat_meta(chat_id).await {
+        Ok(chat) => crate::store::ToolPolicy::of(&chat),
+        Err(_) => crate::store::ToolPolicy::locked(),
+    }
+}
+
+/// Name the thread after its first message, unless it already has a title.
+fn derive_title(inner: &mut Inner) {
+    if !inner.meta.title.is_empty() {
+        return;
+    }
+    let Some(first) = inner.blocks.iter().find(|b| b.kind == Kind::User) else {
+        return;
+    };
+    let line = first
+        .text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("New thread");
+    inner.meta.title = line.chars().take(60).collect();
+}
+
+pub(super) use calls::{run_tools, sweep};
+pub use compact::human_len;
+pub(super) use deliver::{deliver, notice, phase, take_pending};
+pub(super) use prompt::system_prompt;
+
+mod calls;
+mod compact;
+mod deliver;
+mod prompt;
+
+#[cfg(test)]
+mod tests;

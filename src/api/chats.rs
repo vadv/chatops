@@ -103,7 +103,7 @@ pub async fn get(State(app): State<Arc<App>>, Path(id): Path<String>) -> ApiResu
         "created": meta.created,
         "updated": meta.updated,
         "description": description,
-        "threads": threads,
+        "threads": threads.iter().map(crate::store::ThreadMeta::public_json).collect::<Vec<_>>(),
         "memory": memory,
     })))
 }

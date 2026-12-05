@@ -653,6 +653,18 @@ impl ChatModel for MockProvider {
 
         let mut script: Vec<(StreamItem, Duration)> = Vec::new();
         match step {
+            0 if question.starts_with("notify user") && available.contains("notify") => {
+                let args = json!({ "message": "The production deploy is healthy." });
+                script.extend(tool_call("call_mock_notify", "notify", &args.to_string()));
+            }
+            0 if question.starts_with("wait for user") && available.contains("wait_for_user") => {
+                let args = json!({ "question": "Which environment should I use?" });
+                script.extend(tool_call(
+                    "call_mock_wait",
+                    "wait_for_user",
+                    &args.to_string(),
+                ));
+            }
             0 if available.contains("memory_list") => {
                 script.extend(speaking(
                     format!(

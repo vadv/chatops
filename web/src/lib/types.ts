@@ -43,6 +43,26 @@ export interface ProviderConfig {
   providers: Provider[];
 }
 
+export interface NotificationEventSettings {
+  finished: boolean;
+  failed: boolean;
+  waiting: boolean;
+  agent: boolean;
+}
+
+export interface PushConfig {
+  available: boolean;
+  public_key: string | null;
+  error: string | null;
+  events: NotificationEventSettings;
+}
+
+/** The browser's PushSubscription.toJSON(), with no expiration metadata needed here. */
+export interface BrowserPushSubscription {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+}
+
 /** `plan`: the model may only use read-only tools. `act`: every tool the chat has. */
 export type ChatMode = 'plan' | 'act';
 
@@ -151,6 +171,12 @@ export interface ScheduleInfo {
 }
 
 export type ThreadStatus = 'idle' | 'running' | 'closed';
+export interface PendingQuestion {
+  id: string;
+  question: string;
+  choices: { id: string; title: string }[];
+  expires: string;
+}
 
 export interface ThreadMeta {
   id: string;
@@ -165,6 +191,8 @@ export interface ThreadMeta {
   updated: string;
   digest_upto: number;
   last_error: string | null;
+  /** Explicit wait_for_user question; absent during ordinary idle. */
+  waiting_for_user?: PendingQuestion | null;
   queue: Queued[];
   blocks: number;
   last_seq: number;

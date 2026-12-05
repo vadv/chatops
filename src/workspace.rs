@@ -336,7 +336,11 @@ impl Workspace {
             return Err(format!("`{clean}` is not a regular file"));
         }
         if meta.len() > MAX_ATTACHMENT as u64 {
-            return Err(format!("`{clean}` is too large to fetch"));
+            return Err(format!(
+                "`{clean}` is {} MiB; a tool carries at most {} MiB whole",
+                meta.len() >> 20,
+                MAX_ATTACHMENT >> 20
+            ));
         }
         let bytes = tokio::fs::read(&path)
             .await

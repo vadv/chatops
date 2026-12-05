@@ -285,11 +285,7 @@ fn render(ctx: &Ctx, window: &[Block], level: usize, drop: usize) -> (Vec<Msg>, 
                 {
                     let names: Vec<&str> =
                         files.iter().filter_map(serde_json::Value::as_str).collect();
-                    text = format!(
-                        "[attached, for image_describe: {}] {}",
-                        names.join(", "),
-                        text
-                    );
+                    text = format!("[attached: {}] {}", names.join(", "), text);
                 }
                 put(
                     &mut msgs,
@@ -569,7 +565,7 @@ mod tests {
         };
         assert_eq!(
             text,
-            "[attached, for image_describe: attachments/shot.png] what is on this screenshot?"
+            "[attached: attachments/shot.png] what is on this screenshot?"
         );
     }
 

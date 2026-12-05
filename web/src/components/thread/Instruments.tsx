@@ -9,12 +9,14 @@ import { useNow } from '../ui';
 export function StatusInstrument({
   running,
   closed,
+  waiting,
   phase,
   since,
   rate,
 }: {
   running: boolean;
   closed: boolean;
+  waiting: boolean;
   phase?: string | null;
   since: number | null;
   rate: number;
@@ -32,6 +34,13 @@ export function StatusInstrument({
     );
   }
   if (closed) return <span className="status closed">closed</span>;
+  if (waiting) {
+    return (
+      <span className="status waiting" role="status">
+        waiting for you
+      </span>
+    );
+  }
   return null;
 }
 
