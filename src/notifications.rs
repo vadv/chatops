@@ -426,9 +426,15 @@ impl Notifications {
         let dead: Vec<String> = outcomes
             .into_iter()
             .filter_map(|(endpoint, result)| match result {
-                Ok(404 | 410) => Some(endpoint),
-                Ok(status) if !(200..300).contains(&status) => {
-                    tracing::warn!(status, "a push service refused a notification");
+                Ok((404 | 410, _)) => Some(endpoint),
+                Ok((status, reason)) if !(200..300).contains(&status) => {
+                    // Which service said no, and why: the answer is the only way to tell a key
+                    // that does not match from a token a service will not take.
+                    let service = reqwest::Url::parse(&endpoint)
+                        .ok()
+                        .and_then(|url| url.host_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    tracing::warn!(status, service, %reason, "a push service refused a notification");
                     None
                 }
                 Ok(_) => None,
@@ -458,7 +464,7 @@ impl Notifications {
         pair: &ES256KeyPair,
         subscription: &Subscription,
         payload: &str,
-    ) -> Result<u16, String> {
+    ) -> Result<(u16, String), String> {
         let endpoint: reqwest::Url = subscription
             .endpoint
             .parse()
@@ -489,7 +495,18 @@ impl Notifications {
             .execute(request)
             .await
             .map_err(|e| format!("push request failed: {}", e.without_url()))?;
-        Ok(response.status().as_u16())
+        let status = response.status().as_u16();
+        if (200..300).contains(&status) {
+            return Ok((status, String::new()));
+        }
+        let reason = response
+            .text()
+            .await
+            .unwrap_or_default()
+            .chars()
+            .take(200)
+            .collect();
+        Ok((status, reason))
     }
 }
 
