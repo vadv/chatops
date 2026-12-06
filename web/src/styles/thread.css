@@ -815,6 +815,38 @@
   white-space: pre-wrap;
 }
 
+/* The question as the timeline remembers it: a record above, the answer surface below. */
+.question-record {
+  padding: 2px 0 4px;
+}
+
+.question-choices {
+  display: grid;
+  gap: 5px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.question-choices li {
+  padding-left: 14px;
+  position: relative;
+  color: var(--fg-1);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.question-choices li::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 8px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--amber);
+}
+
 .question-actions {
   display: flex;
   flex-wrap: wrap;

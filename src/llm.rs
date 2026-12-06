@@ -658,7 +658,14 @@ impl ChatModel for MockProvider {
                 script.extend(tool_call("call_mock_notify", "notify", &args.to_string()));
             }
             0 if question.starts_with("wait for user") && available.contains("wait_for_user") => {
-                let args = json!({ "question": "Which environment should I use?" });
+                let args = json!({
+                    "question": "Which environment should I use?",
+                    "choices": [
+                        { "id": "staging", "title": "Staging" },
+                        { "id": "production", "title": "Production — check first" },
+                        { "id": "hold", "title": "Neither; wait for me" },
+                    ],
+                });
                 script.extend(tool_call(
                     "call_mock_wait",
                     "wait_for_user",

@@ -128,4 +128,34 @@ describe('ToolCard', () => {
       unmount();
     }
   });
+  it('a question reads as a question, not as its arguments and a message to nobody', () => {
+    render(
+      <ToolCard
+        part={call({
+          name: 'wait_for_user',
+          args: '{"question":"Куда идём?","choices":[{"id":"a","title":"Вперёд"}]}',
+          input: {
+            question: 'Куда идём?',
+            choices: [
+              { id: 'a', title: 'Вперёд' },
+              { id: 'b', title: 'Стоп' },
+            ],
+          },
+        })}
+        streaming={false}
+        result={done({ output: 'The question is recorded. This turn is waiting for the operator.' })}
+        waiting
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    // The record is the question and the choices on offer.
+    // Once in the card's headline, once in the question itself.
+    expect(screen.getAllByText('Куда идём?').length).toBeGreaterThan(0);
+    expect(screen.getByText('Вперёд')).toBeInTheDocument();
+    expect(screen.getByText('Стоп')).toBeInTheDocument();
+    // Not the raw arguments, and not the line the tool says back to the model.
+    expect(screen.queryByText(/"question"/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/The question is recorded/)).not.toBeInTheDocument();
+    expect(screen.getByText('waiting for your answer')).toBeInTheDocument();
+  });
 });

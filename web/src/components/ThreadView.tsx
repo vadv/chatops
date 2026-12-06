@@ -518,6 +518,7 @@ export function ThreadView({ id }: { id: string }) {
                             showThinking={showThinking}
                             liveOutput={state.live}
                             chat={state.meta?.chat}
+                            waiting={Boolean(meta?.waiting_for_user)}
                             // Only the turn in play: the reader scrolling never reopens
                             // the reasoning of older turns, and a finished turn folds by the
                             // latched decision above, not by where the reader scrolls now.

@@ -44,6 +44,7 @@ export const AssistantStep = memo(function AssistantStep({
   chat,
   turnLive = false,
   turnRunning = false,
+  waiting = false,
 }: {
   block: AssistantBlock;
   results: Map<string, ToolBlock>;
@@ -54,6 +55,8 @@ export const AssistantStep = memo(function AssistantStep({
   turnLive?: boolean;
   /** The turn is in play: its tool calls can still be running. */
   turnRunning?: boolean;
+  /** A `wait_for_user` call whose question is still open. */
+  waiting?: boolean;
   /** Output running tools have pushed, by the seq of their block. */
   liveOutput: Record<number, string>;
 }) {
@@ -81,6 +84,7 @@ export const AssistantStep = memo(function AssistantStep({
             chat={chat}
             liveText={result ? liveOutput[result.seq] : undefined}
             turnRunning={turnRunning}
+            waiting={waiting}
           />
         );
       })}
