@@ -69,9 +69,9 @@ afterEach(() => {
 });
 
 describe('browser push subscriptions', () => {
-  it('registers a cache-free worker and saves the browser subscription', async () => {
+  it('registers a cache-free worker without asking again for a granted permission', async () => {
     await enableNotifications();
-    expect(Notification.requestPermission).toHaveBeenCalledOnce();
+    expect(Notification.requestPermission).not.toHaveBeenCalled();
     expect(serviceWorker.register).toHaveBeenCalledWith('/push-sw.js', { scope: '/', updateViaCache: 'none' });
     expect(registration.pushManager.subscribe).toHaveBeenCalledWith({
       userVisibleOnly: true,
@@ -84,10 +84,17 @@ describe('browser push subscriptions', () => {
     expect(subscription.unsubscribe).not.toHaveBeenCalled();
   });
 
+  it('asks for permission from the enable button when it is still undecided', async () => {
+    Object.assign(Notification, { permission: 'default' });
+    await enableNotifications();
+    expect(Notification.requestPermission).toHaveBeenCalledOnce();
+  });
+
   it('replaces a subscription made with another VAPID key', async () => {
     subscription.options.applicationServerKey = Uint8Array.from([9, 9, 9]).buffer;
     registration.pushManager.getSubscription.mockResolvedValue(subscription);
     await enableNotifications();
+    expect(config.unsubscribePush).toHaveBeenCalledWith('https://push.example/browser');
     expect(subscription.unsubscribe).toHaveBeenCalledOnce();
     expect(registration.pushManager.subscribe).toHaveBeenCalledOnce();
   });
@@ -100,6 +107,7 @@ describe('browser push subscriptions', () => {
     expect(subscription.unsubscribe).toHaveBeenCalledOnce();
     expect(registration.pushManager.subscribe).toHaveBeenCalledOnce();
     expect(config.subscribePush).toHaveBeenCalledOnce();
+    expect(Notification.requestPermission).not.toHaveBeenCalled();
   });
 
   it('a subscription made with the key the service signs with is enabled', async () => {
@@ -108,13 +116,17 @@ describe('browser push subscriptions', () => {
     expect(await notificationStatus()).toMatchObject({ subscribed: true, stale: false });
   });
 
-  it('a browser the repair fails on keeps its subscription and reports why', async () => {
+  it('a browser that refuses a fresh subscription is left disabled', async () => {
     subscription.options.applicationServerKey = Uint8Array.from([9, 9, 9]).buffer;
     registration.pushManager.getSubscription.mockResolvedValue(subscription);
+    subscription.unsubscribe.mockImplementation(() => {
+      registration.pushManager.getSubscription.mockResolvedValue(null);
+      return Promise.resolve(true);
+    });
     registration.pushManager.subscribe.mockRejectedValue(new Error('needs a gesture'));
     await expect(repairNotifications()).resolves.toBeUndefined();
     expect(subscription.unsubscribe).toHaveBeenCalledOnce();
-    expect(await notificationStatus()).toMatchObject({ subscribed: false, stale: true });
+    expect(await notificationStatus()).toMatchObject({ subscribed: false });
   });
 
   it('rolls back a new browser subscription when the service refuses it', async () => {

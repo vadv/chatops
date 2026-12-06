@@ -43,9 +43,9 @@ export async function notificationStatus(): Promise<BrowserNotificationStatus> {
   };
 }
 
-/** Replaces a subscription the service can no longer use. The permission was given already, so
- *  no gesture is needed; a browser that still refuses keeps its subscription and its `stale`
- *  status, and the settings page offers the button. Never throws. */
+/** Replaces a subscription the service can no longer use. A granted permission is not asked
+ *  for again: Safari requires a gesture for that request even when it would answer `granted`.
+ *  A browser that still refuses stays disabled, and the settings page offers the button. */
 export async function repairNotifications(): Promise<void> {
   try {
     if ((await notificationStatus()).stale) await enableNotifications();
@@ -69,11 +69,15 @@ function sameKey(actual: ArrayBuffer | null, expected: Uint8Array): boolean {
   return expected.every((byte, index) => bytes[index] === byte);
 }
 
-/** Called only from the settings button: Safari requires an explicit user gesture. */
+/** The settings button grants permission when needed; automatic repair already has it. */
 export async function enableNotifications(): Promise<void> {
   if (!notificationsSupported()) throw new Error('This browser cannot receive Web Push notifications.');
-  const permission = await Notification.requestPermission();
-  if (permission !== 'granted') throw new Error('Notifications were not allowed.');
+  if (Notification.permission === 'default') {
+    const permission = await Notification.requestPermission();
+    if (permission !== 'granted') throw new Error('Notifications were not allowed.');
+  } else if (Notification.permission !== 'granted') {
+    throw new Error('Notifications were not allowed.');
+  }
 
   const config = await api.pushConfig();
   if (!config.available || !config.public_key) {
@@ -87,6 +91,9 @@ export async function enableNotifications(): Promise<void> {
   // A restored or freshly initialized service can have a new VAPID identity. A subscription
   // made with the old application key cannot be reused with the new one.
   if (subscription && !sameKey(subscription.options.applicationServerKey, publicKey)) {
+    // Forget the dead endpoint on the service too; otherwise every notification keeps
+    // being refused for it after the browser has moved to a fresh subscription.
+    await api.unsubscribePush(subscription.endpoint);
     await subscription.unsubscribe();
     subscription = null;
   }
