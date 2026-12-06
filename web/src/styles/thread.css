@@ -1359,6 +1359,29 @@
     padding: 6px 12px calc(12px + env(safe-area-inset-bottom));
   }
 
+  /* A phone has no room for the attach button, three chips, the context readout and
+     the send button on one line, so the bar breaks into two: the chips, then the actions
+     with send pinned right. The chips shrink to fit instead of holding their full width. */
+  .composer-bar {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  .composer-left {
+    flex: 1 1 100%;
+    order: 1;
+  }
+
+  .composer-right {
+    flex: 1 1 100%;
+    order: 2;
+    margin-left: 0;
+  }
+
+  .composer-chip {
+    max-width: 46vw;
+  }
+
   .starters {
     grid-template-columns: 1fr;
   }
