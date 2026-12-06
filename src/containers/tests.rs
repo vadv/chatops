@@ -697,3 +697,69 @@ async fn container_write_wants_exactly_one_of_text_and_a_workspace_file() {
     .unwrap_err();
     assert!(big.contains("`from`"), "{big}");
 }
+
+#[tokio::test]
+async fn a_secret_taken_from_a_file_stays_until_the_store_has_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests_with_key(dir.path(), Some(dir.path().join("secrets.key"))).await;
+    let chat = app
+        .store
+        .create_chat_with("one", "default", store::MODE_ACT, vec!["secrets".into()])
+        .await
+        .unwrap();
+    let policy = store::ToolPolicy::of(&chat);
+    let ctx = ToolCtx {
+        app: app.clone(),
+        chat_id: chat.id.clone(),
+        thread_id: ids::ulid(),
+        cancel: CancellationToken::new(),
+        out: Default::default(),
+    };
+    let call = |name: &'static str, args: Value| {
+        let app = app.clone();
+        let ctx = ctx.clone();
+        let policy = policy.clone();
+        async move { app.tools.call(ctx, &policy, name, args).await }
+    };
+
+    // The store refuses an empty secret. The source file must survive that refusal: it is the
+    // only copy of a key a command may have just generated.
+    let key = app.store.workspace_dir(&chat.id).join("fresh.pem");
+    tokio::fs::write(&key, b"").await.unwrap();
+    let err = call(
+        "secret_put",
+        json!({ "name": "fresh", "path": "fresh.pem" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("empty"), "{err}");
+    assert!(
+        key.is_file(),
+        "a refused secret left the source file behind"
+    );
+
+    // The success path moves it to the trash rather than unlinking it.
+    tokio::fs::write(&key, b"generated-key-bytes")
+        .await
+        .unwrap();
+    let saved = call(
+        "secret_put",
+        json!({ "name": "fresh", "path": "fresh.pem" }),
+    )
+    .await
+    .unwrap();
+    assert!(saved.contains("in the trash now"), "{saved}");
+    assert!(!key.exists(), "the source leaves the workspace");
+    let trashed = tokio::fs::read_dir(dir.path().join("trash"))
+        .await
+        .unwrap()
+        .next_entry()
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        trashed.file_name().to_string_lossy().ends_with("fresh.pem"),
+        "{:?}",
+        trashed.file_name()
+    );
+}

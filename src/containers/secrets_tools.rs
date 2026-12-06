@@ -120,23 +120,34 @@ pub(super) fn register(r: &mut Registry) {
                     let bytes = tokio::fs::read(&full)
                         .await
                         .map_err(|e| ws.explain(format!("`{clean}`: {e}")))?;
-                    tokio::fs::remove_file(&full)
-                        .await
-                        .map_err(|e| ws.explain(format!("`{clean}`: {e}")))?;
-                    (bytes, Some(clean))
+                    (bytes, Some((clean, full)))
                 }
                 (Some(_), Some(_)) => return Err("give one of `value` or `path`".into()),
                 (None, None) => return Err("give `value`, or `path` to a workspace file".into()),
             };
+            // The store write is the point of no return. The source file stays until the secret
+            // is safe: a failed write must not cost the operator the only copy of a generated key.
             let meta = store.write(name.trim(), &value, description, true).await?;
+            let source = match taken {
+                Some((clean, full)) => {
+                    // Not delete: a mistake naming `path` is recoverable from the trash.
+                    let moved = ctx.app.store.trash(&full).await;
+                    match moved {
+                        Ok(()) => format!(", taken from `{clean}` which is in the trash now"),
+                        Err(e) => format!(
+                            ", taken from `{clean}` which could not be moved away: {}",
+                            e.message
+                        ),
+                    }
+                }
+                None => String::new(),
+            };
             ctx.app.secrets_changed(&ctx.chat_id).await;
             Ok(format!(
                 "Saved secret `{}` ({} bytes){}. It is at /run/secrets/{} in your container.",
                 meta.name,
                 value.len(),
-                taken
-                    .map(|t| format!(", taken from `{t}` which is gone from the workspace"))
-                    .unwrap_or_default(),
+                source,
                 meta.name
             ))
         },
