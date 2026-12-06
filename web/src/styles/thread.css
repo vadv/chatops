@@ -680,6 +680,24 @@
   color: var(--amber);
 }
 
+/* The stopwatch and the rate tick ten times a second; their slots are sized for the widest
+   value, so the pill keeps still instead of nudging its neighbours with every change. */
+.status-time,
+.status-rate {
+  min-width: 7ch;
+  text-align: right;
+}
+
+.status-rate {
+  min-width: 9ch;
+}
+
+@media (max-width: 600px) {
+  .status-rate {
+    display: none;
+  }
+}
+
 .digest-chip:hover {
   box-shadow: inset 0 0 0 1px var(--violet-line);
 }

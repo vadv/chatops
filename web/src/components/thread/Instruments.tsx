@@ -1,5 +1,6 @@
 // Two instruments for the thread header: what the running turn is doing and how
-// fast, and — once anything was folded — the chip that opens the digest.
+// fast, and — once anything was folded — the chip that opens the digest. The numbers
+// change ten times a second; the slots that hold them keep their size (see thread.css).
 
 import { Layers } from 'lucide-react';
 import { stopwatch } from '../../lib/format';
@@ -28,8 +29,8 @@ export function StatusInstrument({
       <span className="status running" role="status" data-tip="The turn goes on whether or not this page is open">
         <span className="pulse" />
         <span className="status-phase">{phaseLabel(phase)}</span>
-        {since !== null && <span className="status-time">{stopwatch(now - since)}</span>}
-        {rate > 0 && <span className="status-rate">~{rate} tok/s</span>}
+        {since !== null && <span className="status-time num">{stopwatch(now - since)}</span>}
+        <span className="status-rate num">~{rate} tok/s</span>
       </span>
     );
   }
