@@ -14,7 +14,7 @@ import { ApiError, key } from './lib/api';
 import { toggleChatMode } from './lib/actions';
 import { commandKey, isTyping } from './lib/dom';
 import { faviconActivity } from './lib/favicon';
-import { useRoute } from './lib/router';
+import { routeFromServiceWorker, useRoute } from './lib/router';
 import { openStream } from './lib/sse';
 import { dragSidebar, narrow, sidebarWidthNow, toggleSidebar, useSidebar } from './lib/shell';
 import { runningThreads, store, useStoreState } from './lib/store';
@@ -56,6 +56,11 @@ export default function App() {
     window.addEventListener('chat:unauthorized', unauthorized);
     return () => window.removeEventListener('chat:unauthorized', unauthorized);
   }, []);
+
+  // A notification click asks this window to go somewhere. The worker cannot navigate a window
+  // it does not control, and in an installed app `openWindow` raises an already-open window
+  // without changing its route — so the window does the routing itself.
+  useEffect(() => routeFromServiceWorker(navigator.serviceWorker), []);
 
   // Service-wide changes, for as long as we are let in.
   useEffect(() => {

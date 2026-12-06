@@ -45,16 +45,36 @@ self.addEventListener('push', (event) => {
 async function openThread(url) {
   const target = new URL(url || '/', self.location.origin);
   const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-  const app = windows.find((client) => new URL(client.url).origin === target.origin);
+  const app = windows.find((client) => {
+    try {
+      return new URL(client.url).origin === target.origin;
+    } catch {
+      return false;
+    }
+  });
   if (app) {
     try {
+      // The ordinary case: this worker controls the window and can take it there itself.
       await app.navigate(target.href);
-      return await app.focus();
     } catch {
-      // `includeUncontrolled` can return a client that cannot be navigated by this worker.
+      // A window this worker does not control — the usual shape of an installed app raised
+      // before the worker claimed it. It routes itself instead: `openWindow` would only bring
+      // an already-open window forward without changing its route, and the click would look
+      // like it opened the wrong chat, or nothing at all.
+      app.postMessage({ chat_navigate: target.pathname + target.search });
     }
+    try {
+      await app.focus();
+    } catch {
+      // Focusing is a nicety; the window has already been told where to go.
+    }
+    return;
   }
-  return self.clients.openWindow(target.href);
+  try {
+    return await self.clients.openWindow(target.href);
+  } catch {
+    // No window to reuse and the browser refused to open one. Nothing else to try.
+  }
 }
 
 async function answerFromPush(notification, action) {

@@ -170,4 +170,75 @@ describe('the push-only service worker', () => {
       actions: [],
     });
   });
+  it('a window that is already open is told to route itself, not left where it was', async () => {
+    const { handlers, sw } = worker();
+    const app = {
+      url: 'https://chat.example/t/old',
+      postMessage: vi.fn(),
+      focus: vi.fn().mockResolvedValue(undefined),
+      navigate: vi.fn().mockRejectedValue(new Error('not controlled')),
+    };
+    sw.clients.matchAll.mockResolvedValue([app]);
+    const event = {
+      action: '',
+      notification: {
+        data: { url: '/t/new', thread: 't1', question: 'q1', token: 'secret' },
+        close: vi.fn(),
+      },
+      waitUntil: vi.fn(),
+    };
+    handlers.notificationclick(event);
+    await event.waitUntil.mock.calls[0][0];
+    // Not `openWindow` (in an installed app it raises the old window without changing its
+    // route), and the window is told to route itself because this worker may not control it.
+    expect(app.postMessage).toHaveBeenCalledWith({ chat_navigate: '/t/new' });
+    expect(app.focus).toHaveBeenCalledOnce();
+    expect(sw.clients.openWindow).not.toHaveBeenCalled();
+  });
+
+  it('a controlled window is navigated directly, without a second route through the page', async () => {
+    const { handlers, sw } = worker();
+    const app = {
+      url: 'https://chat.example/t/old',
+      postMessage: vi.fn(),
+      focus: vi.fn().mockResolvedValue(undefined),
+      navigate: vi.fn().mockResolvedValue(undefined),
+    };
+    sw.clients.matchAll.mockResolvedValue([app]);
+    const event = {
+      action: '',
+      notification: {
+        data: { url: '/t/new', thread: 't1', question: 'q1', token: 'secret' },
+        close: vi.fn(),
+      },
+      waitUntil: vi.fn(),
+    };
+    handlers.notificationclick(event);
+    await event.waitUntil.mock.calls[0][0];
+    expect(app.navigate).toHaveBeenCalledWith('https://chat.example/t/new');
+    expect(app.postMessage).not.toHaveBeenCalled();
+    expect(sw.clients.openWindow).not.toHaveBeenCalled();
+  });
+
+  it('with no window open, the browser is asked to open the thread and a refusal is survived', async () => {
+    const { handlers, sw } = worker();
+    sw.clients.matchAll.mockResolvedValue([]);
+    sw.clients.openWindow.mockResolvedValueOnce({});
+    let event = {
+      action: '',
+      notification: {
+        data: { url: '/t/new', thread: 't1', question: 'q1', token: 'secret' },
+        close: vi.fn(),
+      },
+      waitUntil: vi.fn(),
+    };
+    handlers.notificationclick(event);
+    await event.waitUntil.mock.calls[0][0];
+    expect(sw.clients.openWindow).toHaveBeenCalledWith('https://chat.example/t/new');
+
+    sw.clients.openWindow.mockRejectedValueOnce(new Error('popups refused'));
+    event = { ...event, waitUntil: vi.fn() };
+    expect(() => handlers.notificationclick(event)).not.toThrow();
+    await expect(event.waitUntil.mock.calls[0][0]).resolves.toBeUndefined();
+  });
 });

@@ -21,6 +21,17 @@ export function navigate(to: string, replace = false) {
   });
 }
 
+/** Go where a service worker asks. Used by a notification click, which cannot navigate us. */
+export function routeFromServiceWorker(target: ServiceWorkerContainer | undefined): () => void {
+  if (!target) return () => {};
+  const asked = (event: MessageEvent) => {
+    const to = (event.data as { chat_navigate?: unknown } | null)?.chat_navigate;
+    if (typeof to === 'string' && to.startsWith('/')) navigate(to);
+  };
+  target.addEventListener('message', asked as EventListener);
+  return () => target.removeEventListener('message', asked as EventListener);
+}
+
 export function useRoute() {
   const [path, setPath] = useState(current);
 
