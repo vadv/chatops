@@ -1,12 +1,10 @@
-// What the context holds, read under the composer next to the model: how full the window
-// is, and — opened — which pieces of the next prompt take the room.
+// What the context holds, read under the composer: how full the window is — the ring on the
+// one setup button — and, opened, which pieces of the next prompt take the room.
 
-import { ChevronDown, Gauge } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../lib/api';
 import { compact } from '../../lib/format';
 import type { ContextReport } from '../../lib/types';
-import { Menu } from '../ui';
 
 type Piece = keyof ContextReport['parts'];
 
@@ -22,26 +20,24 @@ const PIECES: ReadonlyArray<readonly [Piece, string, string]> = [
   ['results', 'Tool results', 'as sent: large ones cut to head and tail'],
 ];
 
-export function ContextInfo({
-  thread,
-  running,
-  stamp,
-}: {
-  thread: string;
-  running: boolean;
-  /** Changes with the transcript: the numbers are read again. */ stamp: number;
-}) {
-  const [report, setReport] = useState<ContextReport | null>(null);
+/** The share of the window the next prompt takes, 0..1; 0 while the numbers are unread. */
+function shareOf(report: ContextReport | null): number {
+  return report && report.window > 0 ? Math.min(1, report.estimated / report.window) : 0;
+}
 
-  // Fresh once, and again whenever a turn ends. While a turn runs the numbers move with
-  // every step, and re-reading them on each of those is noise — but the first reading is
-  // taken whatever the turn is doing, so a page opened on a running thread does not sit
-  // on "ctx …" until it finishes.
+/**
+ * The context numbers. Fresh once, and again whenever a turn ends. While a turn runs the
+ * numbers move with every step, and re-reading them on each of those is noise — but the first
+ * reading is taken whatever the turn is doing, so a page opened on a running thread does not
+ * sit on an empty ring until it finishes.
+ */
+export function useContextReport(thread: string, running: boolean, stamp: number | undefined) {
+  const [report, setReport] = useState<ContextReport | null>(null);
   const read = useRef('');
   useEffect(() => {
-    if (running && read.current === thread) return;
+    if (stamp === undefined || (running && read.current === thread)) return;
     read.current = thread;
-    // An information chip never nags: unreadable numbers are simply not shown.
+    // An information control never nags: unreadable numbers are simply not shown.
     let gone = false;
     api.context(thread).then(
       (r) => !gone && setReport(r),
@@ -51,63 +47,71 @@ export function ContextInfo({
       gone = true;
     };
   }, [thread, running, stamp]);
+  return report;
+}
 
-  const used = report?.estimated ?? 0;
-  const window = report?.window ?? 0;
-  const share = window > 0 ? used / window : 0;
-  const biggest = Math.max(1, ...(report ? Object.values(report.parts) : [0]));
-
+/** The ring alone: how full the window is — amber past 70%, red past 90%. */
+export function ContextRing({ report }: { report: ContextReport | null }) {
+  const share = shareOf(report);
   return (
-    <Menu
-      label="What the context holds"
-      align="left"
-      drop="up"
-      keepOpen
-      panelClassName="ctx-pop"
-      summary={
-        <span className="composer-chip opens" data-tip="What the context holds">
-          <Gauge size={12} />
-          <span className="num">
-            ctx {report ? compact(used) : '…'}
-            {window > 0 && ` / ${compact(window)}`}
-          </span>
-          <ChevronDown size={11} className="chev" />
-        </span>
-      }
+    <svg
+      className="ctx-ring"
+      viewBox="0 0 20 20"
+      width="14"
+      height="14"
+      aria-hidden="true"
+      data-level={share > 0.9 ? 'full' : share > 0.7 ? 'high' : 'ok'}
     >
-      {report && (
-        <>
-          <div className="ctx-head">
-            <span>Context</span>
-            <span className="num">
-              {(share * 100).toFixed(share < 0.1 ? 1 : 0)}% of {compact(window)}
-            </span>
-          </div>
-          <div className="ctx-bar">
-            <span style={{ width: `${Math.min(100, share * 100).toFixed(2)}%` }} />
-          </div>
-          <ul className="ctx-parts">
-            {PIECES.map(([key, label, note]) => {
-              const tokens = report.parts[key];
-              return (
-                <li key={key}>
-                  <span className="ctx-part-label">{label}</span>
-                  <span className="ctx-part-bar">
-                    <span style={{ width: `${((tokens / biggest) * 100).toFixed(1)}%` }} />
-                  </span>
-                  <span className="ctx-part-value num">{tokens > 0 ? compact(tokens) : '—'}</span>
-                  {note && tokens > 0 && <span className="ctx-part-note">{note}</span>}
-                </li>
-              );
-            })}
-          </ul>
-          <p className="ctx-foot">
-            An estimate of the next prompt; {compact(report.reply)} tokens are kept free for the reply
-            {report.reported != null && `; the last one was ${compact(report.reported)} as the model server counted them`}. As the window
-            fills up, older turns fold into the digest.
-          </p>
-        </>
-      )}
-    </Menu>
+      <circle className="ctx-ring-track" cx="10" cy="10" r="7" fill="none" />
+      <circle
+        className="ctx-ring-fill"
+        cx="10"
+        cy="10"
+        r="7"
+        fill="none"
+        pathLength="100"
+        strokeDasharray={`${(share * 100).toFixed(2)} 100`}
+        transform="rotate(-90 10 10)"
+      />
+    </svg>
+  );
+}
+
+/** The numbers behind the ring: the share, the bar, and which pieces of the prompt take the room. */
+export function ContextBreakdown({ report }: { report: ContextReport | null }) {
+  if (!report) return;
+  const share = shareOf(report);
+  const biggest = Math.max(1, ...Object.values(report.parts));
+  return (
+    <>
+      <div className="ctx-head">
+        <span>Context</span>
+        <span className="num">
+          {(share * 100).toFixed(share < 0.1 ? 1 : 0)}% of {compact(report.window)}
+        </span>
+      </div>
+      <div className="ctx-bar">
+        <span style={{ width: `${(share * 100).toFixed(2)}%` }} />
+      </div>
+      <ul className="ctx-parts">
+        {PIECES.map(([key, label, note]) => {
+          const tokens = report.parts[key];
+          return (
+            <li key={key} data-tip={note && tokens > 0 ? note : undefined}>
+              <span className="ctx-part-label">{label}</span>
+              <span className="ctx-part-bar">
+                <span style={{ width: `${((tokens / biggest) * 100).toFixed(1)}%` }} />
+              </span>
+              <span className="ctx-part-value num">{tokens > 0 ? compact(tokens) : '—'}</span>
+            </li>
+          );
+        })}
+      </ul>
+      <p className="ctx-foot">
+        An estimate of the next prompt; {compact(report.reply)} tokens are kept free for the reply
+        {report.reported != null && `; the last one was ${compact(report.reported)} as the model server counted them`}. As the window fills
+        up, older turns fold into the digest.
+      </p>
+    </>
   );
 }

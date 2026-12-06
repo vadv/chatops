@@ -722,11 +722,38 @@
   user-select: text;
 }
 
-/* ---- what the context holds: the readout under the composer -------------------------- */
+/* ---- the one setup button under the composer: a ring for the context, and — opened —
+      the numbers, the agent and the model ------------------------------------------------- */
 
-.ctx-pop {
+.setup-pop {
   width: 320px;
   padding: 12px;
+}
+
+.ctx-ring {
+  display: block;
+  flex: none;
+}
+
+.ctx-ring-track {
+  stroke: var(--line-3);
+  stroke-width: 3;
+}
+
+.ctx-ring-fill {
+  stroke: var(--acc);
+  stroke-width: 3;
+  transition:
+    stroke-dasharray var(--t-2) var(--ease),
+    stroke var(--t-2) var(--ease);
+}
+
+.ctx-ring[data-level='high'] .ctx-ring-fill {
+  stroke: var(--amber);
+}
+
+.ctx-ring[data-level='full'] .ctx-ring-fill {
+  stroke: var(--red);
 }
 
 .ctx-head {
