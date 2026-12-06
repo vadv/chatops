@@ -53,3 +53,15 @@ it('without a push subscription, an explicit question becomes the toast', async 
   finished('Which environment?');
   await vi.waitFor(() => expect(toast).toHaveBeenCalledWith('“Deploy” asks: Which environment?', 'ok', expect.anything()));
 });
+
+it('a thread is seen up to its last event, never back, and forgotten once deleted', () => {
+  store.state = { ...store.state, seen: {}, threads: { t1: { id: 't1', chat: 'c1', title: 'T', status: 'idle' } as ThreadMeta } };
+  store.markSeen('t1', 12);
+  expect(store.state.seen.t1).toBe(12);
+  expect(localStorage.getItem('chat.seen')).toBe('{"t1":12}');
+  store.markSeen('t1', 5);
+  expect(store.state.seen.t1).toBe(12);
+  store.apply({ type: 'thread_deleted', data: { id: 't1' } } as never);
+  expect(store.state.seen.t1).toBeUndefined();
+  expect(localStorage.getItem('chat.seen')).toBe('{}');
+});

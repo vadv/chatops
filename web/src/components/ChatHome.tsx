@@ -164,7 +164,7 @@ export function ChatHome({ id }: { id: string }) {
           {threads.length ? (
             <div className="panel-list">
               {threads.map((t) => (
-                <ThreadRow key={t.id} thread={t} active={false} />
+                <ThreadRow key={t.id} thread={t} active={false} seen={state.seen} />
               ))}
             </div>
           ) : (

@@ -34,7 +34,7 @@ import { clock, fullStamp } from '../lib/format';
 import { PREF_THINKING } from '../lib/keys';
 import { usePref } from '../lib/prefs';
 import { navigate } from '../lib/router';
-import { jobsForThread, useStoreState } from '../lib/store';
+import { jobsForThread, store, useStoreState } from '../lib/store';
 import { pendingQuestionCall, resultsByCall, threadStore, useThread } from '../lib/thread';
 import { toast } from '../lib/toasts';
 import type { AssistantBlock, Block } from '../lib/types';
@@ -140,6 +140,17 @@ export function ThreadView({ id }: { id: string }) {
   const last = state.blocks[state.blocks.length - 1];
   const streaming = last !== undefined && !last.complete && (last.kind === 'assistant' || last.kind === 'tool');
   const retryable = !running && last?.kind === 'system' && last.code !== undefined && RETRYABLE.has(last.code);
+
+  // Looking at the thread is reading it: while the tab is visible, everything it holds is seen.
+  const seq = meta?.last_seq ?? 0;
+  useEffect(() => {
+    const mark = () => {
+      if (document.visibilityState === 'visible') store.markSeen(id, seq);
+    };
+    mark();
+    document.addEventListener('visibilitychange', mark);
+    return () => document.removeEventListener('visibilitychange', mark);
+  }, [id, seq]);
 
   // Whether the finished turn's reasoning stays open. Latched ONCE, at the turn's
   // end, from where the reader then was — never from the scroll position afterwards:

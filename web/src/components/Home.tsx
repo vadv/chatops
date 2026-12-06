@@ -154,7 +154,7 @@ export function Home() {
             {running.length ? (
               <div className="side-list">
                 {running.map((t) => (
-                  <ThreadRow key={t.id} thread={t} active={false} />
+                  <ThreadRow key={t.id} thread={t} active={false} seen={state.seen} />
                 ))}
               </div>
             ) : (
