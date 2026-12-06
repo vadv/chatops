@@ -30,9 +30,10 @@ use crate::{
 const PUSH_TTL: Duration = Duration::from_secs(60 * 60);
 /// An authenticated key can add browsers, but not grow the file without limit.
 const MAX_SUBSCRIPTIONS: usize = 128;
-/// The VAPID contact is a required JWT claim, not a delivery address. This service has no
-/// configured administrator mailbox, so use a deliberately non-deliverable one.
-const VAPID_CONTACT: &str = "mailto:chatops@example.invalid";
+/// Apple answers 403 BadJwtToken to a contact on a local or `.invalid` domain, while other
+/// push services accept it. No real mailbox is implied; the reserved public domain keeps the
+/// required claim valid for Apple too.
+const VAPID_CONTACT: &str = "mailto:chatops@example.com";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SubscriptionKeys {
@@ -420,13 +421,6 @@ impl Notifications {
 
         let requests = subscriptions.iter().map(|subscription| async {
             let result = self.send_one(pair, subscription, &payload).await;
-            // Successes matter as much as refusals while a browser is silent: one accepted
-            // subscription and one stale one are otherwise indistinguishable in the journal.
-            if let Ok((status, _)) = &result
-                && (200..300).contains(status)
-            {
-                tracing::info!(status, created = %subscription.created, "a push service accepted a notification");
-            }
             (subscription.endpoint.clone(), result)
         });
         let outcomes = join_all(requests).await;
