@@ -6,6 +6,7 @@ import { Hamburger, Segmented } from '../ui';
 import { Appearance } from './Appearance';
 import { Keys } from './Keys';
 import { SecretsPanel } from '../hands/SecretsPanel';
+import { Storage } from './Storage';
 import { Model } from './Model';
 import { Prompts } from './Prompts';
 
@@ -14,6 +15,7 @@ const TABS = [
   ['model', 'Model'],
   ['keys', 'Keys'],
   ['secrets', 'Secrets'],
+  ['storage', 'Storage'],
   ['appearance', 'Appearance'],
 ] as const;
 
@@ -43,6 +45,8 @@ export function Admin({ tab }: { tab: string }) {
           <Keys />
         ) : current === 'secrets' ? (
           <SecretsPanel scope="shared" />
+        ) : current === 'storage' ? (
+          <Storage />
         ) : current === 'appearance' ? (
           <Appearance />
         ) : (

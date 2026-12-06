@@ -471,6 +471,82 @@ impl Store {
 
     // ---- chats
 
+    /// How many entries a folder holds, and how deep the bytes go. Links are listed in the
+    /// count but never followed: a workspace symlink must not make the number a claim about
+    /// something outside the data directory.
+    pub async fn trash_stats(&self) -> (usize, u64) {
+        dir_stats(&self.root.join("trash")).await
+    }
+
+    /// Empty the trash by hand. Nothing else in the service deletes from here: what was put
+    /// aside stays until the operator says otherwise.
+    pub async fn empty_trash(&self) -> Result<usize, AppError> {
+        let trash = self.root.join("trash");
+        let Ok(mut rd) = tokio::fs::read_dir(&trash).await else {
+            return Ok(0);
+        };
+        let (mut removed, mut failed) = (0usize, 0usize);
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            let path = entry.path();
+            let gone = if entry.file_type().await.map(|t| t.is_dir()).unwrap_or(false) {
+                tokio::fs::remove_dir_all(&path).await
+            } else {
+                tokio::fs::remove_file(&path).await
+            };
+            match gone {
+                Ok(()) => removed += 1,
+                Err(e) => {
+                    failed += 1;
+                    tracing::warn!(path = %path.display(), error = %e, "trash entry could not be removed");
+                }
+            }
+        }
+        if failed > 0 {
+            return Err(AppError::internal(format!(
+                "{removed} of {} entries were removed; {failed} could not be, and are named in the log",
+                removed + failed
+            )));
+        }
+        self.touch();
+        Ok(removed)
+    }
+
+    /// What the operator's uploads to one chat are costing on disk.
+    pub async fn chat_attachments_stats(&self, chat: &str) -> (usize, u64) {
+        dir_stats(&self.workspace_dir(chat).join("attachments")).await
+    }
+
+    /// Remove one chat's uploads. The chat and its memory are untouched: these are the files
+    /// the operator dragged in, and a message may still name one.
+    pub async fn delete_chat_attachments(&self, chat: &str) -> Result<usize, AppError> {
+        let dir = self.workspace_dir(chat).join("attachments");
+        let Ok(mut rd) = tokio::fs::read_dir(&dir).await else {
+            return Ok(0);
+        };
+        let (mut removed, mut failed) = (0usize, 0usize);
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            let path = entry.path();
+            let gone = if entry.file_type().await.map(|t| t.is_dir()).unwrap_or(false) {
+                tokio::fs::remove_dir_all(&path).await
+            } else {
+                tokio::fs::remove_file(&path).await
+            };
+            match gone {
+                Ok(()) => removed += 1,
+                Err(e) => {
+                    failed += 1;
+                    tracing::warn!(path = %path.display(), error = %e, "attachment could not be removed");
+                }
+            }
+        }
+        if failed > 0 {
+            return Err(AppError::internal(format!(
+                "{removed} files were removed; {failed} could not be, and are named in the log"
+            )));
+        }
+        Ok(removed)
+    }
+
     pub async fn list_chats(&self) -> Vec<ChatMeta> {
         let version = self.version.load(Ordering::Relaxed);
         if let Some((at, cached)) = self.meta_cache().chats.clone()
@@ -832,6 +908,47 @@ async fn file_title(path: &Path) -> String {
         .trim_start_matches('#')
         .trim();
     line.chars().take(100).collect()
+}
+
+/// What is directly under a folder — the entries a delete would take — and how many bytes
+/// those entries hold once followed into. Links are counted as entries but never followed: a
+/// workspace symlink must not make the number a claim about something outside the data dir.
+async fn dir_stats(path: &Path) -> (usize, u64) {
+    let Ok(mut rd) = tokio::fs::read_dir(path).await else {
+        return (0, 0);
+    };
+    let mut entries = 0usize;
+    let mut bytes = 0u64;
+    let mut stack = Vec::new();
+    while let Ok(Some(entry)) = rd.next_entry().await {
+        entries += 1;
+        if let Ok(meta) = tokio::fs::symlink_metadata(entry.path()).await
+            && !meta.file_type().is_symlink()
+        {
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else {
+                bytes += meta.len();
+            }
+        }
+    }
+    while let Some(dir) = stack.pop() {
+        let Ok(mut rd) = tokio::fs::read_dir(&dir).await else {
+            continue;
+        };
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            if let Ok(meta) = tokio::fs::symlink_metadata(entry.path()).await
+                && !meta.file_type().is_symlink()
+            {
+                if meta.is_dir() {
+                    stack.push(entry.path());
+                } else {
+                    bytes += meta.len();
+                }
+            }
+        }
+    }
+    (entries, bytes)
 }
 
 pub(crate) async fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), AppError> {

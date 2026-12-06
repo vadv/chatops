@@ -43,6 +43,11 @@ export interface ProviderConfig {
   providers: Provider[];
 }
 
+export interface StorageReport {
+  trash: { items: number; bytes: number };
+  chats: { id: string; title: string; items: number; bytes: number }[];
+}
+
 export interface NotificationEventSettings {
   finished: boolean;
   failed: boolean;
