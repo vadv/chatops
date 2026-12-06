@@ -69,4 +69,3 @@ impl Store {
         }
     }
 }
-
