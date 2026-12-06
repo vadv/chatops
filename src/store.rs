@@ -14,7 +14,12 @@
 //!   trash/                        deleted things, until someone empties it
 //! ```
 
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicU64, Ordering},
+};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
@@ -261,17 +266,40 @@ struct StateDoc {
     queue: Vec<Queued>,
 }
 
-pub struct Store {
-    pub root: PathBuf,
+/// What a page load would otherwise re-read from disk: the chat list and each chat's thread
+/// list, parsed once and kept until the store itself writes. The service is the only writer
+/// while it runs, so every write bumps `version` and the next read rebuilds. A hand edit to a
+/// chat.md or state.md is picked up at restart.
+#[derive(Default)]
+struct MetaCache {
+    chats: Option<(u64, Vec<ChatMeta>)>,
+    threads: HashMap<String, (u64, Vec<(ThreadMeta, usize)>)>,
 }
 
+pub struct Store {
+    pub root: PathBuf,
+    /// Bumped by every document write and every trash move.
+    version: AtomicU64,
+    cache: Mutex<MetaCache>,
+}
 impl Store {
     /// The root is made absolute: the engine insists on absolute bind-mount sources,
     /// and the service may well be started with `--data-dir data`.
     pub fn new(root: PathBuf) -> Self {
         Self {
             root: std::path::absolute(&root).unwrap_or(root),
+            version: AtomicU64::new(0),
+            cache: Mutex::new(MetaCache::default()),
         }
+    }
+
+    /// What the metadata cache saw last; writes move it, reads compare against it.
+    fn touch(&self) {
+        self.version.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn meta_cache(&self) -> std::sync::MutexGuard<'_, MetaCache> {
+        self.cache.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     // ---- paths
@@ -355,7 +383,11 @@ impl Store {
         meta: &Map<String, Value>,
         body: &str,
     ) -> Result<(), AppError> {
-        atomic_write(path, doc::render(meta, body).as_bytes()).await
+        let written = atomic_write(path, doc::render(meta, body).as_bytes()).await;
+        if written.is_ok() {
+            self.touch();
+        }
+        written
     }
 
     pub async fn init(&self) -> Result<(), AppError> {
@@ -433,12 +465,19 @@ impl Store {
         let trash = self.root.join("trash");
         tokio::fs::create_dir_all(&trash).await?;
         tokio::fs::rename(path, trash.join(format!("{stamp}-{name}"))).await?;
+        self.touch();
         Ok(())
     }
 
     // ---- chats
 
     pub async fn list_chats(&self) -> Vec<ChatMeta> {
+        let version = self.version.load(Ordering::Relaxed);
+        if let Some((at, cached)) = self.meta_cache().chats.clone()
+            && at == version
+        {
+            return cached;
+        }
         let mut out = Vec::new();
         let Ok(mut rd) = tokio::fs::read_dir(self.chats_dir()).await else {
             return out;
@@ -452,6 +491,7 @@ impl Store {
             }
         }
         out.sort_by(|a, b| b.updated.cmp(&a.updated));
+        self.meta_cache().chats = Some((version, out.clone()));
         out
     }
 
@@ -515,6 +555,12 @@ impl Store {
     /// while the thread is still idle, so a process that dies before the turn starts leaves
     /// real work behind in a thread whose status says nothing is happening.
     pub async fn thread_states(&self, chat: &str) -> Vec<(ThreadMeta, usize)> {
+        let version = self.version.load(Ordering::Relaxed);
+        if let Some((at, cached)) = self.meta_cache().threads.get(chat).cloned()
+            && at == version
+        {
+            return cached;
+        }
         let mut out = Vec::new();
         let Ok(mut rd) = tokio::fs::read_dir(self.threads_dir(chat)).await else {
             return out;
@@ -533,6 +579,9 @@ impl Store {
                 }
             }
         }
+        self.meta_cache()
+            .threads
+            .insert(chat.to_string(), (version, out.clone()));
         out
     }
 
@@ -1167,5 +1216,52 @@ port 7878
         store.delete_memory(&chat.id, "db.md").await.unwrap();
         assert_eq!(store.list_memory(&chat.id).await.unwrap().len(), 1);
         assert!(store.delete_memory(&chat.id, "db.md").await.is_err());
+    }
+    #[tokio::test]
+    async fn a_page_load_does_not_re_read_the_disk_until_the_store_writes() {
+        let (_dir, store) = store().await;
+        let chat = store.create_chat("Incidents", "ops").await.unwrap();
+        let now = ids::now_rfc3339();
+        let meta = ThreadMeta {
+            id: ids::ulid(),
+            chat: chat.id.clone(),
+            title: "Disk full".into(),
+            status: IDLE.into(),
+            created: now.clone(),
+            updated: now,
+            digest_upto: 0,
+            last_error: None,
+            waiting_for_user: None,
+            provider: None,
+        };
+        store.create_thread(&meta, "NONCE12345").await.unwrap();
+
+        // First read goes to disk and fills the cache.
+        assert_eq!(store.list_chats().await.len(), 1);
+        assert_eq!(store.thread_states(&chat.id).await.len(), 1);
+
+        // Move the records away out of band: a cached read must still answer, which is the
+        // proof that no file was read.
+        let chat_md = store.chat_dir(&chat.id).join("chat.md");
+        tokio::fs::rename(&chat_md, chat_md.with_extension("hidden"))
+            .await
+            .unwrap();
+        assert_eq!(
+            store.list_chats().await.len(),
+            1,
+            "the chat list is answered from memory while nothing changed"
+        );
+        assert_eq!(
+            store.thread_states(&chat.id).await.len(),
+            1,
+            "and so are a chat's threads"
+        );
+
+        // The store's own write is what moves the cache.
+        store.trash(&store.chat_dir(&chat.id)).await.unwrap();
+        assert!(
+            store.list_chats().await.is_empty(),
+            "a write makes the next read see the disk again"
+        );
     }
 }
