@@ -277,7 +277,7 @@ export function ToolCard({
             result.complete &&
             (asked && !failed ? (
               <div className="tool-title">
-                <span>{waiting ? 'waiting for your answer' : 'answered'}</span>
+                <span>{waiting ? 'waiting for your answer' : 'question recorded'}</span>
               </div>
             ) : (
               <Section title="output" text={result.output} tone={failed ? 'error' : undefined}>

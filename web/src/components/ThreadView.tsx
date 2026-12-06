@@ -35,7 +35,7 @@ import { PREF_THINKING } from '../lib/keys';
 import { usePref } from '../lib/prefs';
 import { navigate } from '../lib/router';
 import { jobsForThread, useStoreState } from '../lib/store';
-import { resultsByCall, threadStore, useThread } from '../lib/thread';
+import { pendingQuestionCall, resultsByCall, threadStore, useThread } from '../lib/thread';
 import { toast } from '../lib/toasts';
 import type { AssistantBlock, Block } from '../lib/types';
 import { Markdown } from './Markdown';
@@ -326,6 +326,7 @@ export function ThreadView({ id }: { id: string }) {
     }
     return 0;
   })();
+  const waitingCall = pendingQuestionCall(state.blocks, meta?.waiting_for_user);
 
   const older = state.total > state.blocks.length ? state.total - state.blocks.length : 0;
   const empty = state.blocks.length === 0 && queue.length === 0;
@@ -518,7 +519,7 @@ export function ThreadView({ id }: { id: string }) {
                             showThinking={showThinking}
                             liveOutput={state.live}
                             chat={state.meta?.chat}
-                            waiting={Boolean(meta?.waiting_for_user)}
+                            waitingCall={waitingCall}
                             // Only the turn in play: the reader scrolling never reopens
                             // the reasoning of older turns, and a finished turn folds by the
                             // latched decision above, not by where the reader scrolls now.

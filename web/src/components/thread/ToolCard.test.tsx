@@ -158,4 +158,18 @@ describe('ToolCard', () => {
     expect(screen.queryByText(/The question is recorded/)).not.toBeInTheDocument();
     expect(screen.getByText('waiting for your answer')).toBeInTheDocument();
   });
+
+  it('does not call a question answered after its pending state clears', () => {
+    render(
+      <ToolCard
+        part={call({ name: 'wait_for_user', args: '{"question":"Continue?"}', input: { question: 'Continue?' } })}
+        streaming={false}
+        result={done({ output: 'The question is recorded.' })}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    expect(screen.getByText('question recorded')).toBeInTheDocument();
+    expect(screen.queryByText('answered')).toBeNull();
+    expect(screen.queryByText('waiting for your answer')).toBeNull();
+  });
 });
