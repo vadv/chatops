@@ -420,6 +420,13 @@ impl Notifications {
 
         let requests = subscriptions.iter().map(|subscription| async {
             let result = self.send_one(pair, subscription, &payload).await;
+            // Successes matter as much as refusals while a browser is silent: one accepted
+            // subscription and one stale one are otherwise indistinguishable in the journal.
+            if let Ok((status, _)) = &result
+                && (200..300).contains(status)
+            {
+                tracing::info!(status, created = %subscription.created, "a push service accepted a notification");
+            }
             (subscription.endpoint.clone(), result)
         });
         let outcomes = join_all(requests).await;
