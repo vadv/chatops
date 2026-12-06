@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from './api';
-import { applicationServerKey, disableNotifications, enableNotifications } from './notifications';
+import { applicationServerKey, disableNotifications, enableNotifications, notificationStatus, repairNotifications } from './notifications';
 
 vi.mock('./api', () => ({
   api: { pushConfig: vi.fn(), subscribePush: vi.fn(), unsubscribePush: vi.fn() },
@@ -90,6 +90,31 @@ describe('browser push subscriptions', () => {
     await enableNotifications();
     expect(subscription.unsubscribe).toHaveBeenCalledOnce();
     expect(registration.pushManager.subscribe).toHaveBeenCalledOnce();
+  });
+
+  it('a subscription made with another key is not enabled, and is replaced without a gesture', async () => {
+    subscription.options.applicationServerKey = Uint8Array.from([9, 9, 9]).buffer;
+    registration.pushManager.getSubscription.mockResolvedValue(subscription);
+    expect(await notificationStatus()).toMatchObject({ subscribed: false, stale: true });
+    await repairNotifications();
+    expect(subscription.unsubscribe).toHaveBeenCalledOnce();
+    expect(registration.pushManager.subscribe).toHaveBeenCalledOnce();
+    expect(config.subscribePush).toHaveBeenCalledOnce();
+  });
+
+  it('a subscription made with the key the service signs with is enabled', async () => {
+    subscription.options.applicationServerKey = applicationServerKey('AQID').buffer;
+    registration.pushManager.getSubscription.mockResolvedValue(subscription);
+    expect(await notificationStatus()).toMatchObject({ subscribed: true, stale: false });
+  });
+
+  it('a browser the repair fails on keeps its subscription and reports why', async () => {
+    subscription.options.applicationServerKey = Uint8Array.from([9, 9, 9]).buffer;
+    registration.pushManager.getSubscription.mockResolvedValue(subscription);
+    registration.pushManager.subscribe.mockRejectedValue(new Error('needs a gesture'));
+    await expect(repairNotifications()).resolves.toBeUndefined();
+    expect(subscription.unsubscribe).toHaveBeenCalledOnce();
+    expect(await notificationStatus()).toMatchObject({ subscribed: false, stale: true });
   });
 
   it('rolls back a new browser subscription when the service refuses it', async () => {

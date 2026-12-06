@@ -86,9 +86,11 @@ export function Notifications() {
               : 'This browser does not support Web Push.'
             : denied
               ? 'Notifications are blocked in the browser or operating system.'
-              : enabled
-                ? 'Enabled on this browser.'
-                : 'When a turn finishes, fails, or needs your answer.'}
+              : status.stale
+                ? 'The service\u2019s push key changed since this browser was enabled. Enable it again.'
+                : enabled
+                  ? 'Enabled on this browser.'
+                  : 'When a turn finishes, fails, or needs your answer.'}
       </p>
       {status?.supported && !denied && (
         <div>

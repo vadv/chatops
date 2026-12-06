@@ -6,21 +6,52 @@ export interface BrowserNotificationStatus {
   supported: boolean;
   permission: NotificationPermission | 'unsupported';
   subscribed: boolean;
+  /** The browser holds a subscription made with a key the service no longer has: the push
+   *  service refuses every request signed with the current one. */
+  stale?: boolean;
 }
 
 export function notificationsSupported(): boolean {
   return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 }
 
+let serviceKey: Promise<Uint8Array<ArrayBuffer> | null> | null = null;
+
+/** The key the service signs with now, read once per page load; null when it cannot be read. */
+function currentServiceKey(): Promise<Uint8Array<ArrayBuffer> | null> {
+  serviceKey ??= api
+    .pushConfig()
+    .then((config) => (config.public_key ? applicationServerKey(config.public_key) : null))
+    .catch(() => null);
+  return serviceKey;
+}
+
 export async function notificationStatus(): Promise<BrowserNotificationStatus> {
   if (!notificationsSupported()) return { supported: false, permission: 'unsupported', subscribed: false };
   const registration = await navigator.serviceWorker.getRegistration();
   const subscription = registration ? await registration.pushManager.getSubscription() : null;
+  if (!subscription) return { supported: true, permission: Notification.permission, subscribed: false };
+  // A subscription made with another key looks enabled and never delivers: the push service
+  // answers 403 to every request signed with the key the service holds now.
+  const key = await currentServiceKey();
+  const stale = key !== null && !sameKey(subscription.options.applicationServerKey, key);
   return {
     supported: true,
     permission: Notification.permission,
-    subscribed: Boolean(subscription && Notification.permission === 'granted'),
+    subscribed: !stale && Notification.permission === 'granted',
+    stale,
   };
+}
+
+/** Replaces a subscription the service can no longer use. The permission was given already, so
+ *  no gesture is needed; a browser that still refuses keeps its subscription and its `stale`
+ *  status, and the settings page offers the button. Never throws. */
+export async function repairNotifications(): Promise<void> {
+  try {
+    if ((await notificationStatus()).stale) await enableNotifications();
+  } catch {
+    // The settings page says what to do.
+  }
 }
 
 export function applicationServerKey(value: string): Uint8Array<ArrayBuffer> {
