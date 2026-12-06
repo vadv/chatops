@@ -30,10 +30,7 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
-  background:
-    radial-gradient(900px 520px at 0% -10%, color-mix(in oklab, var(--acc) 7%, transparent), transparent 60%),
-    radial-gradient(820px 520px at 100% 110%, color-mix(in oklab, var(--violet) 6%, transparent), transparent 60%), var(--bg-0);
-  background-attachment: fixed;
+  background: var(--bg-0);
 }
 
 button,

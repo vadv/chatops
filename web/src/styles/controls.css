@@ -6,14 +6,13 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 7px;
   color: var(--fg-0);
-  font-weight: 500;
+  font-weight: 550;
   white-space: nowrap;
   border-radius: var(--r-8);
   background: var(--bg-4);
   border: 1px solid var(--line-2);
-  box-shadow: var(--shadow-1);
   transition:
     background var(--t-1) var(--ease),
     border-color var(--t-1) var(--ease),
@@ -22,15 +21,15 @@
 }
 
 .btn-m {
-  height: 32px;
-  padding: 0 12px;
-  font-size: 13px;
+  height: 34px;
+  padding: 0 14px;
+  font-size: 14px;
 }
 
 .btn-s {
-  height: 26px;
-  padding: 0 9px;
-  font-size: 12.5px;
+  height: 28px;
+  padding: 0 10px;
+  font-size: 13px;
 }
 
 .btn:hover:not(:disabled) {
@@ -50,18 +49,50 @@
   display: inline-flex;
 }
 
+/* Icons: one size per context, whatever the call site asked for. Lucide scales by viewBox. */
+.btn svg,
+.icon-btn svg,
+.segmented svg,
+.tab svg,
+.menu-item svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.75;
+}
+
+.btn-s svg,
+.icon-btn-s svg,
+.chip svg,
+.composer-chip svg,
+.policy-chip svg,
+.menu-trigger svg {
+  width: 15px;
+  height: 15px;
+  stroke-width: 1.75;
+}
+
+/* The send button's arrow is the one icon that carries the composer: a step larger. */
+.send svg {
+  width: 18px;
+  height: 18px;
+}
+
+.send.stop svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* Filled with the accent, flat: one color, the ink on top of it. */
 .btn-primary {
-  background: linear-gradient(160deg, var(--acc-strong), var(--acc));
-  border-color: transparent;
+  background: var(--acc);
+  border-color: var(--acc);
   color: var(--acc-ink);
-  box-shadow:
-    0 1px 0 rgb(255 255 255 / 0.28) inset,
-    0 6px 18px -6px var(--acc-glow);
+  font-weight: 600;
 }
 
 .btn-primary:hover:not(:disabled) {
   background: var(--acc-strong);
-  border-color: transparent;
+  border-color: var(--acc-strong);
 }
 
 .btn-ghost {
@@ -98,13 +129,26 @@
 }
 
 .icon-btn-m {
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
 }
 
 .icon-btn-s {
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
+}
+
+/* On a finger, the small one gets a wider hit area without growing on screen. */
+@media (hover: none) {
+  .icon-btn-s {
+    position: relative;
+  }
+
+  .icon-btn-s::before {
+    content: '';
+    position: absolute;
+    inset: -4px;
+  }
 }
 
 .icon-btn:hover {
@@ -215,13 +259,14 @@ select.input {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 24px;
-  padding: 0 9px;
+  height: 26px;
+  padding: 0 10px;
   border-radius: var(--pill);
   border: 1px solid var(--line-2);
   background: var(--bg-3);
   color: var(--fg-1);
-  font-size: 12px;
+  font-size: 12.5px;
+  font-weight: 500;
   white-space: nowrap;
   transition:
     border-color var(--t-1) var(--ease),
@@ -258,10 +303,10 @@ button.chip:hover {
 .menu-trigger {
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   border-radius: var(--r-6);
-  color: var(--fg-3);
+  color: var(--fg-2);
   cursor: pointer;
   transition:
     background var(--t-1) var(--ease),
@@ -540,15 +585,16 @@ button.chip:hover {
 
 .segmented {
   display: inline-flex;
+  justify-self: start;
   gap: 2px;
   padding: 3px;
   border-radius: var(--r-10);
-  background: var(--bg-2);
+  background: var(--bg-3);
   border: 1px solid var(--line-2);
 }
 
 .segmented > button {
-  height: 26px;
+  height: 28px;
   padding: 0 12px;
   border-radius: var(--r-8);
   font-size: 13px;
@@ -566,7 +612,91 @@ button.chip:hover {
 .segmented > button.active {
   background: var(--bg-5);
   color: var(--fg-0);
+  font-weight: 600;
   box-shadow: var(--shadow-1);
+}
+
+/* The palette picker: a card per family, each drawn with that family's own tokens. */
+.palettes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  gap: 10px;
+}
+
+.theme-card {
+  display: grid;
+  gap: 3px;
+  padding: 8px;
+  text-align: left;
+  border-radius: var(--r-10);
+  background: var(--bg-2);
+  border: 1px solid var(--line-2);
+  transition:
+    border-color var(--t-1) var(--ease),
+    box-shadow var(--t-1) var(--ease);
+}
+
+.theme-card:hover {
+  border-color: var(--line-3);
+}
+
+.theme-card[aria-checked='true'] {
+  border-color: var(--acc);
+  box-shadow: 0 0 0 3px var(--acc-soft);
+}
+
+/* A thumbnail of a page in that palette: the chrome bar, two lines of text, a button. */
+.theme-card-shot {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  height: 84px;
+  padding: 10px 12px 0;
+  border-radius: var(--r-6);
+  background: var(--bg-0);
+  border: 1px solid var(--line-1);
+  overflow: hidden;
+}
+
+.theme-card-chrome {
+  height: 6px;
+  width: 40%;
+  margin-bottom: 3px;
+  border-radius: var(--pill);
+  background: var(--fg-4);
+  opacity: 0.7;
+}
+
+.theme-card-line {
+  height: 5px;
+  width: 78%;
+  border-radius: var(--pill);
+  background: var(--fg-2);
+  opacity: 0.75;
+}
+
+.theme-card-line.short {
+  width: 52%;
+  background: var(--fg-4);
+}
+
+.theme-card-btn {
+  width: 34px;
+  height: 12px;
+  margin-top: 4px;
+  border-radius: var(--r-4);
+  background: var(--acc);
+}
+
+.theme-card-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg-0);
+}
+
+.theme-card-note {
+  font-size: 12px;
+  color: var(--fg-3);
 }
 
 .spinner {
@@ -669,13 +799,13 @@ button.chip:hover {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 24px;
-  padding: 0 5px 0 9px;
+  height: 26px;
+  padding: 0 6px 0 10px;
   border-radius: var(--pill);
   border: 1px solid var(--line-2);
   background: var(--bg-3);
-  color: var(--fg-2);
-  font-size: 11.5px;
+  color: var(--fg-1);
+  font-size: 12.5px;
   font-weight: 500;
   white-space: nowrap;
   list-style: none;

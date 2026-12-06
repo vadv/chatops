@@ -147,10 +147,9 @@
   width: 24px;
   height: 24px;
   border-radius: 7px;
-  background: linear-gradient(135deg, var(--acc), var(--grad-acc-end));
+  background: var(--acc);
   color: var(--acc-ink);
   font-size: 11px;
-  box-shadow: 0 4px 14px -4px var(--acc-glow);
   transition: transform var(--t-3) var(--ease-out);
 }
 

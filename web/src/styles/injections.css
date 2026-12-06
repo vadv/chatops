@@ -108,7 +108,6 @@
   margin-left: -1.5px;
   border-radius: 2px;
   background: var(--acc);
-  box-shadow: 0 0 8px var(--acc-glow);
 }
 
 /* a schedule that runs many times a day is drawn as a fine comb */
@@ -206,7 +205,6 @@
 
 .job-light.on {
   background: var(--mint);
-  box-shadow: 0 0 8px var(--mint-glow);
 }
 
 .job-light.off {

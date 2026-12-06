@@ -1170,20 +1170,21 @@
   gap: 5px;
   flex: none;
   max-width: 220px;
-  height: 26px;
-  padding: 0 9px;
+  height: 28px;
+  padding: 0 10px;
   border-radius: var(--pill);
   border: 1px solid var(--line-2);
   background: var(--bg-3);
-  color: var(--fg-3);
-  font-size: 11.5px;
+  color: var(--fg-2);
+  font-size: 12.5px;
+  font-weight: 500;
   white-space: nowrap;
 }
 
 /* A chip that opens a menu reads as one. */
 .composer-chip.opens {
   cursor: pointer;
-  color: var(--fg-2);
+  color: var(--fg-1);
 }
 
 .composer-chip.opens:hover,
@@ -1202,7 +1203,7 @@
   gap: 4px;
   margin-right: 6px;
   color: var(--fg-4);
-  font-size: 11px;
+  font-size: 11.5px;
 }
 
 .composer-hints kbd {
@@ -1215,13 +1216,12 @@
 .send {
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
   flex: none;
   border-radius: var(--r-10);
-  background: linear-gradient(160deg, var(--acc-strong), var(--acc));
+  background: var(--acc);
   color: var(--acc-ink);
-  box-shadow: 0 4px 16px -6px var(--acc-glow);
   transition:
     background var(--t-1) var(--ease),
     color var(--t-1) var(--ease),
@@ -1237,13 +1237,13 @@
 }
 
 .send:disabled {
-  background: var(--bg-5);
-  color: var(--fg-4);
+  background: var(--bg-4);
+  color: var(--fg-3);
 }
 
 .send.stop {
-  background: var(--bg-5);
-  color: var(--fg-0);
+  background: var(--red-soft);
+  color: var(--red);
 }
 
 .send.stop:hover {
@@ -1359,29 +1359,6 @@
     padding: 6px 12px calc(12px + env(safe-area-inset-bottom));
   }
 
-  /* A phone has no room for the attach button, three chips, the context readout and
-     the send button on one line, so the bar breaks into two: the chips, then the actions
-     with send pinned right. The chips shrink to fit instead of holding their full width. */
-  .composer-bar {
-    flex-wrap: wrap;
-    row-gap: 6px;
-  }
-
-  .composer-left {
-    flex: 1 1 100%;
-    order: 1;
-  }
-
-  .composer-right {
-    flex: 1 1 100%;
-    order: 2;
-    margin-left: 0;
-  }
-
-  .composer-chip {
-    max-width: 46vw;
-  }
-
   .starters {
     grid-template-columns: 1fr;
   }
@@ -1390,6 +1367,12 @@
 /* Below a phone's width the call's arguments share their row with the duration and the
    state and get about sixty pixels left — unreadable. They take a line of their own. */
 @media (max-width: 600px) {
+  /* A phone has no room for the attach button, three chips, the context readout and the
+     send button on one line. The context readout goes (every answer still shows its token
+     count); the chips scroll inside their group, the send button stays in place. */
+  .composer-right .menu:has(.num) {
+    display: none;
+  }
   .tool-head {
     flex-wrap: wrap;
     row-gap: 2px;
