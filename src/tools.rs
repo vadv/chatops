@@ -475,6 +475,19 @@ pub(crate) fn arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
+/// The exact string, not trimmed: the text a tool writes, where the whitespace at both ends
+/// is part of the content. A secret value or a script must arrive as it was given; a name or a
+/// path may not carry the operator's stray newline.
+pub(crate) fn raw_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+}
+
+pub(crate) fn raw_required<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
+    raw_arg(args, key).ok_or_else(|| format!("argument `{key}` is required"))
+}
+
 pub(crate) fn required<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
     arg(args, key).ok_or_else(|| format!("argument `{key}` is required"))
 }
@@ -624,7 +637,7 @@ async fn memory_read(ctx: ToolCtx, args: Value) -> ToolResult {
 
 async fn memory_write(ctx: ToolCtx, args: Value) -> ToolResult {
     let path = required(&args, "path")?;
-    let content = required(&args, "content")?;
+    let content = raw_required(&args, "content")?;
     ctx.app
         .store
         .write_memory(&ctx.chat_id, path, content)

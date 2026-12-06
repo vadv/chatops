@@ -29,7 +29,7 @@ pub(super) fn register_running(r: &mut Registry) {
                 return Err("`tag` must be 1–64 characters of a-z A-Z 0-9 . _ -, starting with a letter or digit".into());
             }
             let ws = workspace_of(&ctx).await?;
-            let content = tools::arg(&args, "content");
+            let content = tools::raw_arg(&args, "content");
             // `content` with no `dockerfile` is a one-off probe or a scratch image: it goes
             // to a scratch file of its own, never over the workspace's own Dockerfile —
             // that file defines the agent's container and losing it costs the image.
@@ -292,8 +292,8 @@ pub(super) fn register_running(r: &mut Registry) {
             let path = required(&args, "path")?;
             let executable = args.get("executable").and_then(Value::as_bool).unwrap_or(false);
             let bytes: Vec<u8> = match (
-                args.get("content").and_then(Value::as_str),
-                args.get("from").and_then(Value::as_str),
+                tools::raw_arg(&args, "content"),
+                tools::arg(&args, "from"),
             ) {
                 (Some(_), Some(_)) => return Err("give `content` or `from`, not both".into()),
                 (None, None) => {

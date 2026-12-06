@@ -112,7 +112,7 @@ pub(super) fn register(r: &mut Registry) {
             }
             let description = tools::arg(&args, "description");
             let store = ctx.app.secrets(&ctx.chat_id).await?;
-            let (value, taken) = match (tools::arg(&args, "value"), tools::arg(&args, "path")) {
+            let (value, taken) = match (tools::raw_arg(&args, "value"), tools::arg(&args, "path")) {
                 (Some(value), None) => (value.as_bytes().to_vec(), None),
                 (None, Some(path)) => {
                     let ws = workspace_of(&ctx).await?;

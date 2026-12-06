@@ -763,3 +763,61 @@ async fn a_secret_taken_from_a_file_stays_until_the_store_has_it() {
         trashed.file_name()
     );
 }
+
+#[tokio::test]
+async fn what_a_tool_writes_arrives_as_it_was_given() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests_with_key(dir.path(), Some(dir.path().join("secrets.key"))).await;
+    let chat = app
+        .store
+        .create_chat_with(
+            "one",
+            "default",
+            store::MODE_ACT,
+            vec!["workspace".into(), "secrets".into()],
+        )
+        .await
+        .unwrap();
+    let policy = store::ToolPolicy::of(&chat);
+    let ctx = ToolCtx {
+        app: app.clone(),
+        chat_id: chat.id.clone(),
+        thread_id: ids::ulid(),
+        cancel: CancellationToken::new(),
+        out: Default::default(),
+    };
+    let call = |name: &'static str, args: Value| {
+        let app = app.clone();
+        let ctx = ctx.clone();
+        let policy = policy.clone();
+        async move { app.tools.call(ctx, &policy, name, args).await }
+    };
+
+    // A file's body is not a name: the whitespace at both ends is the content.
+    call(
+        "workspace_write",
+        json!({ "path": "keep.txt", "content": "  first  \n\n" }),
+    )
+    .await
+    .unwrap();
+    let read = app
+        .store
+        .workspace(&chat.id)
+        .bytes("keep.txt")
+        .await
+        .unwrap()
+        .1;
+    assert_eq!(String::from_utf8(read).unwrap(), "  first  \n\n");
+
+    // And a secret value is bytes the operator chose, spaces included.
+    call(
+        "secret_put",
+        json!({ "name": "kept", "value": "  a secret  " }),
+    )
+    .await
+    .unwrap();
+    let secret = call("secret_read", json!({ "name": "kept" }))
+        .await
+        .unwrap();
+    assert_eq!(secret, "  a secret  ");
+}

@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::{
     docker::{self, Container, Engine, Exec, ExecOptions, ROLE_SERVICE, ROLE_WORKSPACE, RunSpec},
     secrets,
-    tools::{self, Registry, ToolCtx, ToolResult, ToolSpec, obj, required},
+    tools::{self, Registry, ToolCtx, ToolResult, ToolSpec, obj, raw_required, required},
     workspace::Workspace,
 };
 
