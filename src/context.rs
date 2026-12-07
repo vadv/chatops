@@ -371,15 +371,26 @@ fn render(ctx: &Ctx, window: &[Block], level: usize, drop: usize) -> (Vec<Msg>, 
                     .into_iter()
                     .map(|(call, args)| {
                         open.push(call.id.clone());
-                        let args = ctx
-                            .artifacts
-                            .call_seq(&call.id)
-                            .and_then(|seq| ctx.artifacts.lookup(seq).map(|item| (seq, item)))
-                            .map(|(seq, item)| {
-                                let cleaned = crate::llm::clean_args(&args);
-                                crate::artifacts::render_call(item, seq, ctx.thread_id, &cleaned)
-                            })
-                            .unwrap_or(args);
+                        // Only substitute args for older turns — never the current one.
+                        // Substituting inside the active turn would rewrite the prefix
+                        // mid-turn and invalidate the entire downstream cache.
+                        let args = if !in_newest {
+                            ctx.artifacts
+                                .call_seq(&call.id)
+                                .and_then(|seq| ctx.artifacts.lookup(seq).map(|item| (seq, item)))
+                                .map(|(seq, item)| {
+                                    let cleaned = crate::llm::clean_args(&args);
+                                    crate::artifacts::render_call(
+                                        item,
+                                        seq,
+                                        ctx.thread_id,
+                                        &cleaned,
+                                    )
+                                })
+                                .unwrap_or(args)
+                        } else {
+                            args
+                        };
                         ToolCall {
                             id: call.id,
                             name: call.name,
@@ -412,19 +423,28 @@ fn render(ctx: &Ctx, window: &[Block], level: usize, drop: usize) -> (Vec<Msg>, 
                 if dropped.contains(&call.id) {
                     continue;
                 }
-                let has_artifact = ctx.artifacts.lookup(b.seq).is_some();
-                let rank = tool_blocks.iter().position(|&t| t == i).unwrap_or(0);
-                let elide = level >= 1 && in_newest && rank < keep_tools_from && !has_artifact;
-                let content = if let Some(item) = ctx.artifacts.lookup(b.seq) {
-                    crate::artifacts::render_result(item, b.seq, ctx.thread_id, &b.output)
-                } else if elide {
-                    format!(
-                        "[result elided to save context: {} chars; block #{}; use thread_read to see it]",
-                        b.output.len(),
-                        b.seq
-                    )
+                // Artifact projections apply only to older turns. Inside the active turn
+                // the raw output is sent as-is so the prefix stays byte-identical across
+                // tool steps — substituting mid-turn would invalidate downstream cache.
+                let content = if !in_newest {
+                    ctx.artifacts
+                        .lookup(b.seq)
+                        .map(|item| {
+                            crate::artifacts::render_result(item, b.seq, ctx.thread_id, &b.output)
+                        })
+                        .unwrap_or_else(|| project(&b.output, b.seq, cap))
                 } else {
-                    project(&b.output, b.seq, cap)
+                    let rank = tool_blocks.iter().position(|&t| t == i).unwrap_or(0);
+                    let elide = level >= 1 && rank < keep_tools_from;
+                    if elide {
+                        format!(
+                            "[result elided to save context: {} chars; block #{}; use thread_read to see it]",
+                            b.output.len(),
+                            b.seq
+                        )
+                    } else {
+                        project(&b.output, b.seq, cap)
+                    }
                 };
                 open.retain(|id| id != &call.id);
                 put(
