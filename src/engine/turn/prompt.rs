@@ -8,7 +8,7 @@ pub async fn system_prompt(
     app: &App,
     chat: &crate::store::ChatMeta,
     meta: &ThreadMeta,
-) -> (String, String) {
+) -> (String, String, String) {
     let prompt = app
         .store
         .read_prompt(&chat.prompt)
@@ -55,14 +55,6 @@ To filter or aggregate large output, write code in `lua` that reads the artifact
 directly — that keeps raw data out of your context. Prefer code that computes the answer\n\
 over loading entire results into the conversation.\n\n";
     let injections = crate::jobs::prompt_section();
-    let digest_section = if digest.is_empty() {
-        "## Thread digest\n\n_(nothing folded yet: the whole thread is in context)_".to_string()
-    } else {
-        format!(
-            "## Thread digest (covers blocks #1–#{})\n\n{digest}",
-            meta.digest_upto
-        )
-    };
     // The library entry is the base; what the operator wrote about this chat is added
     // after it, for the model to read in every thread.
     let about = app
@@ -76,20 +68,24 @@ over loading entire results into the conversation.\n\n";
     } else {
         Default::default()
     };
-    // Runtime notes explain the digest and the memory; they are stable, so they stay in the
-    // head. The thread's own title, the chat note, the memory index and the digest change,
-    // and go to the tail.
+    let digest_section = if digest.is_empty() {
+        "_(nothing folded yet: the whole thread is in context)_".to_string()
+    } else {
+        format!("_(covers blocks #1–#{})\n\n{digest}", meta.digest_upto)
+    };
+    // The library entry is the base. The thread's own title, the chat note and the memory
+    // index change, and go to the tail; the digest is its own message, after the head.
     let stable =
         format!("{prompt}\n\n{runtime_notes}\n\n{hands}{web}{code}{artifacts}{injections}",);
     let volatile = format!(
-        "[service] Thread `{}` — {}. Chat `{}` — {}.\n\n{about}## Chat memory index\n\n{}\n\n{digest_section}",
+        "[service] Thread `{}` — {}. Chat `{}` — {}.\n\n{about}## Chat memory index\n\n{}",
         meta.id,
         thread_title,
         chat.id,
         chat.title,
         memory_index(&memory),
     );
-    (stable, volatile)
+    (stable, digest_section, volatile)
 }
 
 pub fn memory_index(files: &[MemFile]) -> String {

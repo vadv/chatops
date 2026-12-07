@@ -300,9 +300,11 @@ export interface ContextReport {
   budget: number;
   reply: number;
   estimated: number;
-  /** Seq of the first block that is in the window verbatim. */
-  from: number;
+  /** Seq of the first block sent after the digest. */
+  window_from: number;
   digest_upto: number;
+  /** The prompt is larger than the budget and nothing older could be folded. */
+  over_budget: boolean;
   /** Input tokens of the newest model call, as the model server counted them. */
   reported: number | null;
   parts: Record<'instructions' | 'tools' | 'digest' | 'user' | 'assistant' | 'reasoning' | 'calls' | 'results', number>;

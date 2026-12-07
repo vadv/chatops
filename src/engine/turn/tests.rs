@@ -16,7 +16,7 @@ async fn the_system_prompt_carries_no_clock() {
         .unwrap();
     let h = app.create_thread(&chat.id, None).await.unwrap();
 
-    let (stable, volatile) = system_prompt(&app, &chat, &h.meta()).await;
+    let (stable, _digest, volatile) = system_prompt(&app, &chat, &h.meta()).await;
     let prompt = format!("{stable}\n{volatile}");
     assert!(
         !prompt.contains("Now:"),
@@ -61,7 +61,7 @@ async fn the_chat_note_follows_the_library_prompt_into_the_system_prompt() {
     let h = app.create_thread(&chat.id, None).await.unwrap();
 
     // Nothing written about the chat: there is no section for it.
-    let (plain, _) = system_prompt(&app, &chat, &h.meta()).await;
+    let (plain, _, _) = system_prompt(&app, &chat, &h.meta()).await;
     assert!(
         plain.contains("You are a helpful, precise assistant"),
         "{plain}"
@@ -72,7 +72,7 @@ async fn the_chat_note_follows_the_library_prompt_into_the_system_prompt() {
     // edited at any time — so it travels at the tail, never in the cached head.
     let note = "Night shift only: say so when a check has to wait for the morning.";
     app.store.write_chat(&chat, note).await.unwrap();
-    let (stable, volatile) = system_prompt(&app, &chat, &h.meta()).await;
+    let (stable, _digest, volatile) = system_prompt(&app, &chat, &h.meta()).await;
     assert!(stable.contains("You are a helpful, precise assistant"));
     assert!(
         !stable.contains(note),
@@ -1161,12 +1161,12 @@ async fn writing_memory_does_not_touch_the_cached_head() {
         .unwrap();
     let h = app.create_thread(&chat.id, None).await.unwrap();
 
-    let (before, _) = system_prompt(&app, &chat, &h.meta()).await;
+    let (before, _, _) = system_prompt(&app, &chat, &h.meta()).await;
     app.store
         .write_memory(&chat.id, "hosts.md", "# Hosts\n\n- prod-1: 10.0.0.11\n")
         .await
         .unwrap();
-    let (after, volatile) = system_prompt(&app, &chat, &h.meta()).await;
+    let (after, _, volatile) = system_prompt(&app, &chat, &h.meta()).await;
     assert_eq!(before, after, "a memory write changed the cached head");
     assert!(volatile.contains("memory/hosts.md"), "{volatile}");
 }

@@ -252,43 +252,87 @@ pub(super) async fn build_context(
         .read_chat_meta(&h.chat_id)
         .await
         .map_err(|e| e.message)?;
-    for _ in 0..MAX_COMPACT_ROUNDS {
-        let (system, volatile) = system_prompt(app, &chat, &h.meta()).await;
+    let mut keep = 3usize;
+    loop {
+        let (system, digest, volatile) = system_prompt(app, &chat, &h.meta()).await;
         let built = {
-            // Build under the lock: the window is a view of the blocks as they are now.
+            // Built under the lock: the log and the digest pointer are read together.
             let inner = h.lock();
+            if inner.poisoned {
+                return Err("thread handle is poisoned; it reloads after this turn".into());
+            }
             context::build(&context::Ctx {
                 system,
+                wire: &inner.wire,
+                digest_w: inner.meta.digest_w,
+                digest,
                 volatile,
-                blocks: &inner.blocks,
-                digest_upto: inner.meta.digest_upto,
                 budget_tokens: provider.prompt_budget(),
                 now: ids::now_rfc3339(),
-                artifacts: &inner.artifacts,
-                thread_id: &h.id,
             })
         };
-        match built.uncovered {
-            Some((from, to)) => {
-                phase(app, h, "compacting");
-                if let Err(e) = compact(app, h, model, provider, from, to).await {
-                    tracing::warn!(thread = %h.id, error = %e, "compaction failed");
-                    notice(
-                        app,
-                        h,
-                        "error",
-                        &format!("Could not fold older blocks into the digest: {e}"),
-                    )
-                    .await
-                    .ok();
-                    // Carry on without them: better a shorter memory than a dead thread.
-                    return Ok(built);
-                }
-            }
-            None => return Ok(built),
+        if !built.over_budget {
+            return Ok(built);
+        }
+        // Over budget: fold whole turns, oldest first, keeping the newest few verbatim.
+        // Each round re-reads the digest pointer and the log; `keep` widens when no
+        // fold is possible at the current width, down to folding everything before the
+        // newest turn. When even that is not enough, the turn runs on what there is.
+        if keep == 0 {
+            tracing::warn!(thread = %h.id, tokens = built.tokens, budget = provider.prompt_budget(), "context over budget with nothing left to fold");
+            return Ok(built);
+        }
+        let before = h.meta().digest_upto;
+        let Some(to) = fold_target(&h.blocks(), before, keep) else {
+            keep -= 1;
+            continue;
+        };
+        if to <= before {
+            keep -= 1;
+            continue;
+        }
+        phase(app, h, "compacting");
+        if let Err(e) = compact(app, h, model, provider, before + 1, to).await {
+            tracing::warn!(thread = %h.id, error = %e, "compaction failed");
+            notice(
+                app,
+                h,
+                "error",
+                &format!("Could not fold older blocks into the digest: {e}"),
+            )
+            .await
+            .ok();
+            // Carry on without them: better a shorter memory than a dead thread.
+            return Ok(built);
+        }
+        if h.meta().digest_upto == before {
+            keep -= 1;
         }
     }
-    Err("the context window did not converge".into())
+}
+
+/// Where to fold up to: the block just before the `keep`-th newest turn starts. `None`
+/// when there are not that many turns after the digest. `keep = 0` folds everything up to
+/// the newest turn, which is never split.
+fn fold_target(blocks: &[Block], digest_upto: u64, keep: usize) -> Option<u64> {
+    let starts: Vec<u64> = blocks
+        .iter()
+        .filter(|b| b.kind == Kind::User && b.seq > digest_upto)
+        .map(|b| b.seq)
+        .collect();
+    if starts.len() <= keep {
+        return None;
+    }
+    let target = if keep == 0 {
+        starts[starts.len() - 1]
+    } else {
+        starts[starts.len() - keep]
+    };
+    blocks
+        .iter()
+        .filter(|b| b.seq < target)
+        .map(|b| b.seq)
+        .max()
 }
 
 /// What the next prompt of a thread will hold, piece by piece: the readout under the
@@ -311,28 +355,25 @@ pub async fn context_report(app: &App, id: &str) -> Result<serde_json::Value, Ap
             ));
         }
     };
-    let (system, volatile) = system_prompt(app, &chat, &meta).await;
-    let digest = if meta.digest_upto > 0 {
-        app.store
+    let (system, digest, volatile) = system_prompt(app, &chat, &meta).await;
+    let digest_tokens = crate::context::estimate(
+        &app.store
             .read_digest(&chat.id, &meta.id)
             .await
-            .unwrap_or_default()
-    } else {
-        String::new()
-    };
+            .unwrap_or_default(),
+    );
     let tools = app.tools.specs_for(&policy(app, &chat.id).await);
     let (built, reported) = {
         // The same view a turn would build, under the same lock.
         let inner = h.lock();
         let built = context::build(&context::Ctx {
             system,
+            wire: &inner.wire,
+            digest_w: inner.meta.digest_w,
+            digest: digest.clone(),
             volatile,
-            blocks: &inner.blocks,
-            digest_upto: inner.meta.digest_upto,
             budget_tokens: provider.prompt_budget(),
             now: ids::now_rfc3339(),
-            artifacts: &inner.artifacts,
-            thread_id: &h.id,
         });
         // The input count of the newest model call, as the model server reported it.
         let reported = inner.blocks.iter().rev().find_map(|b| {
@@ -343,8 +384,6 @@ pub async fn context_report(app: &App, id: &str) -> Result<serde_json::Value, Ap
         });
         (built, reported)
     };
-    let digest_tokens = context::estimate(&digest);
-    // Tool definitions travel with every request, outside the builder's count.
     let tools_tokens = context::estimate(&serde_json::to_string(&tools).unwrap_or_default());
     let t = built.tally;
     Ok(json!({
@@ -353,8 +392,8 @@ pub async fn context_report(app: &App, id: &str) -> Result<serde_json::Value, Ap
         "reply": provider.max_output_tokens,
         // The whole prompt: messages as the builder estimates them, plus the tools.
         "estimated": built.tokens + tools_tokens,
-        "from": built.window_from,
-        "level": built.level,
+        "window_from": built.window_from,
+        "over_budget": built.over_budget,
         "digest_upto": meta.digest_upto,
         "reported": reported,
         "parts": {

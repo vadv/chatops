@@ -73,6 +73,7 @@ impl Msg {
     }
 
     /// Size in bytes, for token estimates.
+    #[allow(dead_code)]
     pub fn chars(&self) -> usize {
         match self {
             Msg::System(t) | Msg::User(t) => t.len(),

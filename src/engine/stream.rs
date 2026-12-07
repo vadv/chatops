@@ -280,8 +280,8 @@ pub(super) async fn stream_step(
         params: provider.extra_body.clone(),
         session: Some(h.id.clone()),
     };
-    if let Some(level) = (built.level > 0).then_some(built.level) {
-        tracing::debug!(thread = %h.id, level, tokens = built.tokens, window_from = built.window_from, "context squeezed");
+    if built.over_budget {
+        tracing::debug!(thread = %h.id, tokens = built.tokens, window_from = built.window_from, "context over budget, sent as is");
     }
     let mut stream = match model.stream(req).await {
         Ok(stream) => stream,

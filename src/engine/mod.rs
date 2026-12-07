@@ -60,7 +60,6 @@ const EVENT_CAPACITY: usize = 16_384;
 const MAX_MESSAGE: usize = 256 * 1024;
 /// Transcript text handed to the model in one digest update.
 const COMPACT_SLICE: usize = 24_000;
-const MAX_COMPACT_ROUNDS: usize = 4;
 
 const FALLBACK_PROMPT: &str = "You are a helpful assistant.";
 

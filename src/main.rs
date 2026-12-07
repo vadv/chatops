@@ -24,7 +24,6 @@ mod store;
 mod tools;
 mod transcript;
 mod web;
-#[allow(dead_code)]
 mod wire;
 mod workspace;
 
