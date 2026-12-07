@@ -19,42 +19,20 @@ impl HttpProvider {
 #[async_trait]
 impl ChatModel for HttpProvider {
     async fn stream(&self, req: CompletionRequest) -> Result<ItemStream, LlmError> {
-        // TEMP: hash the whole tools+messages body and log the first message hash, so the
-        // journal shows exactly which consecutive requests share a prefix.
+        // TEMP: dump every request body to a numbered file under /tmp/wire (PrivateTmp).
         {
-            let body = req.body();
-            let msgs = body
-                .get("messages")
-                .and_then(|m| m.as_array())
-                .cloned()
-                .unwrap_or_default();
-            let tools_hash = {
-                let t = body.get("tools").map(|t| t.to_string()).unwrap_or_default();
-                let mut h: u64 = 0xcbf29ce484222325;
-                for b in t.bytes() {
-                    h ^= b as u64;
-                    h = h.wrapping_mul(0x100000001b3);
-                }
-                h & 0xffff_ffff
-            };
-            let mut hashes = Vec::with_capacity(msgs.len());
-            for m in &msgs {
-                let t = m.to_string();
-                let mut h: u64 = 0xcbf29ce484222325;
-                for b in t.bytes() {
-                    h ^= b as u64;
-                    h = h.wrapping_mul(0x100000001b3);
-                }
-                hashes.push(h & 0xffff_ffff);
+            use std::io::Write;
+            let _ = std::fs::create_dir_all("/tmp/wire");
+            let body = req.body().to_string();
+            let n = std::fs::read_dir("/tmp/wire")
+                .map(|d| d.count())
+                .unwrap_or(0);
+            if let Ok(mut f) = std::fs::File::create(format!(
+                "/tmp/wire/{n:04}-{}.json",
+                req.model.replace('/', "_")
+            )) {
+                let _ = f.write_all(body.as_bytes());
             }
-            // Cumulative hash up to message N-4 (the stable prefix, excluding the last 3).
-            let stable_n = msgs.len().saturating_sub(3);
-            let mut cum: u64 = 0xcbf29ce484222325;
-            for h in &hashes[..stable_n] {
-                cum ^= *h;
-                cum = cum.wrapping_mul(0x100000001b3);
-            }
-            tracing::info!(model = %req.model, n = msgs.len(), tools = format!("{tools_hash:08x}"), prefix = format!("{cum:08x}"), "wire");
         }
         let mut request = self
             .client
