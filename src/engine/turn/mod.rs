@@ -245,7 +245,7 @@ pub(super) async fn build_context(
         let built = {
             // Build under the lock: the window is a view of the blocks as they are now.
             let inner = h.lock();
-            context::build(&context::Ctx {
+            let built = context::build(&context::Ctx {
                 system,
                 blocks: &inner.blocks,
                 digest_upto: inner.meta.digest_upto,
@@ -253,7 +253,14 @@ pub(super) async fn build_context(
                 now: ids::now_rfc3339(),
                 artifacts: &inner.artifacts,
                 thread_id: &h.id,
-            })
+            });
+            // TEMP: log message hashes to find cache-breaking changes.
+            for (i, m) in built.messages.iter().enumerate() {
+                let json = format!("{:?}", m);
+                let hash = json.len();
+                tracing::info!(thread = %h.id, msg = i, hash, "context message");
+            }
+            built
         };
         match built.uncovered {
             Some((from, to)) => {
