@@ -25,6 +25,9 @@ pub(crate) fn kick(app: Arc<App>, h: Arc<ThreadHandle>) {
             }
             if let Err(error) = deliver(&app, &h, items).await {
                 completed = Some(crate::notifications::Completion::Failed(error.message));
+                // The write that failed may have poisoned the handle; evict it here, as
+                // `run_turn` would have at its end.
+                evict_if_poisoned(&app, &h);
                 break;
             }
             match run_turn(&app, &h).await {
@@ -137,7 +140,22 @@ async fn run_turn(app: &Arc<App>, h: &Arc<ThreadHandle>) -> Outcome {
     h.persist(&app.store).await;
     app.bus
         .send(json!({ "type": "thread", "data": h.meta_api() }));
+    evict_if_poisoned(app, h);
     outcome
+}
+
+/// A handle whose last write failed is evicted at the end of the turn that failed — not
+/// when it was poisoned, so the old and a reloaded handle never both run a turn. The next
+/// access loads fresh through `wire::ensure`.
+pub(super) fn evict_if_poisoned(app: &App, h: &Arc<ThreadHandle>) {
+    if !h.lock().poisoned {
+        return;
+    }
+    tracing::error!(thread = %h.id, "evicting poisoned thread handle");
+    let mut threads = app.threads.lock().unwrap_or_else(|e| e.into_inner());
+    if threads.get(&h.id).is_some_and(|t| Arc::ptr_eq(t, h)) {
+        threads.remove(&h.id);
+    }
 }
 
 async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &CancellationToken) -> Outcome {

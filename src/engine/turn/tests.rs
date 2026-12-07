@@ -743,6 +743,20 @@ async fn long_threads_fold_old_turns_into_a_digest() {
 
     let meta = h.meta();
     assert!(meta.digest_upto > 0, "something was folded; got {meta:?}");
+    // The digest pointer on the wire is the `w` of the last folded entry; without it
+    // `build` would send the digest and every entry again.
+    {
+        let inner = h.lock();
+        let last_folded_w = inner
+            .wire
+            .iter()
+            .filter(|e| e.seq <= meta.digest_upto)
+            .map(|e| e.w)
+            .max()
+            .unwrap_or(0);
+        assert!(meta.digest_w > 0, "digest_w must move with digest_upto");
+        assert_eq!(meta.digest_w, last_folded_w);
+    }
     let digest = app
         .store
         .read_digest(&chat.id, &h.id)
@@ -1281,4 +1295,86 @@ async fn an_interrupted_turn_with_open_tool_calls_gets_placeholders_before_the_n
     // The mock provider completes every turn, so nothing is open; the bootstrap path
     // is covered by its own test. Here we only assert the invariant holds.
     assert!(!open, "the mock provider leaves no assistant open");
+}
+
+// Must 1 regression: `finish_abandoned` used to deadlock on `next_seq` under the lock.
+#[tokio::test(flavor = "multi_thread")]
+async fn finish_abandoned_does_not_deadlock_and_pairs_the_assistant() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests(dir.path()).await;
+    let chat = app
+        .store
+        .create_chat_with("Incidents", "ops", crate::store::MODE_ACT, vec![])
+        .await
+        .unwrap();
+    let h = app.create_thread(&chat.id, None).await.unwrap();
+    // Seal an assistant with one tool call by hand, the way `stream_step` would.
+    {
+        let mut inner = h.lock();
+        let mut b = Block::assistant(2, ids::now_rfc3339(), "mock");
+        b.parts.push(transcript::Part {
+            kind: transcript::PartKind::Tool,
+            text: "{}".into(),
+            call: Some(transcript::Call {
+                id: "c1".into(),
+                name: "memory_list".into(),
+            }),
+            ms: None,
+        });
+        b.complete = true;
+        b.attrs.insert("stop".into(), json!("tool_calls"));
+        inner.blocks.push(b);
+    }
+    let done = tokio::time::timeout(
+        Duration::from_secs(5),
+        calls::finish_abandoned(&app, &h, "test"),
+    )
+    .await
+    .expect("finish_abandoned must not deadlock")
+    .unwrap();
+    let _ = done;
+    let blocks = h.blocks();
+    assert_eq!(blocks.len(), 2, "assistant + one placeholder");
+    assert_eq!(blocks[1].kind, Kind::Tool);
+    assert_eq!(blocks[1].call.as_ref().unwrap().id, "c1");
+    assert_eq!(blocks[1].attrs["ok"], json!(false));
+    // Wire log: assistant then its tool, paired.
+    let inner = h.lock();
+    let roles: Vec<&str> = inner
+        .wire
+        .iter()
+        .map(|e| match &e.msg {
+            Msg::Assistant { .. } => "assistant",
+            Msg::Tool { .. } => "tool",
+            Msg::User(_) => "user",
+            Msg::System(_) => "system",
+        })
+        .collect();
+    assert_eq!(roles, ["assistant", "tool"]);
+}
+
+// Must 6 regression: a poisoned handle is evicted at the end of its turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_poisoned_handle_is_evicted_at_the_end_of_its_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests(dir.path()).await;
+    let chat = app
+        .store
+        .create_chat_with("Incidents", "ops", crate::store::MODE_ACT, vec![])
+        .await
+        .unwrap();
+    let h = app.create_thread(&chat.id, None).await.unwrap();
+    {
+        let mut inner = h.lock();
+        inner.poisoned = true;
+    }
+    // run_turn's tail evicts; drive it through the public path.
+    let _ = app.post_message(&h, "x".into()).await;
+    assert!(
+        wait_until(Duration::from_secs(10), || app.peek(&h.id).is_none()).await,
+        "the poisoned handle leaves the cache"
+    );
+    // The next access loads a fresh, unpoisoned handle.
+    let h2 = app.thread(&h.id).await.unwrap();
+    assert!(!h2.lock().poisoned);
 }

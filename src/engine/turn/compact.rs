@@ -67,7 +67,6 @@ pub async fn compact(
         pos = next;
         h.lock().meta.digest_upto = pos - 1;
     }
-    h.persist(&app.store).await;
     // Block seqs start at 1; an empty digest reports its coverage as 0.
     let first = from.max(1);
     let folded = if pos > from {
@@ -80,7 +79,22 @@ pub async fn compact(
     };
     notice(app, h, "compaction", &folded)
         .await
-        .map_err(|e| e.message)
+        .map_err(|e| e.message)?;
+    // The notice is the last folded block. `digest_w` is the wire seq of the last entry
+    // at or before `digest_upto`: `build` sends everything after it. Set only now, after
+    // the notice's own entry is written, so the fold covers exactly what was folded.
+    {
+        let mut inner = h.lock();
+        inner.meta.digest_w = inner
+            .wire
+            .iter()
+            .filter(|e| e.seq <= inner.meta.digest_upto)
+            .map(|e| e.w)
+            .max()
+            .unwrap_or(0);
+    }
+    h.persist(&app.store).await;
+    Ok(())
 }
 
 /// Transcript text for the digest: blocks `from..=to`, cut to roughly `cap` bytes.

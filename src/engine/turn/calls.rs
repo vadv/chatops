@@ -184,8 +184,7 @@ pub async fn run_tools(
             b.output = output.clone();
             b.attrs.insert("ok".into(), json!(ok));
             b.attrs.insert("ms".into(), json!(ms));
-            let api = masker.block(b).to_api();
-            emit(&mut inner, "block_end", api);
+            // `block_end` is emitted by `commit()` below, once the result is on disk.
             inner.blocks[idx].clone()
         };
         finished.push(block);
@@ -261,7 +260,8 @@ pub async fn finish_abandoned(
         {
             return Ok(());
         }
-        (a.clone(), h.next_seq())
+        let next = inner.blocks.last().map_or(1, |b| b.seq + 1); // under the guard: next_seq() would lock again
+        (a.clone(), next)
     };
     let calls: Vec<ToolCall> = assistant
         .tool_calls()

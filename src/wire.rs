@@ -526,9 +526,20 @@ pub fn find_unpaired(blocks: &[Block]) -> Option<Unpaired> {
     None
 }
 
-/// Bring the wire file in line with the transcript. Appends a line for every renderable
-/// block that has none; rewrites the whole file once when any line carries another
-/// version. Idempotent: a second run over an up-to-date file writes nothing.
+/// Bring the wire file in line with the transcript. Three things, in order:
+///
+/// 1. A partial trailing line (a crash mid-write) is physically truncated to the end of
+///    the last complete line. Nothing else is touched.
+/// 2. When any line carries another `WIRE_VERSION`, the whole file is rendered anew, once,
+///    with fresh `w`s. This is the only rewrite.
+/// 3. Every renderable block with no line gets one, appended in block order, `w` continuing
+///    from the file's last.
+///
+/// A wire line whose block is gone stays as it is: the chat may have deleted the block, the
+/// model has seen the entry, and neither is rewritten. `build` skips entries past
+/// `digest_w` by `w`, so an orphan costs nothing.
+///
+/// Idempotent: a second run over an up-to-date file writes nothing.
 pub async fn ensure<F>(
     path: &Path,
     blocks: &[Block],
@@ -541,11 +552,10 @@ where
         .await
         .map_err(|e| EnsureError::Io(e.to_string()))?
         .unwrap_or_default();
-    let report = EnsureReport {
+    let mut report = EnsureReport {
         dropped_partial: partial,
         ..EnsureReport::default()
     };
-    let mut report = report;
 
     if let Some(unpaired) = find_unpaired(blocks) {
         return Err(EnsureError::Unpaired(unpaired));
@@ -559,15 +569,15 @@ where
         }
     }
 
-    let versioned = existing.iter().any(|l| l.v != WIRE_VERSION);
-    let by_seq: BTreeMap<u64, &Line> = existing.iter().map(|l| (l.seq, l)).collect();
+    if partial {
+        truncate_partial_tail(path)
+            .await
+            .map_err(|e| EnsureError::Io(e.to_string()))?;
+    }
 
-    if versioned
-        || partial
-        || !existing.is_empty() && existing.iter().any(|l| !rendered.contains_key(&l.seq))
-    {
-        // Whole-file rewrite: version change, a partial tail, or a wire line whose block
-        // is gone. Every block is rendered in block order with fresh `w`s.
+    let versioned = existing.iter().any(|l| l.v != WIRE_VERSION);
+    if versioned {
+        // The one whole-file rewrite. Every block is rendered in block order with fresh `w`s.
         let old = existing.first().map(|l| l.v).unwrap_or(0);
         let mut text = String::new();
         let mut entries = Vec::new();
@@ -592,13 +602,11 @@ where
         tokio::fs::rename(&tmp, path)
             .await
             .map_err(|e| EnsureError::Io(e.to_string()))?;
-        if versioned {
-            report.migrated = Some((old, WIRE_VERSION));
-        }
+        report.migrated = Some((old, WIRE_VERSION));
         return Ok((entries, report));
     }
 
-    // Suffix repair: append what is missing, in block order.
+    // Suffix repair: append what is missing, in block order. Orphans are left alone.
     let mut entries: Vec<WireEntry> = existing
         .iter()
         .filter_map(|l| {
@@ -609,6 +617,7 @@ where
             })
         })
         .collect();
+    let by_seq: BTreeMap<u64, &Line> = existing.iter().map(|l| (l.seq, l)).collect();
     let mut next_w = existing.last().map_or(0, |l| l.w);
     let mut appended = Vec::new();
     for b in blocks {
@@ -648,6 +657,16 @@ where
     }
     entries.sort_by_key(|e| e.w);
     Ok((entries, report))
+}
+
+/// Cut the file back to the end of its last complete line.
+async fn truncate_partial_tail(path: &Path) -> io::Result<()> {
+    let bytes = tokio::fs::read(path).await?;
+    let complete_end = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    let file = tokio::fs::OpenOptions::new().write(true).open(path).await?;
+    file.set_len(complete_end as u64).await?;
+    file.sync_data().await?;
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -705,5 +724,165 @@ fn parse_msg(v: &serde_json::Value) -> Option<Msg> {
             content: v.get("content")?.as_str()?.to_string(),
         }),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod ensure_tests {
+    use super::*;
+    use crate::transcript::{Call, Part, PartKind};
+    use serde_json::json;
+
+    fn user(seq: u64) -> Block {
+        Block::user(seq, "2026-01-01T00:00:00Z", &format!("u{seq}"))
+    }
+
+    fn assistant(seq: u64, calls: &[(&str, &str)]) -> Block {
+        let mut b = Block::assistant(seq, "2026-01-01T00:00:00Z", "test");
+        for (id, args) in calls {
+            b.parts.push(Part {
+                kind: PartKind::Tool,
+                text: (*args).into(),
+                call: Some(Call {
+                    id: (*id).into(),
+                    name: "t".into(),
+                }),
+                ms: None,
+            });
+        }
+        b
+    }
+
+    fn tool(seq: u64, call_id: &str) -> Block {
+        let mut b = Block::tool(
+            seq,
+            "2026-01-01T00:00:00Z",
+            Call {
+                id: call_id.into(),
+                name: "t".into(),
+            },
+        );
+        b.output = "r".into();
+        b.complete = true;
+        b
+    }
+
+    fn render(b: &Block) -> Option<Msg> {
+        Some(Msg::User(b.kind.label().to_string()))
+    }
+
+    async fn tmp() -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("wire.jsonl");
+        (dir, p)
+    }
+
+    #[tokio::test]
+    async fn partial_tail_is_truncated_and_the_prefix_keeps_its_w() {
+        let (_d, p) = tmp().await;
+        std::fs::write(&p, "{\"w\":1,\"seq\":1,\"v\":1,\"msg\":{\"role\":\"user\",\"content\":\"a\"}}\n{\"w\":2,\"seq\":2").unwrap();
+        let blocks = vec![user(1), user(2), user(3)];
+        let (entries, report) = ensure(&p, &blocks, render).await.unwrap();
+        assert!(report.dropped_partial);
+        assert!(report.migrated.is_none());
+        assert_eq!(entries.iter().map(|e| e.w).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(entries[0].seq, 1);
+        // Line 1 is untouched: same bytes as written, `w` still 1.
+        let text = std::fs::read_to_string(&p).unwrap();
+        let first = text.lines().next().unwrap();
+        assert_eq!(
+            first,
+            "{\"w\":1,\"seq\":1,\"v\":1,\"msg\":{\"role\":\"user\",\"content\":\"a\"}}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_orphan_line_is_left_alone() {
+        let (_d, p) = tmp().await;
+        std::fs::write(&p, "{\"w\":1,\"seq\":1,\"v\":1,\"msg\":{\"role\":\"user\",\"content\":\"a\"}}\n{\"w\":2,\"seq\":2,\"v\":1,\"msg\":{\"role\":\"user\",\"content\":\"gone\"}}\n").unwrap();
+        // The transcript no longer has block 2 (the chat deleted it).
+        let blocks = vec![user(1), user(3)];
+        let (entries, report) = ensure(&p, &blocks, render).await.unwrap();
+        assert!(report.migrated.is_none());
+        assert_eq!(report.appended, 1);
+        let ws: Vec<u64> = entries.iter().map(|e| e.w).collect();
+        assert_eq!(ws, [1, 2, 3]);
+        assert_eq!(entries[1].seq, 2, "the orphan stays");
+        assert_eq!(entries[2].seq, 3);
+    }
+
+    #[tokio::test]
+    async fn version_migration_rewrites_everything_with_fresh_w() {
+        let (_d, p) = tmp().await;
+        std::fs::write(
+            &p,
+            "{\"w\":7,\"seq\":1,\"v\":0,\"msg\":{\"role\":\"user\",\"content\":\"a\"}}\n",
+        )
+        .unwrap();
+        let blocks = vec![user(1), user(2)];
+        let (entries, report) = ensure(&p, &blocks, render).await.unwrap();
+        assert_eq!(report.migrated, Some((0, WIRE_VERSION)));
+        assert_eq!(entries.iter().map(|e| e.w).collect::<Vec<_>>(), [1, 2]);
+    }
+
+    #[tokio::test]
+    async fn ensure_is_idempotent() {
+        let (_d, p) = tmp().await;
+        let blocks = vec![user(1), user(2)];
+        ensure(&p, &blocks, render).await.unwrap();
+        let before = std::fs::metadata(&p).unwrap().modified().unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let (_, report) = ensure(&p, &blocks, render).await.unwrap();
+        assert_eq!(report.appended, 0);
+        let after = std::fs::metadata(&p).unwrap().modified().unwrap();
+        assert_eq!(before, after);
+    }
+
+    #[tokio::test]
+    async fn a_legacy_unpaired_assistant_fails_closed() {
+        let (_d, p) = tmp().await;
+        let blocks = vec![user(1), assistant(2, &[("c1", "{}")]), user(3)];
+        let err = ensure(&p, &blocks, render).await.unwrap_err();
+        assert!(matches!(err, EnsureError::Unpaired(u) if u.assistant_seq == 2));
+    }
+
+    #[tokio::test]
+    async fn an_assistant_whose_placeholders_were_written_loads() {
+        let (_d, p) = tmp().await;
+        let blocks = vec![
+            user(1),
+            assistant(2, &[("c1", "{}")]),
+            tool(3, "c1"),
+            user(4),
+        ];
+        let (_, report) = ensure(&p, &blocks, render).await.unwrap();
+        assert_eq!(report.appended, 4);
+    }
+
+    #[tokio::test]
+    async fn a_trailing_assistant_with_open_calls_at_the_very_end_is_allowed() {
+        // The bootstrap repair writes placeholders before `ensure`; but a bare trailing
+        // assistant is not "mid-log" and must not be refused.
+        let (_d, p) = tmp().await;
+        let blocks = vec![user(1), assistant(2, &[("c1", "{}")])];
+        assert!(ensure(&p, &blocks, render).await.is_ok());
+    }
+
+    #[test]
+    fn a_secret_in_a_preview_is_detected() {
+        let mut masker = Masker::default();
+        let _ = &mut masker;
+        let m = Masker::new(&[crate::secrets::Secret {
+            meta: crate::secrets::Meta {
+                name: "t".into(),
+                description: String::new(),
+                created: String::new(),
+                updated: String::new(),
+            },
+            value: b"hunter2".to_vec(),
+        }]);
+        assert_ne!(m.text("prefix hunter2 suffix"), "prefix hunter2 suffix");
+        assert_eq!(m.text("clean"), "clean");
+        let _ = json!({});
     }
 }

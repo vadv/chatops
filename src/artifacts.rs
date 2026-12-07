@@ -286,7 +286,17 @@ pub async fn ensure(
             == Some(output.as_str())
             && tokio::fs::read_to_string(&cf).await.ok().as_deref()
                 == Some(pretty_args(&args_text).as_str());
-        if let (Some(_), true) = (current, files_match) {
+        // A preview written before a secret was known may hold it. Skip only when the
+        // masker leaves both previews as they are.
+        let previews_clean = current.is_none_or(|i| {
+            [&i.call.preview, &i.result.preview]
+                .into_iter()
+                .flatten()
+                .all(|p| masker.text(p) == *p)
+        });
+        if let (Some(_), true) = (current, files_match)
+            && previews_clean
+        {
             continue;
         }
 

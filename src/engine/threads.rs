@@ -32,14 +32,24 @@ impl App {
         thread_id: &str,
     ) -> Result<Arc<ThreadHandle>, AppError> {
         let (nonce, mut blocks) = self.store.read_transcript(chat_id, thread_id).await?;
-        let (meta, queue) = self.store.read_thread_state(chat_id, thread_id).await?;
+        let (mut meta, queue) = self.store.read_thread_state(chat_id, thread_id).await?;
         let thread_file = self.store.thread_file(chat_id, thread_id);
         // A transcript-only writer for the repair below; the real one, with the wire log,
         // is opened once the transcript is consistent and `wire::ensure` has run.
         let mut writer = Writer::open(&thread_file, &nonce).await?;
 
-        // A block without its `end` marker means the process died mid-turn: seal it.
-        if blocks.last().is_some_and(|b| !b.complete) {
+        // The service stopped mid-turn. Two repairs, in this order, both at the tail:
+        // 1. A block without its `end` marker is sealed (with `stop=interrupted` for an
+        //    assistant).
+        // 2. An assistant with tool calls that has no result for them — sealed before
+        //    the crash or just sealed above — gets a placeholder tool block per call, so
+        //    the model's request stays paired. The notice comes last.
+        let mut pending: Option<usize> = None;
+        let mut cut = false;
+        if let Some(last) = blocks.last()
+            && !last.complete
+        {
+            cut = true;
             let cut = blocks.len() - 1;
             if let Some(label) = blocks[cut].open_part {
                 writer.part_end(label, None);
@@ -52,28 +62,28 @@ impl App {
             if let Some(stop) = interrupted {
                 blocks[cut].attrs.insert("stop".into(), stop);
             }
-            let notice = Block::system(
-                blocks[cut].seq + 1,
-                ids::now_rfc3339(),
-                "interrupted",
-                "Interrupted: the service stopped while this turn was running.",
-            );
-            writer.simple(&notice);
-            blocks.push(notice);
+            if blocks[cut].kind == Kind::Assistant && !blocks[cut].tool_calls().is_empty() {
+                pending = Some(cut);
+            }
         }
-        // An assistant that was sealed with tool calls but whose tools never reached the
-        // file: the model's request would be invalid without a result for each call, so
-        // placeholders are written now, at the tail, before anything else. The service
-        // stopped between the seal and the first tool result.
-        if let Some(last) = blocks.last()
+        if pending.is_none()
+            && let Some(last) = blocks.last()
             && last.kind == Kind::Assistant
+            && !last.tool_calls().is_empty()
             && last.attrs.get("stop").and_then(Value::as_str) == Some("tool_calls")
         {
-            let seq_base = last.seq;
-            let calls: Vec<Call> = last.tool_calls().into_iter().map(|(c, _)| c).collect();
-            let mut seq = seq_base + 1;
-            for call in calls {
-                let mut ph = Block::tool(seq, ids::now_rfc3339(), call);
+            pending = Some(blocks.len() - 1);
+        }
+        let mut repaired = false;
+        if let Some(idx) = pending {
+            let calls: Vec<Call> = blocks[idx]
+                .tool_calls()
+                .into_iter()
+                .map(|(c, _)| c)
+                .collect();
+            let first = blocks.last().map_or(1, |b| b.seq + 1);
+            for (i, call) in calls.into_iter().enumerate() {
+                let mut ph = Block::tool(first + i as u64, ids::now_rfc3339(), call);
                 ph.output = "The service stopped before the tool ran.".into();
                 ph.complete = true;
                 ph.attrs.insert("ok".into(), json!(false));
@@ -81,14 +91,17 @@ impl App {
                 ph.attrs.insert("code".into(), json!("interrupted"));
                 writer.tool_result(&ph);
                 blocks.push(ph);
-                seq += 1;
             }
-            let notice = Block::system(
-                seq,
-                ids::now_rfc3339(),
-                "interrupted",
-                "Interrupted: the service stopped while tools were running.",
-            );
+            repaired = true;
+        }
+        if cut || repaired {
+            let seq = blocks.last().map_or(1, |b| b.seq + 1);
+            let text = if repaired {
+                "Interrupted: the service stopped while tools were running."
+            } else {
+                "Interrupted: the service stopped while this turn was running."
+            };
+            let notice = Block::system(seq, ids::now_rfc3339(), "interrupted", text);
             writer.simple(&notice);
             blocks.push(notice);
         }
@@ -146,6 +159,16 @@ impl App {
         })?;
         if let Some((from, to)) = report.migrated {
             tracing::warn!(thread = %thread_id, from, to, "wire log migrated");
+            // Fresh `w`s: the digest pointer is the `w` of the last folded entry, recomputed
+            // against the new numbering, and persisted before the handle is published.
+            meta.digest_w = wire
+                .iter()
+                .filter(|e| e.seq <= meta.digest_upto)
+                .map(|e| e.w)
+                .max()
+                .unwrap_or(0);
+            let queue_vec: Vec<Queued> = queue.clone().into_iter().collect();
+            self.store.write_thread_state(&meta, &queue_vec).await?;
         }
         if report.appended > 0 {
             tracing::info!(thread = %thread_id, appended = report.appended, "wire log repaired");

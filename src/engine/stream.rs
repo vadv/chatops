@@ -396,8 +396,6 @@ pub(super) async fn stream_step(
             })
             .collect();
         let with_calls = !calls.is_empty();
-        let api = b.to_api();
-        emit(&mut inner, "block_end", api);
         (
             calls,
             inner.blocks.last().expect("streaming block exists").clone(),
