@@ -77,13 +77,10 @@ over loading entire results into the conversation.\n\n";
     } else {
         Default::default()
     };
-    let out = format!(
+    format!(
         "{prompt}\n\n{about}{runtime}\n\n## Chat memory index\n\n{}\n\n{hands}{web}{code}{artifacts}{injections}{digest_section}\n",
         memory_index(&memory)
-    );
-    // TEMP: the system prompt is the head of the cached prefix; log its length.
-    tracing::info!(thread = %meta.id, len = out.len(), "system prompt built");
-    out
+    )
 }
 
 pub fn memory_index(files: &[MemFile]) -> String {
