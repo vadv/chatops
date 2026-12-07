@@ -91,12 +91,9 @@ pub fn memory_index(files: &[MemFile]) -> String {
     }
     let mut out = String::new();
     for (i, f) in files.iter().enumerate().take(MAX_FILES) {
-        let line = format!(
-            "- `memory/{}` — {} — {}\n",
-            f.path,
-            human_len(f.size),
-            f.title
-        );
+        // No file size here: it changes on every append, and the index is the head of the
+        // cached prefix. A changed byte here re-reads the whole prompt on the next step.
+        let line = format!("- `memory/{}` — {}\n", f.path, f.title);
         if out.len() + line.len() > MAX_CHARS {
             out.push_str(&format!(
                 "- … {} more files; use memory_list\n",
