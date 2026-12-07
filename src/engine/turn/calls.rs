@@ -132,12 +132,14 @@ pub async fn run_tools(
             Ok((Err(message), ms)) => (false, ms, message),
             Err(()) => (false, 0, "cancelled".to_string()),
         };
-        let output = cap_output(&output);
+        let raw_output = output;
+        let output = cap_output(&raw_output);
         let seq = first_seq + i as u64;
 
-        // Write artifact files (outside the thread lock).
+        // Write artifact files with the FULL masked output (before cap_output).
+        // Only add to manifest on success so the legacy projection path handles failures.
         let masked_args = masker.text(&calls[i].args);
-        let masked_output = masker.text(&output);
+        let masked_full = masker.text(&raw_output);
         let cf = crate::artifacts::call_file(&artifacts_root, &h.id, seq);
         let rf = crate::artifacts::result_file(&artifacts_root, &h.id, seq);
         let write_ok = async {
@@ -145,27 +147,31 @@ pub async fn run_tools(
                 tokio::fs::create_dir_all(parent).await.ok()?;
             }
             let pretty = crate::artifacts::pretty_args(&masked_args);
-            tokio::fs::write(&cf, pretty).await.ok()?;
+            crate::store::atomic_write(&cf, pretty.as_bytes())
+                .await
+                .ok()?;
             if let Some(parent) = rf.parent() {
                 tokio::fs::create_dir_all(parent).await.ok()?;
             }
-            tokio::fs::write(&rf, &masked_output).await.ok()?;
+            crate::store::atomic_write(&rf, masked_full.as_bytes())
+                .await
+                .ok()?;
             Some(())
         }
         .await;
-        if write_ok.is_none() {
+        if write_ok.is_some() {
+            let item = crate::artifacts::make_item(
+                &calls[i].name,
+                &calls[i].id,
+                ok,
+                ms,
+                &masked_args,
+                &masked_full,
+            );
+            new_items.push((seq, item));
+        } else {
             tracing::warn!(thread = %h.id, seq, "artifact write failed; legacy projection will be used");
         }
-
-        let item = crate::artifacts::make_item(
-            &calls[i].name,
-            &calls[i].id,
-            ok,
-            ms,
-            &masked_args,
-            &masked_output,
-        );
-        new_items.push((seq, item));
 
         let block = {
             let mut inner = h.lock();

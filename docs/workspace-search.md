@@ -402,6 +402,10 @@ workspace container (read-only mount at `/chat/artifacts`).
 Artifacts are **outside** the workspace and are **not** indexed by `workspace_search`.
 They are self-contained: the manifest and files can be rebuilt from `thread.md`.
 
+Artifacts live for the lifetime of their thread: `delete_thread` moves both the thread
+directory and its `artifacts/<thread>/` to trash. There is no automatic expiry; storage
+stats cover the artifact size.
+
 Prefix-cache contract: artifact projections are byte-identical between tool steps within a
 turn. They are never rewritten by aging, budget pressure, or formatter changes (the v1
 formatter is frozen; a new version requires `PROJECTION_VERSION` bump and an explicit cache

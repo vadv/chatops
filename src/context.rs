@@ -412,9 +412,12 @@ fn render(ctx: &Ctx, window: &[Block], level: usize, drop: usize) -> (Vec<Msg>, 
                 if dropped.contains(&call.id) {
                     continue;
                 }
+                let has_artifact = ctx.artifacts.lookup(b.seq).is_some();
                 let rank = tool_blocks.iter().position(|&t| t == i).unwrap_or(0);
-                let elide = level >= 1 && in_newest && rank < keep_tools_from;
-                let content = if elide {
+                let elide = level >= 1 && in_newest && rank < keep_tools_from && !has_artifact;
+                let content = if let Some(item) = ctx.artifacts.lookup(b.seq) {
+                    crate::artifacts::render_result(item, b.seq, ctx.thread_id, &b.output)
+                } else if elide {
                     format!(
                         "[result elided to save context: {} chars; block #{}; use thread_read to see it]",
                         b.output.len(),

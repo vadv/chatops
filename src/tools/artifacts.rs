@@ -4,9 +4,18 @@ use super::*;
 use crate::artifacts::{self, Manifest};
 
 /// Parse `r124`, `c124`, or a canonical artifact path into (kind, seq, thread_hint).
+#[derive(Clone)]
 enum Ref {
-    Result { seq: u64 },
-    Call { seq: u64 },
+    Result { seq: u64, thread: Option<String> },
+    Call { seq: u64, thread: Option<String> },
+}
+
+fn is_safe_id(s: &str) -> bool {
+    !s.is_empty()
+        && !s.contains('/')
+        && !s.contains('\\')
+        && !s.contains("..")
+        && !s.starts_with('.')
 }
 
 fn parse_ref(s: &str) -> Option<Ref> {
@@ -15,12 +24,12 @@ fn parse_ref(s: &str) -> Option<Ref> {
     if let Some(rest) = s.strip_prefix('r')
         && let Ok(seq) = rest.parse::<u64>()
     {
-        return Some(Ref::Result { seq });
+        return Some(Ref::Result { seq, thread: None });
     }
     if let Some(rest) = s.strip_prefix('c')
         && let Ok(seq) = rest.parse::<u64>()
     {
-        return Some(Ref::Call { seq });
+        return Some(Ref::Call { seq, thread: None });
     }
     // Path forms: .../<thread>/results/00000124.log or .../<thread>/calls/00000124.json
     let path = s.strip_prefix("/chat/artifacts/").unwrap_or(s);
@@ -33,8 +42,14 @@ fn parse_ref(s: &str) -> Option<Ref> {
         let seq_str = file.split('.').next().unwrap_or("");
         if let Ok(seq) = seq_str.parse::<u64>() {
             return match kind {
-                "results" => Some(Ref::Result { seq }),
-                "calls" => Some(Ref::Call { seq }),
+                "results" => Some(Ref::Result {
+                    seq,
+                    thread: Some(parts[0].to_string()),
+                }),
+                "calls" => Some(Ref::Call {
+                    seq,
+                    thread: Some(parts[0].to_string()),
+                }),
                 _ => None,
             };
         }
@@ -81,6 +96,11 @@ pub(super) fn register(r: &mut Registry) {
                 ("query", "string", "Regular expression."),
                 ("tool", "string", "Limit to one tool name."),
                 ("thread_id", "string", "Another thread of this chat."),
+                (
+                    "all_threads",
+                    "boolean",
+                    "Search artifacts of every thread in this chat.",
+                ),
             ],
             &["query"],
         ),
@@ -95,20 +115,24 @@ pub(super) fn register(r: &mut Registry) {
 fn resolve_path(
     ctx: &ToolCtx,
     r: &Ref,
-    thread_hint: &Option<String>,
     explicit_thread: Option<&str>,
 ) -> Result<(std::path::PathBuf, String, &'static str), String> {
     let thread_id = explicit_thread
         .map(str::to_string)
-        .or_else(|| thread_hint.clone())
+        .or_else(|| match r {
+            Ref::Result { thread, .. } | Ref::Call { thread, .. } => thread.clone(),
+        })
         .unwrap_or_else(|| ctx.thread_id.clone());
+    if !is_safe_id(&thread_id) {
+        return Err(format!("invalid thread id `{thread_id}`"));
+    }
     // Cross-thread access requires explicit thread_id within the same chat.
     if thread_id != ctx.thread_id && explicit_thread.is_none() {
         return Err(format!(
             "`{}` is not in this thread; specify `thread_id` or a canonical path",
             match r {
-                Ref::Result { seq } => format!("r{seq}"),
-                Ref::Call { seq } => format!("c{seq}"),
+                Ref::Result { seq, .. } => format!("r{seq}"),
+                Ref::Call { seq, .. } => format!("c{seq}"),
             }
         ));
     }
@@ -118,7 +142,7 @@ fn resolve_path(
         Ref::Call { .. } => ("calls", "json", "c"),
     };
     let seq = match r {
-        Ref::Result { seq } | Ref::Call { seq } => *seq,
+        Ref::Result { seq, .. } | Ref::Call { seq, .. } => *seq,
     };
     let path = root
         .join(&thread_id)
@@ -134,9 +158,9 @@ async fn artifact_read(ctx: ToolCtx, args: Value) -> ToolResult {
     let raw = required(&args, "artifact")?;
     let r = parse_ref(raw).ok_or_else(|| format!("cannot parse artifact reference `{raw}`"))?;
     let explicit_thread = arg(&args, "thread_id");
-    let (path, thread_id, label) = resolve_path(&ctx, &r, &None, explicit_thread)?;
+    let (path, thread_id, label) = resolve_path(&ctx, &r, explicit_thread)?;
     let seq = match &r {
-        Ref::Result { seq } | Ref::Call { seq } => *seq,
+        Ref::Result { seq, .. } | Ref::Call { seq, .. } => *seq,
     };
 
     let offset = args
@@ -157,9 +181,12 @@ async fn artifact_read(ctx: ToolCtx, args: Value) -> ToolResult {
         .map_err(|e| format!("{label}{seq}: {e}"))?;
 
     if view.binary {
+        let p = match &r {
+            Ref::Result { .. } => artifacts::result_path(&thread_id, seq),
+            Ref::Call { .. } => artifacts::call_path(&thread_id, seq),
+        };
         return Ok(format!(
-            "`{label}{seq}` is a binary artifact. Use container tools to examine it.\n{}",
-            artifacts::result_path(&thread_id, seq)
+            "`{label}{seq}` is a binary artifact. Use container tools to examine it.\n{p}"
         ));
     }
 
@@ -175,9 +202,14 @@ async fn artifact_read(ctx: ToolCtx, args: Value) -> ToolResult {
         out.push_str(&format!("(next: offset={})\n", view.to + 1));
     }
     // Cap output to 16 KB inline budget.
-    if out.len() > artifacts::RETRIEVAL_INLINE_LIMIT {
-        out.truncate(artifacts::RETRIEVAL_INLINE_LIMIT);
-        out.push_str("\n…[truncated; use offset for more]…");
+    let suffix = "\n…[truncated; use offset for more]…";
+    if out.len() + suffix.len() > artifacts::RETRIEVAL_INLINE_LIMIT {
+        let mut cut = artifacts::RETRIEVAL_INLINE_LIMIT.saturating_sub(suffix.len());
+        while cut > 0 && !out.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        out.truncate(cut);
+        out.push_str(suffix);
     }
     Ok(out)
 }
@@ -190,9 +222,17 @@ async fn artifact_grep(ctx: ToolCtx, args: Value) -> ToolResult {
         .unwrap_or_else(|| ctx.thread_id.clone());
 
     let root = ctx.app.store.chat_dir(&ctx.chat_id).join("artifacts");
-    let under = format!("{thread_id}/");
+    let all = args
+        .get("all_threads")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let under = if all {
+        None
+    } else {
+        Some(format!("{thread_id}/"))
+    };
 
-    let lines = crate::search::grep(&root, query, Some(&under), 50)?;
+    let lines = crate::search::grep(&root, query, under.as_deref(), 50)?;
 
     if lines.is_empty() {
         return Ok(format!(
@@ -253,9 +293,14 @@ async fn artifact_grep(ctx: ToolCtx, args: Value) -> ToolResult {
         ));
     }
     // Cap output to 16 KB inline budget.
-    if out.len() > artifacts::RETRIEVAL_INLINE_LIMIT {
-        out.truncate(artifacts::RETRIEVAL_INLINE_LIMIT);
-        out.push_str("\n…[truncated; refine the query]…");
+    let suffix = "\n…[truncated; refine the query]…";
+    if out.len() + suffix.len() > artifacts::RETRIEVAL_INLINE_LIMIT {
+        let mut cut = artifacts::RETRIEVAL_INLINE_LIMIT.saturating_sub(suffix.len());
+        while cut > 0 && !out.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        out.truncate(cut);
+        out.push_str(suffix);
     }
     Ok(out)
 }
