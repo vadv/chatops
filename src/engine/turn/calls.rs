@@ -120,6 +120,11 @@ pub async fn run_tools(
         let _ = forward.await;
     }
 
+    let artifacts_root = app.store.chat_dir(&h.chat_id).join("artifacts");
+    let manifest_file =
+        crate::artifacts::manifest_path(&app.store.thread_dir_path(&h.chat_id, &h.id));
+    let mut new_items: Vec<(u64, crate::artifacts::Item)> = Vec::new();
+
     let mut w = h.writer.lock().await;
     for (i, result) in results.into_iter().enumerate() {
         let (ok, ms, output) = match result {
@@ -128,6 +133,40 @@ pub async fn run_tools(
             Err(()) => (false, 0, "cancelled".to_string()),
         };
         let output = cap_output(&output);
+        let seq = first_seq + i as u64;
+
+        // Write artifact files (outside the thread lock).
+        let masked_args = masker.text(&calls[i].args);
+        let masked_output = masker.text(&output);
+        let cf = crate::artifacts::call_file(&artifacts_root, &h.id, seq);
+        let rf = crate::artifacts::result_file(&artifacts_root, &h.id, seq);
+        let write_ok = async {
+            if let Some(parent) = cf.parent() {
+                tokio::fs::create_dir_all(parent).await.ok()?;
+            }
+            let pretty = crate::artifacts::pretty_args(&masked_args);
+            tokio::fs::write(&cf, pretty).await.ok()?;
+            if let Some(parent) = rf.parent() {
+                tokio::fs::create_dir_all(parent).await.ok()?;
+            }
+            tokio::fs::write(&rf, &masked_output).await.ok()?;
+            Some(())
+        }
+        .await;
+        if write_ok.is_none() {
+            tracing::warn!(thread = %h.id, seq, "artifact write failed; legacy projection will be used");
+        }
+
+        let item = crate::artifacts::make_item(
+            &calls[i].name,
+            &calls[i].id,
+            ok,
+            ms,
+            &masked_args,
+            &masked_output,
+        );
+        new_items.push((seq, item));
+
         let block = {
             let mut inner = h.lock();
             let idx = inner.blocks.len() - calls.len() + i;
@@ -145,6 +184,21 @@ pub async fn run_tools(
         w.tool_result(&masker.block(&block));
     }
     w.sync().await?;
+
+    // Update in-memory manifest and persist to disk after transcript sync.
+    {
+        let mut inner = h.lock();
+        for (seq, item) in &new_items {
+            inner.artifacts.items.insert(*seq, item.clone());
+        }
+    }
+    let manifest = {
+        let inner = h.lock();
+        inner.artifacts.clone()
+    };
+    if let Err(e) = manifest.save(&manifest_file).await {
+        tracing::warn!(thread = %h.id, error = %e.message, "artifact manifest save failed");
+    }
     Ok(())
 }
 

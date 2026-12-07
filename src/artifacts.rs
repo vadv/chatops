@@ -203,7 +203,7 @@ pub fn render_call(item: &Item, seq: u64, thread: &str, cleaned_args: &str) -> S
 // ---------------------------------------------------------------------------
 
 /// Pretty-print tool-call args for the artifact file.  Frozen at v1.
-fn pretty_args(raw: &str) -> String {
+pub fn pretty_args(raw: &str) -> String {
     let t = raw.trim();
     if t.is_empty() {
         return "{}".into();
