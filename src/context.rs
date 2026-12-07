@@ -836,3 +836,241 @@ mod tests {
         assert_eq!(built.uncovered, None);
     }
 }
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+    use crate::artifacts::Manifest;
+    use crate::transcript::{Call, Part, PartKind};
+
+    fn tool_block(seq: u64, call_id: &str, output: &str) -> Block {
+        let mut b = Block::tool(
+            seq,
+            "2024-01-01T00:00:00Z",
+            Call {
+                id: call_id.into(),
+                name: "container_exec".into(),
+            },
+        );
+        b.output = output.into();
+        b.complete = true;
+        b.attrs.insert("ok".into(), serde_json::json!(true));
+        b.attrs.insert("ms".into(), serde_json::json!(100));
+        b
+    }
+
+    fn assistant_with_call(seq: u64, call_id: &str, args: &str) -> Block {
+        let mut b = Block::assistant(seq, "2024-01-01T00:00:00Z", "test");
+        b.parts.push(Part {
+            kind: PartKind::Tool,
+            text: args.into(),
+            call: Some(Call {
+                id: call_id.into(),
+                name: "container_exec".into(),
+            }),
+            ms: None,
+        });
+        b
+    }
+
+    // Regression: adding a new tool result must not change earlier messages.
+    // This is the property that keeps the model server's prefix cache warm.
+    #[test]
+    fn adding_a_tool_result_does_not_rewrite_earlier_messages() {
+        let manifest = Manifest::fresh();
+        let base = vec![
+            Block::user(1, "2024-01-01T00:00:00Z", "hello"),
+            assistant_with_call(2, "c1", "{\"cmd\":\"ls\"}"),
+            tool_block(3, "c1", "file1\nfile2"),
+        ];
+        let mut extended = base.clone();
+        extended.push(assistant_with_call(4, "c2", "{\"cmd\":\"pwd\"}"));
+        extended.push(tool_block(5, "c2", "/workspace"));
+
+        let ctx_base = Ctx {
+            system: "sys".into(),
+            blocks: &base,
+            digest_upto: 0,
+            budget_tokens: 100_000,
+            now: String::new(),
+            artifacts: &manifest,
+            thread_id: "T",
+        };
+        let ctx_ext = Ctx {
+            system: "sys".into(),
+            blocks: &extended,
+            digest_upto: 0,
+            budget_tokens: 100_000,
+            now: String::new(),
+            artifacts: &manifest,
+            thread_id: "T",
+        };
+        let a = build(&ctx_base);
+        let b = build(&ctx_ext);
+
+        // Everything that was sent before must be byte-identical now.
+        for (i, (m1, m2)) in a.messages.iter().zip(b.messages.iter()).enumerate() {
+            let j1 = format!("{:?}", m1);
+            let j2 = format!("{:?}", m2);
+            assert_eq!(j1, j2, "message {i} changed when a tool result was added");
+        }
+    }
+
+    // Regression: a manifest entry for an OLD block (previous turn) must not
+    // affect the CURRENT turn's messages.
+    #[test]
+    fn manifest_entries_for_old_turns_do_not_touch_the_current_turn() {
+        let mut manifest = Manifest::fresh();
+        manifest.items.insert(
+            3,
+            crate::artifacts::make_item(
+                "container_exec",
+                "c1",
+                true,
+                100,
+                "{\"cmd\":\"ls\"}",
+                "file1\nfile2",
+            ),
+        );
+
+        let mut blocks = vec![
+            Block::user(1, "2024-01-01T00:00:00Z", "turn one"),
+            assistant_with_call(2, "c1", "{\"cmd\":\"ls\"}"),
+            tool_block(3, "c1", "file1\nfile2"),
+            Block::user(4, "2024-01-01T00:00:01Z", "turn two"),
+            assistant_with_call(5, "c2", "{\"cmd\":\"pwd\"}"),
+            tool_block(6, "c2", "/workspace"),
+        ];
+
+        let ctx1 = Ctx {
+            system: "sys".into(),
+            blocks: &blocks,
+            digest_upto: 0,
+            budget_tokens: 100_000,
+            now: String::new(),
+            artifacts: &manifest,
+            thread_id: "T",
+        };
+        let first = build(&ctx1);
+
+        // Add a new step to the current turn.
+        blocks.push(assistant_with_call(7, "c3", "{\"cmd\":\"whoami\"}"));
+        blocks.push(tool_block(8, "c3", "agent"));
+        let ctx2 = Ctx {
+            system: "sys".into(),
+            blocks: &blocks,
+            digest_upto: 0,
+            budget_tokens: 100_000,
+            now: String::new(),
+            artifacts: &manifest,
+            thread_id: "T",
+        };
+        let second = build(&ctx2);
+
+        for (i, (m1, m2)) in first
+            .messages
+            .iter()
+            .zip(second.messages.iter())
+            .enumerate()
+        {
+            let j1 = format!("{:?}", m1);
+            let j2 = format!("{:?}", m2);
+            assert_eq!(j1, j2, "message {i} changed inside the current turn");
+        }
+    }
+}
+
+#[cfg(test)]
+mod cache_tests_window {
+    use super::*;
+    use crate::artifacts::Manifest;
+    use crate::transcript::{Call, Part, PartKind};
+
+    fn tool_block(seq: u64, call_id: &str, output: &str) -> Block {
+        let mut b = Block::tool(
+            seq,
+            "2024-01-01T00:00:00Z",
+            Call {
+                id: call_id.into(),
+                name: "container_exec".into(),
+            },
+        );
+        b.output = output.into();
+        b.complete = true;
+        b.attrs.insert("ok".into(), serde_json::json!(true));
+        b.attrs.insert("ms".into(), serde_json::json!(100));
+        b
+    }
+    fn assistant_with_call(seq: u64, call_id: &str, args: &str) -> Block {
+        let mut b = Block::assistant(seq, "2024-01-01T00:00:00Z", "test");
+        b.parts.push(Part {
+            kind: PartKind::Tool,
+            text: args.into(),
+            call: Some(Call {
+                id: call_id.into(),
+                name: "container_exec".into(),
+            }),
+            ms: None,
+        });
+        b
+    }
+
+    // Budget tight: the window must not shift when a new step is added, or the
+    // first message changes and the whole prefix is lost.
+    #[test]
+    fn tight_budget_window_start_does_not_shift_when_a_step_is_added() {
+        let manifest = Manifest::fresh();
+        let mut blocks = vec![Block::user(1, "2024-01-01T00:00:00Z", "turn")];
+        let mut seq = 2;
+        for i in 0..20 {
+            blocks.push(assistant_with_call(
+                seq,
+                &format!("c{i}"),
+                "{\"cmd\":\"ls\"}",
+            ));
+            blocks.push(tool_block(seq + 1, &format!("c{i}"), &"x".repeat(400)));
+            seq += 2;
+        }
+        let before = build(&Ctx {
+            system: "sys".into(),
+            blocks: &blocks,
+            digest_upto: 0,
+            budget_tokens: 5_000,
+            now: String::new(),
+            artifacts: &manifest,
+            thread_id: "T",
+        });
+        blocks.push(assistant_with_call(seq, "cnew", "{\"cmd\":\"pwd\"}"));
+        blocks.push(tool_block(seq + 1, "cnew", "/workspace"));
+        let after = build(&Ctx {
+            system: "sys".into(),
+            blocks: &blocks,
+            digest_upto: 0,
+            budget_tokens: 5_000,
+            now: String::new(),
+            artifacts: &manifest,
+            thread_id: "T",
+        });
+        assert_eq!(
+            before.window_from, after.window_from,
+            "window start moved: {} -> {}",
+            before.window_from, after.window_from
+        );
+        assert_eq!(before.level, after.level, "squeeze level changed");
+        // The elide ranks are relative to the newest tool block; a new step shifts them.
+        let n = before.messages.len().min(after.messages.len());
+        let mut diff = None;
+        for i in 0..n {
+            if format!("{:?}", before.messages[i]) != format!("{:?}", after.messages[i]) {
+                diff = Some(i);
+                break;
+            }
+        }
+        if let Some(i) = diff {
+            panic!(
+                "message {i} changed; before level={} after level={}",
+                before.level, after.level
+            );
+        }
+    }
+}
