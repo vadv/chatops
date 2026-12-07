@@ -42,6 +42,8 @@ fn default_registry_is_wired() {
             "thread_read",
             "wait_for_user",
             "notify",
+            "artifact_read",
+            "artifact_grep",
             "workspace_list",
             "workspace_read",
             "workspace_write",
@@ -124,7 +126,7 @@ fn policy_decides_what_the_model_gets() {
         categories: vec![],
     };
     // plan keeps the read-only tools and drops everything that changes things
-    assert_eq!(names(&act).len(), 37);
+    assert_eq!(names(&act).len(), 39);
     assert_eq!(
         names(&plan),
         vec![
@@ -148,6 +150,8 @@ fn policy_decides_what_the_model_gets() {
             "lua",
             "wait_for_user",
             "notify",
+            "artifact_read",
+            "artifact_grep",
         ]
     );
     // a category withheld from the chat is gone entirely, whatever the mode — except
@@ -169,6 +173,8 @@ fn policy_decides_what_the_model_gets() {
             "lua",
             "wait_for_user",
             "notify",
+            "artifact_read",
+            "artifact_grep",
         ]
     );
     let blind = Policy {

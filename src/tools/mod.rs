@@ -441,6 +441,7 @@ pub fn build() -> Registry {
             Ok("The notification was handed to browsers with Agent message enabled.".into())
         },
     );
+    artifacts::register(&mut r);
     r
 }
 pub(crate) fn obj(fields: &[(&str, &str, &str)], required: &[&str]) -> Value {
@@ -549,6 +550,7 @@ fn snippet(line: &str, re: &regex::Regex, max_chars: usize) -> String {
 
 // What the children need of each other, kept inside this module.
 use memory::{memory_delete, memory_list, memory_read, memory_write};
+mod artifacts;
 use thread::{thread_list, thread_read, thread_search};
 
 mod memory;
