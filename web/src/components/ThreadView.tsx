@@ -140,6 +140,18 @@ export function ThreadView({ id }: { id: string }) {
   const last = state.blocks[state.blocks.length - 1];
   const streaming = last !== undefined && !last.complete && (last.kind === 'assistant' || last.kind === 'tool');
   const retryable = !running && last?.kind === 'system' && last.code !== undefined && RETRYABLE.has(last.code);
+  // The cached-token count of the previous model call, by seq: a step whose count is lower
+  // than the one before it lost part of the prefix cache, and the reader should see that.
+  const prevCached = useMemo(() => {
+    const map = new Map<number, number | undefined>();
+    let previous: number | undefined;
+    for (const b of state.blocks) {
+      if (b.kind !== 'assistant' || b.usage?.cached == null) continue;
+      map.set(b.seq, previous);
+      previous = b.usage.cached;
+    }
+    return map;
+  }, [state.blocks]);
 
   // Looking at the thread is reading it: while the tab is visible, everything it holds is seen.
   const seq = meta?.last_seq ?? 0;
@@ -526,6 +538,7 @@ export function ThreadView({ id }: { id: string }) {
                         <Row key={b.seq} ts={b.ts} kind="assistant" live={!b.complete} {...stepMark(b)}>
                           <AssistantStep
                             block={b}
+                            prevCached={prevCached.get(b.seq)}
                             results={results}
                             showThinking={showThinking}
                             liveOutput={state.live}

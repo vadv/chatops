@@ -17,7 +17,7 @@ export function isLive(block: AssistantBlock, index: number): boolean {
   return !block.complete && index === block.parts.length - 1;
 }
 
-function StepMeta({ block }: { block: AssistantBlock }) {
+function StepMeta({ block, prevCached }: { block: AssistantBlock; prevCached?: number }) {
   const bits: string[] = [];
   if (block.stop && block.stop !== 'stop' && block.stop !== 'tool_calls') bits.push(block.stop);
   if (block.ms !== undefined) bits.push(duration(block.ms));
@@ -27,8 +27,11 @@ function StepMeta({ block }: { block: AssistantBlock }) {
   // means the whole prompt was re-read, which is exactly what the operator pays for.
   if (cached != null) bits.push(`${cached} cached`);
   if (!bits.length) return null;
+  // A count lower than the previous call's means the cache shrank: something rewrote the
+  // prefix or evicted it. Red, so it is the first thing the eye lands on.
+  const dropped = cached != null && prevCached != null && cached < prevCached;
   return (
-    <div className="step-meta">
+    <div className={cx('step-meta', dropped && 'cache-lost')}>
       {bits.map((bit) => (
         <span key={bit}>{bit}</span>
       ))}
@@ -38,6 +41,7 @@ function StepMeta({ block }: { block: AssistantBlock }) {
 
 export const AssistantStep = memo(function AssistantStep({
   block,
+  prevCached,
   results,
   showThinking,
   liveOutput,
@@ -47,6 +51,8 @@ export const AssistantStep = memo(function AssistantStep({
   waitingCall,
 }: {
   block: AssistantBlock;
+  /** Cached tokens of the previous model call, to flag a shrinking cache. */
+  prevCached?: number;
   results: Map<string, ToolBlock>;
   showThinking: boolean;
   /** The chat of the thread: where a command can be taken to a shell. */
@@ -88,7 +94,7 @@ export const AssistantStep = memo(function AssistantStep({
           />
         );
       })}
-      {!live && <StepMeta block={block} />}
+      {!live && <StepMeta block={block} prevCached={prevCached} />}
       {!live && text.trim() && (
         <IconButton
           size="s"

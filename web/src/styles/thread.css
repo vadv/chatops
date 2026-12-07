@@ -294,6 +294,12 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* The prefix cache shrank on this step: the model re-read what it had already read. */
+.step-meta.cache-lost {
+  color: var(--red);
+  font-weight: 600;
+}
+
 .step-copy {
   position: absolute;
   top: -12px;
