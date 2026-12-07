@@ -19,22 +19,42 @@ impl HttpProvider {
 #[async_trait]
 impl ChatModel for HttpProvider {
     async fn stream(&self, req: CompletionRequest) -> Result<ItemStream, LlmError> {
-        // TEMP: per-message FNV hash of the exact wire JSON, for prefix diagnostics.
+        // TEMP: hash the whole tools+messages body and log the first message hash, so the
+        // journal shows exactly which consecutive requests share a prefix.
         {
             let body = req.body();
-            if let Some(msgs) = body.get("messages").and_then(|m| m.as_array()) {
-                let mut line = String::with_capacity(msgs.len() * 9);
-                for m in msgs {
-                    let txt = m.to_string();
-                    let mut h: u64 = 0xcbf29ce484222325;
-                    for b in txt.bytes() {
-                        h ^= b as u64;
-                        h = h.wrapping_mul(0x100000001b3);
-                    }
-                    line.push_str(&format!("{:08x} ", h & 0xffff_ffff));
+            let msgs = body
+                .get("messages")
+                .and_then(|m| m.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let tools_hash = {
+                let t = body.get("tools").map(|t| t.to_string()).unwrap_or_default();
+                let mut h: u64 = 0xcbf29ce484222325;
+                for b in t.bytes() {
+                    h ^= b as u64;
+                    h = h.wrapping_mul(0x100000001b3);
                 }
-                tracing::info!(model = %req.model, n = msgs.len(), "wire hashes {line}");
+                h & 0xffff_ffff
+            };
+            let mut hashes = Vec::with_capacity(msgs.len());
+            for m in &msgs {
+                let t = m.to_string();
+                let mut h: u64 = 0xcbf29ce484222325;
+                for b in t.bytes() {
+                    h ^= b as u64;
+                    h = h.wrapping_mul(0x100000001b3);
+                }
+                hashes.push(h & 0xffff_ffff);
             }
+            // Cumulative hash up to message N-4 (the stable prefix, excluding the last 3).
+            let stable_n = msgs.len().saturating_sub(3);
+            let mut cum: u64 = 0xcbf29ce484222325;
+            for h in &hashes[..stable_n] {
+                cum ^= *h;
+                cum = cum.wrapping_mul(0x100000001b3);
+            }
+            tracing::info!(model = %req.model, n = msgs.len(), tools = format!("{tools_hash:08x}"), prefix = format!("{cum:08x}"), "wire");
         }
         let mut request = self
             .client
