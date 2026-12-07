@@ -229,6 +229,7 @@ pub async fn ensure(
     chat_id: &str,
     thread_id: &str,
     blocks: &[crate::transcript::Block],
+    masker: &crate::secrets::Masker,
 ) -> Manifest {
     use crate::transcript::Kind;
     use std::collections::HashMap;
@@ -238,11 +239,14 @@ pub async fn ensure(
     let manifest_file = manifest_path(&thread_dir);
     let mut manifest = Manifest::load(&manifest_file);
 
-    // call_id → raw args text, from assistant Parts.
+    // call_id → masked args text, from assistant Parts. Masked here, once: the manifest
+    // and the artifact files are written from masked input exactly as `run_tools` writes
+    // them, so a recovery never re-introduces a value the transcript has already hidden.
     let mut call_args: HashMap<String, String> = HashMap::new();
     for b in blocks {
         if b.kind == Kind::Assistant {
-            for (call, args) in b.tool_calls() {
+            let masked = masker.block(b);
+            for (call, args) in masked.tool_calls() {
                 call_args.insert(call.id.clone(), args);
             }
         }
@@ -256,32 +260,10 @@ pub async fn ensure(
         let Some(call) = &b.call else { continue };
         let seq = b.seq;
         let args_text = call_args.get(&call.id).cloned().unwrap_or_default();
+        let output = masker.text(&b.output);
 
         let cf = call_file(&artifacts_root, thread_id, seq);
         let rf = result_file(&artifacts_root, thread_id, seq);
-
-        // Already complete: skip.
-        if manifest.items.contains_key(&seq) && cf.exists() && rf.exists() {
-            continue;
-        }
-
-        // Create call file if missing.
-        if !cf.exists() {
-            if let Some(parent) = cf.parent() {
-                let _ = tokio::fs::create_dir_all(parent).await;
-            }
-            let pretty = pretty_args(&args_text);
-            let _ = tokio::fs::write(&cf, pretty).await;
-        }
-
-        // Create result file if missing.
-        if !rf.exists() {
-            if let Some(parent) = rf.parent() {
-                let _ = tokio::fs::create_dir_all(parent).await;
-            }
-            let _ = tokio::fs::write(&rf, &b.output).await;
-        }
-
         let ok = b
             .attrs
             .get("ok")
@@ -292,7 +274,36 @@ pub async fn ensure(
             .get("ms")
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0);
-        let item = make_item(&call.name, &call.id, ok, ms, &args_text, &b.output);
+
+        // Complete, current version, and the files hold what the transcript holds: skip.
+        // A stale version or a file that drifted from the transcript is rebuilt from the
+        // masked block — the one path by which an older raw artifact is replaced.
+        let current = manifest
+            .items
+            .get(&seq)
+            .filter(|i| i.pver == PROJECTION_VERSION);
+        let files_match = tokio::fs::read_to_string(&rf).await.ok().as_deref()
+            == Some(output.as_str())
+            && tokio::fs::read_to_string(&cf).await.ok().as_deref()
+                == Some(pretty_args(&args_text).as_str());
+        if let (Some(_), true) = (current, files_match) {
+            continue;
+        }
+
+        if let Some(parent) = cf.parent() {
+            let _ = tokio::fs::create_dir_all(parent).await;
+        }
+        let _ = crate::store::atomic_write(&cf, pretty_args(&args_text).as_bytes())
+            .await
+            .ok();
+        if let Some(parent) = rf.parent() {
+            let _ = tokio::fs::create_dir_all(parent).await;
+        }
+        let _ = crate::store::atomic_write(&rf, output.as_bytes())
+            .await
+            .ok();
+
+        let item = make_item(&call.name, &call.id, ok, ms, &args_text, &output);
         manifest.items.insert(seq, item);
         changed = true;
     }

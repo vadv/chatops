@@ -254,6 +254,7 @@ pub(super) async fn stream_step(
         Ok(built) => built,
         Err(e) => {
             notice(
+                app,
                 h,
                 "error",
                 &format!("Cannot prepare the model context: {e}"),
@@ -285,7 +286,13 @@ pub(super) async fn stream_step(
     let mut stream = match model.stream(req).await {
         Ok(stream) => stream,
         Err(e) => {
-            notice(h, "error", &format!("Model request failed: {}", e.message)).await?;
+            notice(
+                app,
+                h,
+                "error",
+                &format!("Model request failed: {}", e.message),
+            )
+            .await?;
             return Ok(StepResult {
                 calls: vec![],
                 stop: Stop::Failed(e.message),

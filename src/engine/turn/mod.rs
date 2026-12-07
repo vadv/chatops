@@ -71,7 +71,7 @@ enum Outcome {
 
 /// Say why the turn ended, and hand the reason back to the loop that decides
 /// whether anything runs next.
-async fn stop_outcome(h: &ThreadHandle) -> Outcome {
+async fn stop_outcome(app: &Arc<App>, h: &ThreadHandle) -> Outcome {
     let reason = h.take_stop_reason().unwrap_or(StopReason::User);
     // A distinct code, not just distinct words: the transcript, the UI and the tests
     // all key off it, and an interrupt that reported "stopped" was indistinguishable
@@ -80,7 +80,7 @@ async fn stop_outcome(h: &ThreadHandle) -> Outcome {
         StopReason::User => ("stopped", "Stopped by user."),
         StopReason::Interrupt => ("cut", "Turn cut short for a new message."),
     };
-    notice(h, code, text).await.ok();
+    notice(app, h, code, text).await.ok();
     Outcome::Stopped(reason)
 }
 
@@ -142,12 +142,12 @@ async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &Cancellation
     let provider = match app.resolve(h.meta().provider.as_deref()).await {
         Resolved::Found { provider, note } => {
             if let Some(note) = note {
-                notice(h, "provider", &note).await.ok();
+                notice(app, h, "provider", &note).await.ok();
             }
             provider
         }
         Resolved::Unresolved(note) => {
-            notice(h, "provider", &note).await.ok();
+            notice(app, h, "provider", &note).await.ok();
             return Outcome::Failed(note);
         }
     };
@@ -169,6 +169,7 @@ async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &Cancellation
             Ok(step) => step,
             Err(e) => {
                 notice(
+                    app,
                     h,
                     "error",
                     &format!("Cannot write the transcript: {}", e.message),
@@ -179,11 +180,11 @@ async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &Cancellation
             }
         };
         if cancel.is_cancelled() {
-            return stop_outcome(h).await;
+            return stop_outcome(app, h).await;
         }
         match step.stop {
             Stop::Failed(message) => return Outcome::Failed(message),
-            Stop::Cancelled => return stop_outcome(h).await,
+            Stop::Cancelled => return stop_outcome(app, h).await,
             Stop::Done => {}
         }
         if step.calls.is_empty() {
@@ -199,6 +200,7 @@ async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &Cancellation
             });
         if let Err(e) = run_tools(app, h, step.calls, cancel).await {
             notice(
+                app,
                 h,
                 "error",
                 &format!("Cannot write the transcript: {}", e.message),
@@ -208,7 +210,7 @@ async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &Cancellation
             return Outcome::Failed(e.message);
         }
         if cancel.is_cancelled() {
-            return stop_outcome(h).await;
+            return stop_outcome(app, h).await;
         }
         if let Some((question, choices)) = waiting {
             // Do not send the tool result back into another model step: the tool is the turn's
@@ -262,6 +264,7 @@ pub(super) async fn build_context(
                 if let Err(e) = compact(app, h, model, provider, from, to).await {
                     tracing::warn!(thread = %h.id, error = %e, "compaction failed");
                     notice(
+                        app,
                         h,
                         "error",
                         &format!("Could not fold older blocks into the digest: {e}"),

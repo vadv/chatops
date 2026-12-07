@@ -33,7 +33,10 @@ impl App {
     ) -> Result<Arc<ThreadHandle>, AppError> {
         let (nonce, mut blocks) = self.store.read_transcript(chat_id, thread_id).await?;
         let (meta, queue) = self.store.read_thread_state(chat_id, thread_id).await?;
-        let mut writer = Writer::open(&self.store.thread_file(chat_id, thread_id), &nonce).await?;
+        let thread_file = self.store.thread_file(chat_id, thread_id);
+        // A transcript-only writer for the repair below; the real one, with the wire log,
+        // is opened once the transcript is consistent and `wire::ensure` has run.
+        let mut writer = Writer::open(&thread_file, &nonce).await?;
 
         // A block without its `end` marker means the process died mid-turn: seal it.
         if blocks.last().is_some_and(|b| !b.complete) {
@@ -58,6 +61,37 @@ impl App {
             writer.simple(&notice);
             blocks.push(notice);
         }
+        // An assistant that was sealed with tool calls but whose tools never reached the
+        // file: the model's request would be invalid without a result for each call, so
+        // placeholders are written now, at the tail, before anything else. The service
+        // stopped between the seal and the first tool result.
+        if let Some(last) = blocks.last()
+            && last.kind == Kind::Assistant
+            && last.attrs.get("stop").and_then(Value::as_str) == Some("tool_calls")
+        {
+            let seq_base = last.seq;
+            let calls: Vec<Call> = last.tool_calls().into_iter().map(|(c, _)| c).collect();
+            let mut seq = seq_base + 1;
+            for call in calls {
+                let mut ph = Block::tool(seq, ids::now_rfc3339(), call);
+                ph.output = "The service stopped before the tool ran.".into();
+                ph.complete = true;
+                ph.attrs.insert("ok".into(), json!(false));
+                ph.attrs.insert("ms".into(), json!(0));
+                ph.attrs.insert("code".into(), json!("interrupted"));
+                writer.tool_result(&ph);
+                blocks.push(ph);
+                seq += 1;
+            }
+            let notice = Block::system(
+                seq,
+                ids::now_rfc3339(),
+                "interrupted",
+                "Interrupted: the service stopped while tools were running.",
+            );
+            writer.simple(&notice);
+            blocks.push(notice);
+        }
         writer.sync().await?;
 
         // A queued message whose text already reached the transcript was delivered: the
@@ -73,8 +107,50 @@ impl App {
             .into_iter()
             .filter(|q| !delivered.contains(&q.id))
             .collect();
-        // Rebuild or repair the artifact manifest and files from the transcript.
-        let artifacts = crate::artifacts::ensure(&self.store, chat_id, thread_id, &blocks).await;
+        // Rebuild or repair the artifact manifest and files from the transcript, then the
+        // wire log from both. Order matters: placeholders written above must have manifest
+        // items before their wire entries are rendered.
+        // A fresh masker, not the cached one: this runs at load, before the turn that may
+        // add secrets, and a cache entry built here would go stale without a bump.
+        let masker = self.fresh_masker(chat_id).await;
+        let artifacts =
+            crate::artifacts::ensure(&self.store, chat_id, thread_id, &blocks, &masker).await;
+        let wire_path = self
+            .store
+            .thread_dir_path(chat_id, thread_id)
+            .join("wire.jsonl");
+        let thread_id_owned = thread_id.to_string();
+        let (wire, report) = crate::wire::ensure(&wire_path, &blocks, |b| match b.kind {
+            Kind::User | Kind::System => Some(crate::wire::user(b, &masker)),
+            Kind::Assistant => crate::wire::assistant(
+                b,
+                &masker,
+                &crate::wire::WireCtx {
+                    thread_id: &thread_id_owned,
+                    artifacts: &artifacts,
+                },
+            ),
+            Kind::Tool => Some(crate::wire::tool(
+                b,
+                &masker,
+                &crate::wire::WireCtx {
+                    thread_id: &thread_id_owned,
+                    artifacts: &artifacts,
+                },
+            )),
+        })
+        .await
+        .map_err(|e| {
+            tracing::error!(thread = %thread_id, error = %e, "wire log cannot be made consistent");
+            AppError::internal(format!("thread {thread_id}: {e}"))
+        })?;
+        if let Some((from, to)) = report.migrated {
+            tracing::warn!(thread = %thread_id, from, to, "wire log migrated");
+        }
+        if report.appended > 0 {
+            tracing::info!(thread = %thread_id, appended = report.appended, "wire log repaired");
+        }
+        let writer = Writer::open_with_wire(&thread_file, &nonce, Some(&wire_path)).await?;
         let (tx, _) = broadcast::channel(EVENT_CAPACITY);
         let handle = Arc::new(ThreadHandle {
             id: thread_id.to_string(),
@@ -89,6 +165,8 @@ impl App {
                 phase: None,
                 tx,
                 artifacts,
+                wire,
+                poisoned: false,
             }),
             gate: AsyncMutex::new(()),
             writer: AsyncMutex::new(writer),
@@ -119,6 +197,7 @@ impl App {
             created: now.clone(),
             updated: now,
             digest_upto: 0,
+            digest_w: 0,
             last_error: None,
             waiting_for_user: None,
             provider: None,

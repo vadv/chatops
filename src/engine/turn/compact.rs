@@ -102,7 +102,7 @@ pub async fn compact(
     } else {
         "Nothing to fold.".into()
     };
-    notice(h, "compaction", &folded)
+    notice(app, h, "compaction", &folded)
         .await
         .map_err(|e| e.message)
 }

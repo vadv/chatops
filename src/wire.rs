@@ -20,6 +20,16 @@ pub const WIRE_VERSION: u32 = 1;
 /// Largest tool result kept inline when no manifest entry exists (legacy blocks only).
 const MAX_TOOL_RESULT: usize = 12_000;
 
+/// One line of the wire log, as held in memory and on disk.
+#[derive(Clone, Debug)]
+pub struct WireEntry {
+    /// The atomic wire sequence, assigned at write. Strictly increasing.
+    pub w: u64,
+    /// The transcript block this entry renders.
+    pub seq: u64,
+    pub msg: Msg,
+}
+
 pub struct WireCtx<'a> {
     pub thread_id: &'a str,
     pub artifacts: &'a Manifest,
@@ -394,5 +404,306 @@ mod tests {
         );
         assert_eq!(manifest.items[&14].pver, artifacts::PROJECTION_VERSION);
         assert_eq!(artifacts::PROJECTION_VERSION, 1);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The log on disk: repair, migration, verification
+// ---------------------------------------------------------------------------
+
+use crate::transcript::Kind;
+use std::{collections::BTreeMap, io, path::Path};
+use tokio::io::AsyncWriteExt;
+
+/// What `ensure` found and did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct EnsureReport {
+    /// Lines appended for transcript blocks that had none.
+    pub appended: usize,
+    /// The whole file was rewritten because some line carried another `WIRE_VERSION`.
+    pub migrated: Option<(u32, u32)>,
+    /// A trailing partial line was dropped.
+    pub dropped_partial: bool,
+}
+
+/// A transcript holds an assistant with tool calls that is followed by a user message
+/// and no tool results: the model's request would be invalid, and no append can fix it.
+#[derive(Debug)]
+pub struct Unpaired {
+    pub assistant_seq: u64,
+    pub call_ids: Vec<String>,
+}
+
+impl std::fmt::Display for Unpaired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "thread has assistant #{} with tool calls {:?} followed by no results; it was mid-turn at a crash before the wire log existed",
+            self.assistant_seq, self.call_ids
+        )
+    }
+}
+
+/// A line as read from the file. `msg` is re-parsed into `Msg` by the caller.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+pub struct Line {
+    pub w: u64,
+    pub seq: u64,
+    pub v: u32,
+    pub msg: serde_json::Value,
+}
+
+/// Read the wire file: complete lines only; a trailing partial line is reported so the
+/// caller can drop it before appending. `None` when the file does not exist.
+pub async fn read(path: &Path) -> io::Result<Option<(Vec<Line>, bool)>> {
+    let bytes = match tokio::fs::read(path).await {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let complete_end = text.rfind('\n').map_or(0, |i| i + 1);
+    let (complete, tail) = text.split_at(complete_end);
+    let mut lines = Vec::new();
+    for line in complete.lines().filter(|l| !l.is_empty()) {
+        match serde_json::from_str::<Line>(line) {
+            Ok(l) => lines.push(l),
+            Err(_) => {
+                // A line that does not parse in the middle of the file is corruption the
+                // operator has to see; it is not repaired silently.
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "wire log has an unreadable line: {}",
+                        line.chars().take(80).collect::<String>()
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(Some((lines, !tail.is_empty())))
+}
+
+/// Walk the transcript and find an assistant whose tool calls have no result before the
+/// next user message. This is the one state `ensure` refuses: it can only come from a
+/// crash before the wire log existed, and no append repairs it.
+pub fn find_unpaired(blocks: &[Block]) -> Option<Unpaired> {
+    let mut open: Option<(u64, Vec<String>)> = None;
+    for b in blocks {
+        match b.kind {
+            Kind::Assistant => {
+                if let Some((seq, ids)) = &open {
+                    return Some(Unpaired {
+                        assistant_seq: *seq,
+                        call_ids: ids.clone(),
+                    });
+                }
+                let ids: Vec<String> = b.tool_calls().iter().map(|(c, _)| c.id.clone()).collect();
+                if !ids.is_empty() {
+                    open = Some((b.seq, ids));
+                }
+            }
+            Kind::Tool => {
+                if let Some((_, ids)) = &mut open {
+                    ids.retain(|id| b.call.as_ref().is_none_or(|c| &c.id != id));
+                    if ids.is_empty() {
+                        open = None;
+                    }
+                }
+            }
+            Kind::User | Kind::System => {
+                if let Some((seq, ids)) = &open {
+                    return Some(Unpaired {
+                        assistant_seq: *seq,
+                        call_ids: ids.clone(),
+                    });
+                }
+            }
+        }
+    }
+    // A trailing assistant with open calls at the very end is fine: the bootstrap
+    // repair has already written placeholders for it before `ensure` runs.
+    None
+}
+
+/// Bring the wire file in line with the transcript. Appends a line for every renderable
+/// block that has none; rewrites the whole file once when any line carries another
+/// version. Idempotent: a second run over an up-to-date file writes nothing.
+pub async fn ensure<F>(
+    path: &Path,
+    blocks: &[Block],
+    mut render: F,
+) -> Result<(Vec<WireEntry>, EnsureReport), EnsureError>
+where
+    F: FnMut(&Block) -> Option<Msg>,
+{
+    let (existing, partial) = read(path)
+        .await
+        .map_err(|e| EnsureError::Io(e.to_string()))?
+        .unwrap_or_default();
+    let report = EnsureReport {
+        dropped_partial: partial,
+        ..EnsureReport::default()
+    };
+    let mut report = report;
+
+    if let Some(unpaired) = find_unpaired(blocks) {
+        return Err(EnsureError::Unpaired(unpaired));
+    }
+
+    // Render every block once; `None` blocks have no line.
+    let mut rendered: BTreeMap<u64, Msg> = BTreeMap::new();
+    for b in blocks {
+        if let Some(m) = render(b) {
+            rendered.insert(b.seq, m);
+        }
+    }
+
+    let versioned = existing.iter().any(|l| l.v != WIRE_VERSION);
+    let by_seq: BTreeMap<u64, &Line> = existing.iter().map(|l| (l.seq, l)).collect();
+
+    if versioned
+        || partial
+        || !existing.is_empty() && existing.iter().any(|l| !rendered.contains_key(&l.seq))
+    {
+        // Whole-file rewrite: version change, a partial tail, or a wire line whose block
+        // is gone. Every block is rendered in block order with fresh `w`s.
+        let old = existing.first().map(|l| l.v).unwrap_or(0);
+        let mut text = String::new();
+        let mut entries = Vec::new();
+        let mut w = 0u64;
+        for b in blocks {
+            if let Some(m) = rendered.get(&b.seq) {
+                w += 1;
+                let line = serde_json::json!({ "w": w, "seq": b.seq, "v": WIRE_VERSION, "msg": m.to_json() });
+                text.push_str(&line.to_string());
+                text.push('\n');
+                entries.push(WireEntry {
+                    w,
+                    seq: b.seq,
+                    msg: m.clone(),
+                });
+            }
+        }
+        let tmp = path.with_extension("jsonl.tmp");
+        crate::store::atomic_write(&tmp, text.as_bytes())
+            .await
+            .map_err(|e| EnsureError::Io(e.message))?;
+        tokio::fs::rename(&tmp, path)
+            .await
+            .map_err(|e| EnsureError::Io(e.to_string()))?;
+        if versioned {
+            report.migrated = Some((old, WIRE_VERSION));
+        }
+        return Ok((entries, report));
+    }
+
+    // Suffix repair: append what is missing, in block order.
+    let mut entries: Vec<WireEntry> = existing
+        .iter()
+        .filter_map(|l| {
+            parse_msg(&l.msg).map(|m| WireEntry {
+                w: l.w,
+                seq: l.seq,
+                msg: m,
+            })
+        })
+        .collect();
+    let mut next_w = existing.last().map_or(0, |l| l.w);
+    let mut appended = Vec::new();
+    for b in blocks {
+        if by_seq.contains_key(&b.seq) {
+            continue;
+        }
+        if let Some(m) = rendered.get(&b.seq) {
+            next_w += 1;
+            appended.push(WireEntry {
+                w: next_w,
+                seq: b.seq,
+                msg: m.clone(),
+            });
+        }
+    }
+    if !appended.is_empty() {
+        let mut text = String::new();
+        for e in &appended {
+            let line = serde_json::json!({ "w": e.w, "seq": e.seq, "v": WIRE_VERSION, "msg": e.msg.to_json() });
+            text.push_str(&line.to_string());
+            text.push('\n');
+        }
+        let mut f = tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .await
+            .map_err(|e| EnsureError::Io(e.to_string()))?;
+        f.write_all(text.as_bytes())
+            .await
+            .map_err(|e| EnsureError::Io(e.to_string()))?;
+        f.sync_data()
+            .await
+            .map_err(|e| EnsureError::Io(e.to_string()))?;
+        report.appended = appended.len();
+        entries.extend(appended);
+    }
+    entries.sort_by_key(|e| e.w);
+    Ok((entries, report))
+}
+
+#[derive(Debug)]
+pub enum EnsureError {
+    Io(String),
+    Unpaired(Unpaired),
+}
+
+impl std::fmt::Display for EnsureError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EnsureError::Io(s) => write!(f, "wire log: {s}"),
+            EnsureError::Unpaired(u) => write!(f, "{u}"),
+        }
+    }
+}
+
+fn parse_msg(v: &serde_json::Value) -> Option<Msg> {
+    let role = v.get("role")?.as_str()?;
+    match role {
+        "system" => Some(Msg::System(v.get("content")?.as_str()?.to_string())),
+        "user" => Some(Msg::User(v.get("content")?.as_str()?.to_string())),
+        "assistant" => {
+            let tool_calls = v
+                .get("tool_calls")
+                .and_then(|t| t.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|c| {
+                            let f = c.get("function")?;
+                            Some(ToolCall {
+                                id: c.get("id")?.as_str()?.to_string(),
+                                name: f.get("name")?.as_str()?.to_string(),
+                                args: f.get("arguments")?.as_str()?.to_string(),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(Msg::Assistant {
+                content: v
+                    .get("content")
+                    .and_then(|c| c.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                reasoning: v
+                    .get("reasoning_content")
+                    .and_then(|r| r.as_str())
+                    .map(str::to_string),
+                tool_calls,
+            })
+        }
+        "tool" => Some(Msg::Tool {
+            call_id: v.get("tool_call_id")?.as_str()?.to_string(),
+            content: v.get("content")?.as_str()?.to_string(),
+        }),
+        _ => None,
     }
 }

@@ -152,6 +152,10 @@ pub struct ThreadMeta {
     /// Last block seq folded into the digest. Blocks above it live in the context window only.
     #[serde(default)]
     pub digest_upto: u64,
+    /// The `w` of the last wire entry folded into the digest; the wire log is read from
+    /// the entry after it. 0 when nothing is folded. Written with `digest_upto`.
+    #[serde(default)]
+    pub digest_w: u64,
     #[serde(default)]
     pub last_error: Option<String>,
     /// The explicit question from `wait_for_user`; absent during ordinary idle. Cleared when
@@ -694,6 +698,7 @@ mod tests {
             created: now.clone(),
             updated: now,
             digest_upto: 0,
+            digest_w: 0,
             last_error: None,
             waiting_for_user: None,
             provider: None,
@@ -849,6 +854,7 @@ mod tests {
             created: crate::ids::now_rfc3339(),
             updated: crate::ids::now_rfc3339(),
             digest_upto: 0,
+            digest_w: 0,
             last_error: None,
             waiting_for_user: None,
             provider: None,
@@ -993,6 +999,7 @@ port 7878
             created: now.clone(),
             updated: now,
             digest_upto: 0,
+            digest_w: 0,
             last_error: None,
             waiting_for_user: None,
             provider: None,
