@@ -290,12 +290,8 @@ pub(super) async fn build_context(
                 digest,
                 volatile,
                 // The tool definitions travel with every request outside the messages;
-                // they take the same window, so the messages get what is left — but never
-                // less than a usable prompt, or a tiny model would compact forever.
-                budget_tokens: provider
-                    .prompt_budget()
-                    .saturating_sub(tools_tokens)
-                    .max(512),
+                // they take the same window, so the messages get what is left.
+                budget_tokens: provider.prompt_budget().saturating_sub(tools_tokens),
                 now: ids::now_rfc3339(),
             })
         };
