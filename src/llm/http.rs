@@ -19,21 +19,6 @@ impl HttpProvider {
 #[async_trait]
 impl ChatModel for HttpProvider {
     async fn stream(&self, req: CompletionRequest) -> Result<ItemStream, LlmError> {
-        // TEMP: dump every request body to a numbered file under /tmp/wire (PrivateTmp).
-        {
-            use std::io::Write;
-            let _ = std::fs::create_dir_all("/tmp/wire");
-            let body = req.body().to_string();
-            let n = std::fs::read_dir("/tmp/wire")
-                .map(|d| d.count())
-                .unwrap_or(0);
-            if let Ok(mut f) = std::fs::File::create(format!(
-                "/tmp/wire/{n:04}-{}.json",
-                req.model.replace('/', "_")
-            )) {
-                let _ = f.write_all(body.as_bytes());
-            }
-        }
         let mut request = self
             .client
             .post(self.url("/chat/completions"))

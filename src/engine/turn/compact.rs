@@ -73,7 +73,10 @@ pub async fn compact(
             max_tokens: provider.max_output_tokens.min(4_096),
             temperature: 0.2,
             params: provider.extra_body.clone(),
-            session: Some(h.id.clone()),
+            // Not the thread's session: a compaction prompt shares nothing with the thread's
+            // prefix, and on a server with per-session prefix cache it would evict the
+            // thread's warm cache on every fold.
+            session: Some(format!("{}-compact", h.id)),
         };
         let stream = model.stream(req).await.map_err(|e| e.message)?;
         let (text, _, _, _) = llm::gather(stream).await.map_err(|e| e.message)?;
