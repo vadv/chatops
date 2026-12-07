@@ -142,13 +142,13 @@ export function ThreadView({ id }: { id: string }) {
   const retryable = !running && last?.kind === 'system' && last.code !== undefined && RETRYABLE.has(last.code);
   // The cached-token count of the previous model call, by seq: a step whose count is lower
   // than the one before it lost part of the prefix cache, and the reader should see that.
-  const prevCached = useMemo(() => {
-    const map = new Map<number, number | undefined>();
-    let previous: number | undefined;
+  const prevUsage = useMemo(() => {
+    const map = new Map<number, { input: number; cached: number } | undefined>();
+    let previous: { input: number; cached: number } | undefined;
     for (const b of state.blocks) {
-      if (b.kind !== 'assistant' || b.usage?.cached == null) continue;
+      if (b.kind !== 'assistant' || b.usage?.cached == null || b.usage.input == null) continue;
       map.set(b.seq, previous);
-      previous = b.usage.cached;
+      previous = { input: b.usage.input, cached: b.usage.cached };
     }
     return map;
   }, [state.blocks]);
@@ -538,7 +538,7 @@ export function ThreadView({ id }: { id: string }) {
                         <Row key={b.seq} ts={b.ts} kind="assistant" live={!b.complete} {...stepMark(b)}>
                           <AssistantStep
                             block={b}
-                            prevCached={prevCached.get(b.seq)}
+                            prev={prevUsage.get(b.seq)}
                             results={results}
                             showThinking={showThinking}
                             liveOutput={state.live}
