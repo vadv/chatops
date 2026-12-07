@@ -19,6 +19,23 @@ impl HttpProvider {
 #[async_trait]
 impl ChatModel for HttpProvider {
     async fn stream(&self, req: CompletionRequest) -> Result<ItemStream, LlmError> {
+        // TEMP: per-message FNV hash of the exact wire JSON, for prefix diagnostics.
+        {
+            let body = req.body();
+            if let Some(msgs) = body.get("messages").and_then(|m| m.as_array()) {
+                let mut line = String::with_capacity(msgs.len() * 9);
+                for m in msgs {
+                    let txt = m.to_string();
+                    let mut h: u64 = 0xcbf29ce484222325;
+                    for b in txt.bytes() {
+                        h ^= b as u64;
+                        h = h.wrapping_mul(0x100000001b3);
+                    }
+                    line.push_str(&format!("{:08x} ", h & 0xffff_ffff));
+                }
+                tracing::info!(model = %req.model, n = msgs.len(), "wire hashes {line}");
+            }
+        }
         let mut request = self
             .client
             .post(self.url("/chat/completions"))
