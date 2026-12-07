@@ -1,4 +1,5 @@
 mod api;
+mod artifacts;
 mod assets;
 mod auth;
 mod config;

@@ -1,0 +1,430 @@
+//! Immutable tool-call and tool-result artifacts.
+//!
+//! Every tool block gets a call file (pretty JSON args) and a result file (masked output)
+//! under `chats/<chat>/artifacts/<thread>/`, plus a sidecar manifest at
+//! `threads/<thread>/artifacts.json`. The manifest records formatter inputs — not rendered
+//! text — so the projection stays byte-identical across restarts as long as
+//! [`PROJECTION_VERSION`] does not change. A new formatter version is an explicit cache
+//! reset, never a silent rewrite.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// Projection formatter version. Changing the output of [`render_result`] or
+/// [`render_call`] requires bumping this and an explicit migration decision.
+pub const PROJECTION_VERSION: u32 = 1;
+
+/// Content up to this many bytes stays inline in the model prompt.
+pub const INLINE_LIMIT: usize = 512;
+
+/// Retrieval tool results stay inline up to this cap so the model gets real data back.
+pub const RETRIEVAL_INLINE_LIMIT: usize = 16 * 1024;
+
+/// First N characters of args saved as preview in the manifest.
+const ARGS_PREVIEW: usize = 200;
+
+/// True for tools whose results must stay inline so retrieval stubs remain useful.
+pub fn is_retrieval_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "artifact_read" | "artifact_grep" | "thread_read" | "thread_search"
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Manifest
+// ---------------------------------------------------------------------------
+
+/// Sidecar manifest for one thread. Rebuilt from `thread.md` when missing or damaged.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Manifest {
+    pub v: u32,
+    #[serde(default)]
+    pub items: BTreeMap<u64, Item>,
+}
+
+/// One tool block's artifact record.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Item {
+    pub tool: String,
+    pub call_id: String,
+    pub call: PartInfo,
+    pub result: ResultInfo,
+    pub pver: u32,
+}
+
+/// Metadata about the call arguments file.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PartInfo {
+    pub bytes: usize,
+    pub inline: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+}
+
+/// Metadata about the result file.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ResultInfo {
+    pub ok: bool,
+    pub ms: u64,
+    pub bytes: usize,
+    pub inline: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+}
+
+impl Manifest {
+    pub fn fresh() -> Self {
+        Self {
+            v: PROJECTION_VERSION,
+            items: BTreeMap::new(),
+        }
+    }
+
+    /// Load from disk; missing or corrupt file yields a fresh manifest.
+    pub fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_else(Self::fresh)
+    }
+
+    /// Persist atomically. Callers write the manifest *after* transcript sync so a crash
+    /// between the two is repaired by [`ensure`].
+    pub async fn save(&self, path: &Path) -> Result<(), crate::error::AppError> {
+        let text = serde_json::to_string_pretty(self)
+            .map_err(|e| crate::error::AppError::internal(format!("manifest serialize: {e}")))?;
+        crate::store::atomic_write(path, text.as_bytes()).await
+    }
+
+    /// Reverse index: call_id → tool-block seq.
+    pub fn call_seq(&self, call_id: &str) -> Option<u64> {
+        self.items
+            .iter()
+            .find(|(_, item)| item.call_id == call_id)
+            .map(|(seq, _)| *seq)
+    }
+
+    pub fn lookup(&self, seq: u64) -> Option<&Item> {
+        self.items.get(&seq)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Paths
+// ---------------------------------------------------------------------------
+
+/// Container-visible path for a result artifact.
+pub fn result_path(thread: &str, seq: u64) -> String {
+    format!("/chat/artifacts/{thread}/results/{seq:08}.log")
+}
+
+/// Container-visible path for a call artifact.
+pub fn call_path(thread: &str, seq: u64) -> String {
+    format!("/chat/artifacts/{thread}/calls/{seq:08}.json")
+}
+
+/// Host path for a result artifact.
+pub fn result_file(artifacts_root: &Path, thread: &str, seq: u64) -> PathBuf {
+    artifacts_root
+        .join(thread)
+        .join("results")
+        .join(format!("{seq:08}.log"))
+}
+
+/// Host path for a call artifact.
+pub fn call_file(artifacts_root: &Path, thread: &str, seq: u64) -> PathBuf {
+    artifacts_root
+        .join(thread)
+        .join("calls")
+        .join(format!("{seq:08}.json"))
+}
+
+/// Host path for the sidecar manifest.
+pub fn manifest_path(thread_dir: &Path) -> PathBuf {
+    thread_dir.join("artifacts.json")
+}
+
+// ---------------------------------------------------------------------------
+// Formatter v1 — FROZEN. Changing output here requires PROJECTION_VERSION bump.
+// ---------------------------------------------------------------------------
+
+/// Human-readable byte count. Frozen copy of `engine::turn::compact::human_len` so
+/// projections never shift when that helper evolves.
+fn frozen_human_len(bytes: u64) -> String {
+    match bytes {
+        0..=999 => format!("{bytes} B"),
+        1_000..=999_999 => format!("{:.1} kB", bytes as f64 / 1000.0),
+        _ => format!("{:.1} MB", bytes as f64 / 1_000_000.0),
+    }
+}
+
+/// Render the tool-result projection for the model prompt.
+///
+/// Small results stay inline; large ones become a stub with a pointer to the artifact file.
+pub fn render_result(item: &Item, seq: u64, thread: &str, content: &str) -> String {
+    let status = if item.result.ok { "ok" } else { "error" };
+    if item.result.inline {
+        format!("[r{seq} · {} · {status}]\n{content}", item.tool)
+    } else {
+        let path = result_path(thread, seq);
+        format!(
+            "[r{seq} · {} · {status} · {}]\n{path}\nUse artifact_read(\"r{seq}\") or artifact_grep(...).",
+            item.tool,
+            frozen_human_len(item.result.bytes as u64),
+        )
+    }
+}
+
+/// Render the assistant tool-call arguments projection for the model prompt.
+///
+/// `cleaned_args` is the output of `llm::clean_args` for inline calls; it is ignored
+/// when the call is stubbed.
+pub fn render_call(item: &Item, seq: u64, thread: &str, cleaned_args: &str) -> String {
+    if item.call.inline {
+        cleaned_args.to_string()
+    } else {
+        let path = call_path(thread, seq);
+        serde_json::json!({
+            "_artifact": format!("c{seq}"),
+            "_path": path,
+            "_bytes": item.call.bytes,
+            "_preview": item.call.preview,
+        })
+        .to_string()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers for building items
+// ---------------------------------------------------------------------------
+
+/// Determine whether content should stay inline and compute its preview.
+fn part_info(content: &str, retrieval: bool) -> PartInfo {
+    let bytes = content.len();
+    let inline = if retrieval {
+        bytes <= RETRIEVAL_INLINE_LIMIT
+    } else {
+        bytes <= INLINE_LIMIT
+    };
+    let preview = (!inline).then(|| content.chars().take(ARGS_PREVIEW).collect::<String>());
+    PartInfo {
+        bytes,
+        inline,
+        preview,
+    }
+}
+
+/// Build a manifest item for a completed tool call.
+pub fn make_item(
+    tool: &str,
+    call_id: &str,
+    ok: bool,
+    ms: u64,
+    call_args_masked: &str,
+    result_masked: &str,
+) -> Item {
+    let retrieval = is_retrieval_tool(tool);
+    let call = part_info(call_args_masked, false);
+    let r = part_info(result_masked, retrieval);
+    Item {
+        tool: tool.to_string(),
+        call_id: call_id.to_string(),
+        call,
+        result: ResultInfo {
+            ok,
+            ms,
+            bytes: r.bytes,
+            inline: r.inline,
+            preview: r.preview,
+        },
+        pver: PROJECTION_VERSION,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_item(tool: &str, call_bytes: usize, result_bytes: usize) -> Item {
+        Item {
+            tool: tool.into(),
+            call_id: "tool_abc".into(),
+            call: PartInfo {
+                bytes: call_bytes,
+                inline: call_bytes <= INLINE_LIMIT,
+                preview: (call_bytes > INLINE_LIMIT).then(|| "preview".into()),
+            },
+            result: ResultInfo {
+                ok: true,
+                ms: 100,
+                bytes: result_bytes,
+                inline: result_bytes <= INLINE_LIMIT,
+                preview: (result_bytes > INLINE_LIMIT).then(|| "preview".into()),
+            },
+            pver: PROJECTION_VERSION,
+        }
+    }
+
+    #[test]
+    fn manifest_round_trips() {
+        let mut m = Manifest::fresh();
+        m.items
+            .insert(124, sample_item("container_exec", 300, 20_000));
+        let json = serde_json::to_string_pretty(&m).unwrap();
+        let back: Manifest = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.items.len(), 1);
+        assert_eq!(back.items[&124].tool, "container_exec");
+        assert!(!back.items[&124].result.inline);
+        assert!(back.items[&124].call.inline);
+    }
+
+    #[test]
+    fn lookup_by_call_id() {
+        let mut m = Manifest::fresh();
+        m.items.insert(124, sample_item("web_search", 100, 5000));
+        m.items.insert(125, sample_item("web_read", 100, 300));
+        assert_eq!(m.call_seq("tool_abc"), Some(124)); // first match wins
+    }
+
+    #[test]
+    fn small_result_stays_inline() {
+        let item = sample_item("workspace_write", 100, 200);
+        let out = render_result(&item, 127, "T1", "memory/plan.md written");
+        assert!(out.starts_with("[r127 · workspace_write · ok]"));
+        assert!(out.contains("memory/plan.md written"));
+        assert!(!out.contains("artifact_read"));
+    }
+
+    #[test]
+    fn large_result_becomes_stub() {
+        let item = sample_item("container_exec", 100, 18_420);
+        let out = render_result(&item, 124, "T1", "ignored");
+        assert!(out.starts_with("[r124 · container_exec · ok · 18.4 kB]"));
+        assert!(out.contains("/chat/artifacts/T1/results/00000124.log"));
+        assert!(out.contains("artifact_read(\"r124\")"));
+    }
+
+    #[test]
+    fn error_result_shows_error() {
+        let mut item = sample_item("web_search", 100, 300);
+        item.result.ok = false;
+        let out = render_result(&item, 50, "T1", "boom");
+        assert!(out.contains("error"));
+    }
+
+    #[test]
+    fn small_args_stay_inline() {
+        let item = sample_item("workspace_write", 200, 100);
+        let out = render_call(&item, 127, "T1", "{\"path\":\"x\"}");
+        assert_eq!(out, "{\"path\":\"x\"}");
+    }
+
+    #[test]
+    fn large_args_become_envelope() {
+        let item = sample_item("container_exec", 18_240, 100);
+        let out = render_call(&item, 124, "T1", "ignored");
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["_artifact"], "c124");
+        assert_eq!(v["_path"], "/chat/artifacts/T1/calls/00000124.json");
+        assert_eq!(v["_bytes"], 18_240);
+    }
+
+    #[test]
+    fn retrieval_tools_always_inline() {
+        assert!(is_retrieval_tool("artifact_read"));
+        assert!(is_retrieval_tool("artifact_grep"));
+        assert!(is_retrieval_tool("thread_read"));
+        assert!(is_retrieval_tool("thread_search"));
+        assert!(!is_retrieval_tool("container_exec"));
+        assert!(!is_retrieval_tool("web_search"));
+    }
+
+    #[test]
+    fn make_item_respects_limits() {
+        let small = make_item("web_search", "id1", true, 10, "a", "b");
+        assert!(small.call.inline);
+        assert!(small.result.inline);
+
+        let big = make_item("container_exec", "id2", true, 10, "a", &"x".repeat(5000));
+        assert!(big.call.inline);
+        assert!(!big.result.inline);
+
+        let retrieval = make_item("artifact_read", "id3", true, 10, "a", &"x".repeat(5000));
+        assert!(retrieval.result.inline); // retrieval always inline
+    }
+
+    #[test]
+    fn frozen_human_len_matches_engine() {
+        assert_eq!(frozen_human_len(0), "0 B");
+        assert_eq!(frozen_human_len(999), "999 B");
+        assert_eq!(frozen_human_len(1_000), "1.0 kB");
+        assert_eq!(frozen_human_len(18_420), "18.4 kB");
+        assert_eq!(frozen_human_len(999_999), "1000.0 kB");
+        assert_eq!(frozen_human_len(1_000_000), "1.0 MB");
+    }
+
+    #[test]
+    fn golden_projection_v1() {
+        // This test freezes the v1 formatter output. Do not update expected strings
+        // without bumping PROJECTION_VERSION and planning a cache reset.
+        let item = Item {
+            tool: "container_exec".into(),
+            call_id: "tool_x".into(),
+            call: PartInfo {
+                bytes: 18_240,
+                inline: false,
+                preview: Some("set -e\npython analyze.py".into()),
+            },
+            result: ResultInfo {
+                ok: true,
+                ms: 4_200,
+                bytes: 18_420,
+                inline: false,
+                preview: None,
+            },
+            pver: 1,
+        };
+        let out = render_result(&item, 124, "T1", "ignored");
+        assert_eq!(
+            out,
+            "[r124 · container_exec · ok · 18.4 kB]\n\
+             /chat/artifacts/T1/results/00000124.log\n\
+             Use artifact_read(\"r124\") or artifact_grep(...)."
+        );
+
+        let call_out = render_call(&item, 124, "T1", "ignored");
+        let v: serde_json::Value = serde_json::from_str(&call_out).unwrap();
+        assert_eq!(v["_artifact"], "c124");
+        assert_eq!(v["_bytes"], 18_240);
+        assert_eq!(v["_preview"], "set -e\npython analyze.py");
+
+        let small = Item {
+            tool: "workspace_write".into(),
+            call_id: "tool_y".into(),
+            call: PartInfo {
+                bytes: 80,
+                inline: true,
+                preview: None,
+            },
+            result: ResultInfo {
+                ok: true,
+                ms: 5,
+                bytes: 42,
+                inline: true,
+                preview: None,
+            },
+            pver: 1,
+        };
+        let small_out = render_result(&small, 200, "T1", "memory/plan.md · 42 B written");
+        assert_eq!(
+            small_out,
+            "[r200 · workspace_write · ok]\nmemory/plan.md · 42 B written"
+        );
+    }
+}
