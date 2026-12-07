@@ -199,7 +199,113 @@ pub fn render_call(item: &Item, seq: u64, thread: &str, cleaned_args: &str) -> S
 // ---------------------------------------------------------------------------
 // Helpers for building items
 // ---------------------------------------------------------------------------
+// Migration / repair
+// ---------------------------------------------------------------------------
 
+/// Pretty-print tool-call args for the artifact file.  Frozen at v1.
+fn pretty_args(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() {
+        return "{}".into();
+    }
+    match serde_json::from_str::<serde_json::Value>(t) {
+        Ok(serde_json::Value::Object(_)) => {
+            serde_json::to_string_pretty(&serde_json::from_str::<serde_json::Value>(t).unwrap())
+                .unwrap_or_else(|_| t.to_string())
+        }
+        Ok(v) => serde_json::to_string_pretty(&serde_json::json!({ "_raw": v }))
+            .unwrap_or_else(|_| t.to_string()),
+        Err(_) => serde_json::to_string_pretty(&serde_json::json!({ "_raw": t }))
+            .unwrap_or_else(|_| t.to_string()),
+    }
+}
+
+/// Rebuild or repair the artifact manifest and files from the transcript.
+///
+/// Idempotent: existing files and manifest entries are left alone.  A crash between
+/// file creation and manifest save is repaired here.  Called once per `load_thread`.
+pub async fn ensure(
+    store: &crate::store::Store,
+    chat_id: &str,
+    thread_id: &str,
+    blocks: &[crate::transcript::Block],
+) -> Manifest {
+    use crate::transcript::Kind;
+    use std::collections::HashMap;
+
+    let artifacts_root = store.chat_dir(chat_id).join("artifacts");
+    let thread_dir = store.thread_dir_path(chat_id, thread_id);
+    let manifest_file = manifest_path(&thread_dir);
+    let mut manifest = Manifest::load(&manifest_file);
+
+    // call_id → raw args text, from assistant Parts.
+    let mut call_args: HashMap<String, String> = HashMap::new();
+    for b in blocks {
+        if b.kind == Kind::Assistant {
+            for (call, args) in b.tool_calls() {
+                call_args.insert(call.id.clone(), args);
+            }
+        }
+    }
+
+    let mut changed = false;
+    for b in blocks {
+        if b.kind != Kind::Tool {
+            continue;
+        }
+        let Some(call) = &b.call else { continue };
+        let seq = b.seq;
+        let args_text = call_args.get(&call.id).cloned().unwrap_or_default();
+
+        let cf = call_file(&artifacts_root, thread_id, seq);
+        let rf = result_file(&artifacts_root, thread_id, seq);
+
+        // Already complete: skip.
+        if manifest.items.contains_key(&seq) && cf.exists() && rf.exists() {
+            continue;
+        }
+
+        // Create call file if missing.
+        if !cf.exists() {
+            if let Some(parent) = cf.parent() {
+                let _ = tokio::fs::create_dir_all(parent).await;
+            }
+            let pretty = pretty_args(&args_text);
+            let _ = tokio::fs::write(&cf, pretty).await;
+        }
+
+        // Create result file if missing.
+        if !rf.exists() {
+            if let Some(parent) = rf.parent() {
+                let _ = tokio::fs::create_dir_all(parent).await;
+            }
+            let _ = tokio::fs::write(&rf, &b.output).await;
+        }
+
+        let ok = b
+            .attrs
+            .get("ok")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let ms = b
+            .attrs
+            .get("ms")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        let item = make_item(&call.name, &call.id, ok, ms, &args_text, &b.output);
+        manifest.items.insert(seq, item);
+        changed = true;
+    }
+
+    if changed || !manifest_file.exists() {
+        let _ = manifest.save(&manifest_file).await;
+    }
+    manifest
+}
+
+// ---------------------------------------------------------------------------
+// Helpers for building items
+// ---------------------------------------------------------------------------
 /// Determine whether content should stay inline and compute its preview.
 fn part_info(content: &str, retrieval: bool) -> PartInfo {
     let bytes = content.len();

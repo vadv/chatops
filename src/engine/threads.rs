@@ -73,6 +73,8 @@ impl App {
             .into_iter()
             .filter(|q| !delivered.contains(&q.id))
             .collect();
+        // Rebuild or repair the artifact manifest and files from the transcript.
+        let artifacts = crate::artifacts::ensure(&self.store, chat_id, thread_id, &blocks).await;
         let (tx, _) = broadcast::channel(EVENT_CAPACITY);
         let handle = Arc::new(ThreadHandle {
             id: thread_id.to_string(),
@@ -86,6 +88,7 @@ impl App {
                 stop_reason: None,
                 phase: None,
                 tx,
+                artifacts,
             }),
             gate: AsyncMutex::new(()),
             writer: AsyncMutex::new(writer),

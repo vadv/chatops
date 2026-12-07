@@ -45,6 +45,8 @@ pub(crate) struct Inner {
     /// What the running turn is busy with; `None` when idle.
     pub phase: Option<String>,
     pub(super) tx: broadcast::Sender<Event>,
+    /// Immutable tool-artifact projection manifest for this thread.
+    pub artifacts: crate::artifacts::Manifest,
 }
 
 /// A resident thread: its transcript, the queue of undelivered messages and the
