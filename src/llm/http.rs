@@ -19,6 +19,11 @@ impl HttpProvider {
 #[async_trait]
 impl ChatModel for HttpProvider {
     async fn stream(&self, req: CompletionRequest) -> Result<ItemStream, LlmError> {
+        // TEMP: per-message length of the actual wire body, for cache diagnostics.
+        if let Some(msgs) = req.body().get("messages").and_then(|m| m.as_array()) {
+            let lens: Vec<usize> = msgs.iter().map(|m| m.to_string().len()).collect();
+            tracing::info!(n = lens.len(), ?lens, "wire messages");
+        }
         let mut request = self
             .client
             .post(self.url("/chat/completions"))
