@@ -104,6 +104,23 @@ pub async fn commit(
                     emit(&mut inner, "block_start", b.to_api());
                 }
             }
+            // A wire entry for a block that was sealed earlier (an assistant whose entry
+            // waits for its tool results) closes that block now: its `block_end` is the
+            // moment its results are on disk.
+            for (seq, msg) in wire {
+                if msg.is_none() {
+                    continue;
+                }
+                if !new_blocks.iter().any(|b| b.seq == *seq)
+                    && let Some(api) = inner
+                        .blocks
+                        .iter()
+                        .find(|e| e.seq == *seq && e.complete)
+                        .map(Block::to_api)
+                {
+                    emit(&mut inner, "block_end", api);
+                }
+            }
             inner.wire.extend(written);
             Ok(())
         }
