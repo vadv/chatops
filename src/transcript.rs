@@ -495,18 +495,50 @@ pub struct Writer {
     wrote: bool,
     /// Tail of a content chunk that might turn out to be the start of a marker.
     pending: String,
+    /// The model's view, one JSON line per block, append-only. See `docs/wire-log.md`.
+    wire_file: Option<tokio::fs::File>,
+    wire_buf: String,
+    /// The last `w` written: the next entry takes `wire_seq + 1`. Loaded from the file.
+    #[allow(dead_code)] // read by `wire()` once commit() lands
+    wire_seq: u64,
+    /// Set by a failed write. Every method refuses afterwards; the handle is evicted at
+    /// the end of the turn so nothing is ever built from a half-written state.
+    pub poisoned: bool,
 }
 
 impl Writer {
     /// Open for appending. If the file does not end with a newline (cut off mid-line),
     /// the next write starts on a fresh line.
     pub async fn open(path: &Path, nonce: &str) -> io::Result<Self> {
+        Self::open_with_wire(path, nonce, None).await
+    }
+
+    /// Open with the wire log beside the transcript. `wire_path` is `None` for a
+    /// transcript-only writer (bootstrap repair, tests).
+    pub async fn open_with_wire(
+        path: &Path,
+        nonce: &str,
+        wire_path: Option<&Path>,
+    ) -> io::Result<Self> {
         let mut file = tokio::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .read(true)
             .open(path)
             .await?;
+        let (wire_file, wire_seq) = match wire_path {
+            Some(wp) => {
+                let wf = tokio::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .read(true)
+                    .open(wp)
+                    .await?;
+                let seq = last_wire_seq(wp).await?;
+                (Some(wf), seq)
+            }
+            None => (None, 0),
+        };
         let at_line_start = match file.metadata().await?.len() {
             0 => true,
             n => {
@@ -524,6 +556,10 @@ impl Writer {
             dirty: false,
             wrote: false,
             pending: String::new(),
+            wire_file,
+            wire_buf: String::new(),
+            wire_seq,
+            poisoned: false,
         })
     }
 
@@ -637,6 +673,9 @@ impl Writer {
     }
 
     pub async fn flush(&mut self) -> io::Result<()> {
+        if self.poisoned {
+            return Err(io::Error::other("writer is poisoned"));
+        }
         if !self.buf.is_empty() {
             self.file.write_all(self.buf.as_bytes()).await?;
             self.buf.clear();
@@ -644,10 +683,76 @@ impl Writer {
         Ok(())
     }
 
+    /// Transcript first, then wire. The order is what the recovery in `wire::ensure`
+    /// relies on: a block on disk without a wire line is appended; a wire line without a
+    /// block cannot happen and is truncated.
     pub async fn sync(&mut self) -> io::Result<()> {
-        self.flush().await?;
-        self.file.sync_data().await
+        if self.poisoned {
+            return Err(io::Error::other("writer is poisoned"));
+        }
+        self.flush().await.inspect_err(|_| self.poisoned = true)?;
+        self.file
+            .sync_data()
+            .await
+            .inspect_err(|_| self.poisoned = true)?;
+        if let Some(wf) = self.wire_file.as_mut()
+            && !self.wire_buf.is_empty()
+        {
+            let buf = std::mem::take(&mut self.wire_buf);
+            // Written once: a partial line is never re-sent. On error the buffer is gone
+            // and the writer is poisoned; `ensure` drops the partial tail on the next load.
+            wf.write_all(buf.as_bytes())
+                .await
+                .inspect_err(|_| self.poisoned = true)?;
+            wf.sync_data().await.inspect_err(|_| self.poisoned = true)?;
+        }
+        Ok(())
     }
+
+    /// Append one wire entry. Takes the next `w` from the counter and returns it.
+    /// Buffered until the next `sync`, in call order.
+    #[allow(dead_code)] // called by commit() in the next commit
+    pub fn wire(&mut self, seq: u64, msg: &crate::llm::Msg) -> Result<u64, io::Error> {
+        if self.poisoned {
+            return Err(io::Error::other("writer is poisoned"));
+        }
+        if self.wire_file.is_none() {
+            return Err(io::Error::other("writer has no wire file"));
+        }
+        let w = self.wire_seq + 1;
+        self.wire_seq = w;
+        let line = serde_json::json!({
+            "w": w,
+            "seq": seq,
+            "v": crate::wire::WIRE_VERSION,
+            "msg": msg.to_json(),
+        });
+        self.wire_buf.push_str(&line.to_string());
+        self.wire_buf.push('\n');
+        Ok(w)
+    }
+}
+
+/// The last `w` in a wire file. A trailing partial line (no newline) is ignored.
+async fn last_wire_seq(path: &Path) -> io::Result<u64> {
+    let bytes = match tokio::fs::read(path).await {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let mut last = 0u64;
+    for line in text.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(line)
+            && let Some(w) = v.get("w").and_then(|w| w.as_u64())
+        {
+            last = w;
+        }
+    }
+    Ok(last)
 }
 
 #[cfg(test)]
