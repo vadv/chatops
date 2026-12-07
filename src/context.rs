@@ -34,6 +34,10 @@ pub struct Ctx<'a> {
     /// prompt: a timestamp at the front changes every second, and a changed prefix means
     /// the server re-reads the whole prompt from scratch on every single call.
     pub now: String,
+    /// What the model must know but what changes often: the chat note, thread title, the
+    /// memory index, the digest. Sent as the last-but-one system message, after the stable
+    /// prefix and the transcript, so a change here costs the tail and not the whole prompt.
+    pub volatile: String,
     /// Immutable artifact projection manifest for this thread.
     pub artifacts: &'a crate::artifacts::Manifest,
     /// Thread ID for artifact paths in projections.
@@ -80,6 +84,12 @@ pub fn build(ctx: &Ctx) -> Built {
     // The volatile line goes last. Everything before it — system prompt, digest, the whole
     // transcript — stays byte-identical call after call, which is what lets the server reuse
     // its prefix cache instead of re-reading tens of thousands of tokens every step.
+    if !ctx.volatile.is_empty() {
+        let n = estimate(&ctx.volatile) + 8;
+        built.tokens += n;
+        built.tally.system += n;
+        built.messages.push(Msg::System(ctx.volatile.clone()));
+    }
     if !ctx.now.is_empty() {
         let line = format!("[service] Now: {} (UTC).", ctx.now);
         built.tokens += estimate(&line) + 8;
@@ -564,6 +574,7 @@ mod tests {
             now: now.into(),
             artifacts: EMPTY.get_or_init(crate::artifacts::Manifest::fresh),
             thread_id: "T1",
+            volatile: String::new(),
         }
     }
 
@@ -895,6 +906,7 @@ mod cache_tests {
             now: String::new(),
             artifacts: &manifest,
             thread_id: "T",
+            volatile: String::new(),
         };
         let ctx_ext = Ctx {
             system: "sys".into(),
@@ -904,6 +916,7 @@ mod cache_tests {
             now: String::new(),
             artifacts: &manifest,
             thread_id: "T",
+            volatile: String::new(),
         };
         let a = build(&ctx_base);
         let b = build(&ctx_ext);
@@ -950,6 +963,7 @@ mod cache_tests {
             now: String::new(),
             artifacts: &manifest,
             thread_id: "T",
+            volatile: String::new(),
         };
         let first = build(&ctx1);
 
@@ -964,6 +978,7 @@ mod cache_tests {
             now: String::new(),
             artifacts: &manifest,
             thread_id: "T",
+            volatile: String::new(),
         };
         let second = build(&ctx2);
 
@@ -1039,6 +1054,7 @@ mod cache_tests_window {
             now: String::new(),
             artifacts: &manifest,
             thread_id: "T",
+            volatile: String::new(),
         });
         blocks.push(assistant_with_call(seq, "cnew", "{\"cmd\":\"pwd\"}"));
         blocks.push(tool_block(seq + 1, "cnew", "/workspace"));
@@ -1050,6 +1066,7 @@ mod cache_tests_window {
             now: String::new(),
             artifacts: &manifest,
             thread_id: "T",
+            volatile: String::new(),
         });
         assert_eq!(
             before.window_from, after.window_from,

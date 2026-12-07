@@ -241,12 +241,13 @@ pub(super) async fn build_context(
         .await
         .map_err(|e| e.message)?;
     for _ in 0..MAX_COMPACT_ROUNDS {
-        let system = system_prompt(app, &chat, &h.meta()).await;
+        let (system, volatile) = system_prompt(app, &chat, &h.meta()).await;
         let built = {
             // Build under the lock: the window is a view of the blocks as they are now.
             let inner = h.lock();
             context::build(&context::Ctx {
                 system,
+                volatile,
                 blocks: &inner.blocks,
                 digest_upto: inner.meta.digest_upto,
                 budget_tokens: provider.prompt_budget(),
@@ -297,7 +298,7 @@ pub async fn context_report(app: &App, id: &str) -> Result<serde_json::Value, Ap
             ));
         }
     };
-    let system = system_prompt(app, &chat, &meta).await;
+    let (system, volatile) = system_prompt(app, &chat, &meta).await;
     let digest = if meta.digest_upto > 0 {
         app.store
             .read_digest(&chat.id, &meta.id)
@@ -312,6 +313,7 @@ pub async fn context_report(app: &App, id: &str) -> Result<serde_json::Value, Ap
         let inner = h.lock();
         let built = context::build(&context::Ctx {
             system,
+            volatile,
             blocks: &inner.blocks,
             digest_upto: inner.meta.digest_upto,
             budget_tokens: provider.prompt_budget(),

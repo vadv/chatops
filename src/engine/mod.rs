@@ -72,8 +72,6 @@ const FALLBACK_PROMPT: &str = "You are a helpful assistant.";
 const RUNTIME: &str = "\
 ## Runtime
 
-Chat `{chat_id}` — {chat_title}. Thread `{thread_id}` — {thread_title}.
-
 {mode}
 
 This thread can grow without limit. Its full transcript is kept on disk, but only part \

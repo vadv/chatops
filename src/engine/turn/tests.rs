@@ -16,7 +16,8 @@ async fn the_system_prompt_carries_no_clock() {
         .unwrap();
     let h = app.create_thread(&chat.id, None).await.unwrap();
 
-    let prompt = system_prompt(&app, &chat, &h.meta()).await;
+    let (stable, volatile) = system_prompt(&app, &chat, &h.meta()).await;
+    let prompt = format!("{stable}\n{volatile}");
     assert!(
         !prompt.contains("Now:"),
         "the clock is back in the cached prefix"
@@ -36,9 +37,16 @@ async fn the_system_prompt_carries_no_clock() {
         "today's date ({today}) sits in the cached prefix"
     );
     assert!(
-        prompt.contains(&h.id),
+        volatile.contains(&h.id),
         "the thread still says which thread it is"
     );
+    // What changes between calls must not sit in the cached head.
+    assert!(!stable.contains(&h.id), "thread id is in the stable head");
+    assert!(
+        !stable.contains("## Chat memory index"),
+        "memory index is in the stable head"
+    );
+    assert!(volatile.contains("## Chat memory index"));
 }
 
 #[tokio::test]
@@ -53,22 +61,27 @@ async fn the_chat_note_follows_the_library_prompt_into_the_system_prompt() {
     let h = app.create_thread(&chat.id, None).await.unwrap();
 
     // Nothing written about the chat: there is no section for it.
-    let plain = system_prompt(&app, &chat, &h.meta()).await;
+    let (plain, _) = system_prompt(&app, &chat, &h.meta()).await;
     assert!(
         plain.contains("You are a helpful, precise assistant"),
         "{plain}"
     );
     assert!(!plain.contains("## About this chat"), "{plain}");
 
-    // The library entry stays the base, in full; the operator's note comes right after it.
+    // The library entry stays the base, in full. The operator's note is volatile — it can be
+    // edited at any time — so it travels at the tail, never in the cached head.
     let note = "Night shift only: say so when a check has to wait for the morning.";
     app.store.write_chat(&chat, note).await.unwrap();
-    let with = system_prompt(&app, &chat, &h.meta()).await;
-    let base = with.find("You are a helpful, precise assistant").unwrap();
-    let section = with.find("## About this chat").unwrap();
-    let said = with.find(note).unwrap();
-    let runtime = with.find("## Chat memory index").unwrap();
-    assert!(base < section && section < said && said < runtime, "{with}");
+    let (stable, volatile) = system_prompt(&app, &chat, &h.meta()).await;
+    assert!(stable.contains("You are a helpful, precise assistant"));
+    assert!(
+        !stable.contains(note),
+        "the chat note is in the cached head"
+    );
+    let section = volatile.find("## About this chat").unwrap();
+    let said = volatile.find(note).unwrap();
+    let index = volatile.find("## Chat memory index").unwrap();
+    assert!(section < said && said < index, "{volatile}");
 }
 
 #[tokio::test]
@@ -1135,4 +1148,25 @@ async fn a_question_expires_without_a_click_and_the_timer_survives_restart() {
         })
         .await
     );
+}
+
+#[tokio::test]
+async fn writing_memory_does_not_touch_the_cached_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests(dir.path()).await;
+    let chat = app
+        .store
+        .create_chat_with("Incidents", "default", crate::store::MODE_PLAN, vec![])
+        .await
+        .unwrap();
+    let h = app.create_thread(&chat.id, None).await.unwrap();
+
+    let (before, _) = system_prompt(&app, &chat, &h.meta()).await;
+    app.store
+        .write_memory(&chat.id, "hosts.md", "# Hosts\n\n- prod-1: 10.0.0.11\n")
+        .await
+        .unwrap();
+    let (after, volatile) = system_prompt(&app, &chat, &h.meta()).await;
+    assert_eq!(before, after, "a memory write changed the cached head");
+    assert!(volatile.contains("memory/hosts.md"), "{volatile}");
 }

@@ -2,7 +2,13 @@
 
 use super::*;
 
-pub async fn system_prompt(app: &App, chat: &crate::store::ChatMeta, meta: &ThreadMeta) -> String {
+/// The system prompt in two halves: what never changes for this chat (the cached head), and
+/// what does (sent at the tail of the request instead). See `context::Ctx::volatile`.
+pub async fn system_prompt(
+    app: &App,
+    chat: &crate::store::ChatMeta,
+    meta: &ThreadMeta,
+) -> (String, String) {
     let prompt = app
         .store
         .read_prompt(&chat.prompt)
@@ -28,19 +34,12 @@ pub async fn system_prompt(app: &App, chat: &crate::store::ChatMeta, meta: &Thre
          commands, what each step changes and how to undo it. Do not promise actions you \
          cannot take; say that the chat has to be switched to act mode for them."
     };
-    let runtime = RUNTIME
-        .replace("{mode}", mode)
-        .replace("{chat_id}", &chat.id)
-        .replace("{chat_title}", &chat.title)
-        .replace("{thread_id}", &meta.id)
-        .replace(
-            "{thread_title}",
-            if meta.title.is_empty() {
-                "(untitled)"
-            } else {
-                &meta.title
-            },
-        );
+    let runtime_notes = RUNTIME.replace("{mode}", mode);
+    let thread_title = if meta.title.is_empty() {
+        "(untitled)".to_string()
+    } else {
+        meta.title.clone()
+    };
     let hands = crate::containers::prompt_section(&policy)
         .map(|section| format!("{section}\n\n"))
         .unwrap_or_default();
@@ -77,10 +76,20 @@ over loading entire results into the conversation.\n\n";
     } else {
         Default::default()
     };
-    format!(
-        "{prompt}\n\n{about}{runtime}\n\n## Chat memory index\n\n{}\n\n{hands}{web}{code}{artifacts}{injections}{digest_section}\n",
-        memory_index(&memory)
-    )
+    // Runtime notes explain the digest and the memory; they are stable, so they stay in the
+    // head. The thread's own title, the chat note, the memory index and the digest change,
+    // and go to the tail.
+    let stable =
+        format!("{prompt}\n\n{runtime_notes}\n\n{hands}{web}{code}{artifacts}{injections}",);
+    let volatile = format!(
+        "[service] Thread `{}` — {}. Chat `{}` — {}.\n\n{about}## Chat memory index\n\n{}\n\n{digest_section}",
+        meta.id,
+        thread_title,
+        chat.id,
+        chat.title,
+        memory_index(&memory),
+    );
+    (stable, volatile)
 }
 
 pub fn memory_index(files: &[MemFile]) -> String {
