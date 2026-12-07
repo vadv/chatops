@@ -14,7 +14,12 @@
 //!   trash/                        deleted things, until someone empties it
 //! ```
 
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicU64, Ordering},
+};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
@@ -261,8 +266,21 @@ struct StateDoc {
     queue: Vec<Queued>,
 }
 
+/// What a page load would otherwise re-read from disk: the chat list and each chat's thread
+/// list, parsed once and kept until the store itself writes. The service is the only writer
+/// while it runs, so every write bumps `version` and the next read rebuilds. A hand edit to a
+/// chat.md or state.md is picked up at restart.
+#[derive(Default)]
+struct MetaCache {
+    chats: Option<(u64, Vec<ChatMeta>)>,
+    threads: HashMap<String, (u64, Vec<(ThreadMeta, usize)>)>,
+}
+
 pub struct Store {
     pub root: PathBuf,
+    /// Bumped by every document write and every trash move.
+    version: AtomicU64,
+    cache: Mutex<MetaCache>,
 }
 
 impl Store {
@@ -271,7 +289,18 @@ impl Store {
     pub fn new(root: PathBuf) -> Self {
         Self {
             root: std::path::absolute(&root).unwrap_or(root),
+            version: AtomicU64::new(0),
+            cache: Mutex::new(MetaCache::default()),
         }
+    }
+
+    /// What the metadata cache saw last; writes move it, reads compare against it.
+    fn touch(&self) {
+        self.version.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn meta_cache(&self) -> std::sync::MutexGuard<'_, MetaCache> {
+        self.cache.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     // ---- paths
@@ -355,7 +384,11 @@ impl Store {
         meta: &Map<String, Value>,
         body: &str,
     ) -> Result<(), AppError> {
-        atomic_write(path, doc::render(meta, body).as_bytes()).await
+        let written = atomic_write(path, doc::render(meta, body).as_bytes()).await;
+        if written.is_ok() {
+            self.touch();
+        }
+        written
     }
 
     pub async fn init(&self) -> Result<(), AppError> {
@@ -433,252 +466,50 @@ impl Store {
         let trash = self.root.join("trash");
         tokio::fs::create_dir_all(&trash).await?;
         tokio::fs::rename(path, trash.join(format!("{stamp}-{name}"))).await?;
+        self.touch();
         Ok(())
     }
 
     // ---- chats
 
-    pub async fn list_chats(&self) -> Vec<ChatMeta> {
-        let mut out = Vec::new();
-        let Ok(mut rd) = tokio::fs::read_dir(self.chats_dir()).await else {
-            return out;
+    /// How many entries a folder holds, and how deep the bytes go. Links are listed in the
+    /// count but never followed: a workspace symlink must not make the number a claim about
+    /// something outside the data directory.
+    pub async fn trash_stats(&self) -> (usize, u64) {
+        dir_stats(&self.root.join("trash")).await
+    }
+
+    /// Empty the trash by hand. Nothing else in the service deletes from here: what was put
+    /// aside stays until the operator says otherwise.
+    pub async fn empty_trash(&self) -> Result<usize, AppError> {
+        let trash = self.root.join("trash");
+        let Ok(mut rd) = tokio::fs::read_dir(&trash).await else {
+            return Ok(0);
         };
+        let (mut removed, mut failed) = (0usize, 0usize);
         while let Ok(Some(entry)) = rd.next_entry().await {
-            let Ok(src) = tokio::fs::read_to_string(entry.path().join("chat.md")).await else {
-                continue;
+            let path = entry.path();
+            let gone = if entry.file_type().await.map(|t| t.is_dir()).unwrap_or(false) {
+                tokio::fs::remove_dir_all(&path).await
+            } else {
+                tokio::fs::remove_file(&path).await
             };
-            if let Ok(meta) = from_meta::<ChatMeta>(&src) {
-                out.push(meta);
-            }
-        }
-        out.sort_by(|a, b| b.updated.cmp(&a.updated));
-        out
-    }
-
-    /// Chat metadata together with its free-form description.
-    /// The chat's record with its addition to the prompt, trimmed: the file's own line
-    /// breaks around it are layout, not text.
-    pub async fn read_chat(&self, id: &str) -> Result<(ChatMeta, String), AppError> {
-        let src = self
-            .read(&self.chat_dir(id).join("chat.md"), "chat")
-            .await?;
-        let meta: ChatMeta = from_meta(&src)?;
-        Ok((meta, doc::split(&src).body.trim().to_string()))
-    }
-
-    pub async fn read_chat_meta(&self, id: &str) -> Result<ChatMeta, AppError> {
-        self.read_chat(id).await.map(|(meta, _)| meta)
-    }
-
-    pub async fn write_chat(&self, meta: &ChatMeta, description: &str) -> Result<(), AppError> {
-        tokio::fs::create_dir_all(self.chat_dir(&meta.id)).await?;
-        tokio::fs::create_dir_all(self.memory_dir(&meta.id)).await?;
-        tokio::fs::create_dir_all(self.threads_dir(&meta.id)).await?;
-        self.write_doc(&self.chat_dir(&meta.id).join("chat.md"), meta, description)
-            .await
-    }
-
-    /// A chat in plan mode with every tool category there is.
-    #[cfg(test)]
-    pub async fn create_chat(&self, title: &str, prompt: &str) -> Result<ChatMeta, AppError> {
-        self.create_chat_with(title, prompt, MODE_PLAN, Vec::new())
-            .await
-    }
-
-    /// `categories` is stored as given, so that categories added later are not granted
-    /// to chats that were created before them. Pass the full list for a new chat.
-    pub async fn create_chat_with(
-        &self,
-        title: &str,
-        prompt: &str,
-        mode: &str,
-        categories: Vec<String>,
-    ) -> Result<ChatMeta, AppError> {
-        let now = ids::now_rfc3339();
-        let meta = ChatMeta {
-            id: ids::ulid(),
-            title: title.trim().to_string(),
-            prompt: prompt.to_string(),
-            mode: mode.to_string(),
-            categories,
-            created: now.clone(),
-            updated: now,
-        };
-        self.write_chat(&meta, "").await?;
-        Ok(meta)
-    }
-
-    // ---- threads
-
-    /// Every thread's stored state and how many messages it still holds undelivered.
-    /// Recovery needs the queue, not just the status: a message is accepted and persisted
-    /// while the thread is still idle, so a process that dies before the turn starts leaves
-    /// real work behind in a thread whose status says nothing is happening.
-    pub async fn thread_states(&self, chat: &str) -> Vec<(ThreadMeta, usize)> {
-        let mut out = Vec::new();
-        let Ok(mut rd) = tokio::fs::read_dir(self.threads_dir(chat)).await else {
-            return out;
-        };
-        while let Ok(Some(entry)) = rd.next_entry().await {
-            if !entry.file_type().await.map(|t| t.is_dir()).unwrap_or(false) {
-                continue;
-            }
-            let Ok(src) = tokio::fs::read_to_string(entry.path().join("state.md")).await else {
-                continue;
-            };
-            match from_meta::<StateDoc>(&src) {
-                Ok(state) => out.push((state.meta, state.queue.len())),
+            match gone {
+                Ok(()) => removed += 1,
                 Err(e) => {
-                    tracing::warn!(path = ?entry.path(), error = %e.message, "unreadable thread state")
+                    failed += 1;
+                    tracing::warn!(path = %path.display(), error = %e, "trash entry could not be removed");
                 }
             }
         }
-        out
-    }
-
-    pub async fn list_threads(&self, chat: &str) -> Vec<ThreadMeta> {
-        let mut out: Vec<ThreadMeta> = self
-            .thread_states(chat)
-            .await
-            .into_iter()
-            .map(|(meta, _)| meta)
-            .collect();
-        out.sort_by(|a, b| b.updated.cmp(&a.updated));
-        out
-    }
-
-    pub async fn read_thread_state(
-        &self,
-        chat: &str,
-        thread: &str,
-    ) -> Result<(ThreadMeta, Vec<Queued>), AppError> {
-        let src = self
-            .read(&self.thread_state_file(chat, thread), "thread")
-            .await?;
-        let state: StateDoc = from_meta(&src)?;
-        Ok((state.meta, state.queue))
-    }
-
-    pub async fn write_thread_state(
-        &self,
-        meta: &ThreadMeta,
-        queue: &[Queued],
-    ) -> Result<(), AppError> {
-        let mut value = serde_json::to_value(meta)?;
-        value
-            .as_object_mut()
-            .ok_or_else(|| AppError::internal("thread metadata is not an object"))?
-            .insert("queue".into(), json!(queue));
-        self.write_doc(&self.thread_state_file(&meta.chat, &meta.id), &value, "")
-            .await
-    }
-
-    pub async fn create_thread(&self, meta: &ThreadMeta, nonce: &str) -> Result<(), AppError> {
-        tokio::fs::create_dir_all(self.thread_dir_path(&meta.chat, &meta.id)).await?;
-        let header =
-            json!({ "id": meta.id, "chat": meta.chat, "nonce": nonce, "created": meta.created });
-        self.write_doc(&self.thread_file(&meta.chat, &meta.id), &header, "")
-            .await?;
-        self.write_thread_state(meta, &[]).await
-    }
-
-    /// The transcript's nonce and its blocks.
-    pub async fn read_transcript(
-        &self,
-        chat: &str,
-        thread: &str,
-    ) -> Result<(String, Vec<Block>), AppError> {
-        let src = self.read(&self.thread_file(chat, thread), "thread").await?;
-        let doc = doc::split(&src);
-        let nonce = doc
-            .meta
-            .get("nonce")
-            .and_then(Value::as_str)
-            .ok_or_else(|| AppError::internal("transcript header has no nonce"))?
-            .to_string();
-        let blocks = transcript::parse(&nonce, &doc.body);
-        Ok((nonce, blocks))
-    }
-
-    pub async fn read_digest(&self, chat: &str, thread: &str) -> Option<String> {
-        tokio::fs::read_to_string(self.thread_digest_file(chat, thread))
-            .await
-            .ok()
-            .map(|src| doc::split(&src).body)
-    }
-
-    pub async fn write_digest(&self, chat: &str, thread: &str, text: &str) -> Result<(), AppError> {
-        let meta = json!({ "thread": thread, "updated": ids::now_rfc3339() });
-        self.write_doc(&self.thread_digest_file(chat, thread), &meta, text)
-            .await
-    }
-
-    // ---- memory
-
-    pub async fn list_memory(&self, chat: &str) -> Result<Vec<MemFile>, AppError> {
-        let root = self.memory_dir(chat);
-        let mut stack = vec![root.clone()];
-        let mut out = Vec::new();
-        while let Some(dir) = stack.pop() {
-            let Ok(mut rd) = tokio::fs::read_dir(&dir).await else {
-                continue;
-            };
-            while let Some(entry) = rd.next_entry().await? {
-                let path = entry.path();
-                let file_type = entry.file_type().await?;
-                if file_type.is_dir() {
-                    stack.push(path);
-                } else if file_type.is_file() {
-                    let rel = path
-                        .strip_prefix(&root)
-                        .unwrap_or(&path)
-                        .to_string_lossy()
-                        .replace('\\', "/");
-                    if rel
-                        .rsplit('/')
-                        .next()
-                        .is_some_and(|name| name.starts_with('.'))
-                    {
-                        continue;
-                    }
-                    let meta = entry.metadata().await?;
-                    out.push(MemFile {
-                        path: rel,
-                        size: meta.len(),
-                        updated: meta
-                            .modified()
-                            .map(ids::system_time_rfc3339)
-                            .unwrap_or_default(),
-                        title: file_title(&path).await,
-                    });
-                }
-            }
+        if failed > 0 {
+            return Err(AppError::internal(format!(
+                "{removed} of {} entries were removed; {failed} could not be, and are named in the log",
+                removed + failed
+            )));
         }
-        out.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok(out)
-    }
-
-    pub async fn read_memory(&self, chat: &str, rel: &str) -> Result<String, AppError> {
-        let (path, _) = self.resolve(chat, rel, false).await?;
-        self.read(&path, "memory file").await
-    }
-
-    pub async fn write_memory(&self, chat: &str, rel: &str, content: &str) -> Result<(), AppError> {
-        if content.len() > MAX_MEMORY_FILE {
-            return Err(AppError::bad_request("memory file exceeds 1 MiB"));
-        }
-        let (path, _) = self.resolve(chat, rel, true).await?;
-        atomic_write(&path, content.as_bytes()).await
-    }
-
-    pub async fn delete_memory(&self, chat: &str, rel: &str) -> Result<(), AppError> {
-        let (path, _) = self.resolve(chat, rel, false).await?;
-        match tokio::fs::remove_file(&path).await {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                Err(AppError::not_found("memory file"))
-            }
-            other => other.map_err(Into::into),
-        }
+        self.touch();
+        Ok(removed)
     }
 
     /// Join a user-supplied relative path onto the chat's memory folder, refusing anything
@@ -704,72 +535,12 @@ impl Store {
     }
 
     // ---- prompts
-
-    pub fn valid_prompt_id(id: &str) -> bool {
-        !id.is_empty()
-            && id.len() <= 64
-            && id.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-            && id
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
-    }
-
-    pub async fn list_prompts(&self) -> Vec<PromptMeta> {
-        let mut out = Vec::new();
-        let Ok(mut rd) = tokio::fs::read_dir(self.prompts_dir()).await else {
-            return out;
-        };
-        while let Ok(Some(entry)) = rd.next_entry().await {
-            if entry.path().extension().is_none_or(|e| e != "md") {
-                continue;
-            }
-            let Ok(src) = tokio::fs::read_to_string(entry.path()).await else {
-                continue;
-            };
-            if let Ok(meta) = from_meta::<PromptMeta>(&src) {
-                out.push(meta);
-            }
-        }
-        out.sort_by(|a, b| a.id.cmp(&b.id));
-        out
-    }
-
-    pub async fn read_prompt(&self, id: &str) -> Result<Prompt, AppError> {
-        let src = self
-            .read(&self.prompts_dir().join(format!("{id}.md")), "prompt")
-            .await?;
-        Ok(Prompt {
-            meta: from_meta(&src)?,
-            body: doc::split(&src).body,
-        })
-    }
-
-    pub async fn write_prompt(&self, meta: &PromptMeta, body: &str) -> Result<(), AppError> {
-        if !Self::valid_prompt_id(&meta.id) {
-            return Err(AppError::bad_request(
-                "prompt id: 1–64 chars of a-z, 0-9, '-', '_', starting with a letter or digit",
-            ));
-        }
-        tokio::fs::create_dir_all(self.prompts_dir()).await?;
-        self.write_doc(
-            &self.prompts_dir().join(format!("{}.md", meta.id)),
-            meta,
-            body,
-        )
-        .await
-    }
-
-    pub async fn delete_prompt(&self, id: &str) -> Result<(), AppError> {
-        let path = self.prompts_dir().join(format!("{id}.md"));
-        match tokio::fs::remove_file(&path).await {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                Err(AppError::not_found("prompt"))
-            }
-            other => other.map_err(Into::into),
-        }
-    }
 }
 
+mod chat;
+mod memory;
+mod prompt;
+mod thread;
 async fn file_title(path: &Path) -> String {
     let mut buf = String::new();
     if let Ok(file) = tokio::fs::File::open(path).await {
@@ -783,6 +554,47 @@ async fn file_title(path: &Path) -> String {
         .trim_start_matches('#')
         .trim();
     line.chars().take(100).collect()
+}
+
+/// What is directly under a folder — the entries a delete would take — and how many bytes
+/// those entries hold once followed into. Links are counted as entries but never followed: a
+/// workspace symlink must not make the number a claim about something outside the data dir.
+async fn dir_stats(path: &Path) -> (usize, u64) {
+    let Ok(mut rd) = tokio::fs::read_dir(path).await else {
+        return (0, 0);
+    };
+    let mut entries = 0usize;
+    let mut bytes = 0u64;
+    let mut stack = Vec::new();
+    while let Ok(Some(entry)) = rd.next_entry().await {
+        entries += 1;
+        if let Ok(meta) = tokio::fs::symlink_metadata(entry.path()).await
+            && !meta.file_type().is_symlink()
+        {
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else {
+                bytes += meta.len();
+            }
+        }
+    }
+    while let Some(dir) = stack.pop() {
+        let Ok(mut rd) = tokio::fs::read_dir(&dir).await else {
+            continue;
+        };
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            if let Ok(meta) = tokio::fs::symlink_metadata(entry.path()).await
+                && !meta.file_type().is_symlink()
+            {
+                if meta.is_dir() {
+                    stack.push(entry.path());
+                } else {
+                    bytes += meta.len();
+                }
+            }
+        }
+    }
+    (entries, bytes)
 }
 
 pub(crate) async fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
@@ -1167,5 +979,52 @@ port 7878
         store.delete_memory(&chat.id, "db.md").await.unwrap();
         assert_eq!(store.list_memory(&chat.id).await.unwrap().len(), 1);
         assert!(store.delete_memory(&chat.id, "db.md").await.is_err());
+    }
+    #[tokio::test]
+    async fn a_page_load_does_not_re_read_the_disk_until_the_store_writes() {
+        let (_dir, store) = store().await;
+        let chat = store.create_chat("Incidents", "ops").await.unwrap();
+        let now = ids::now_rfc3339();
+        let meta = ThreadMeta {
+            id: ids::ulid(),
+            chat: chat.id.clone(),
+            title: "Disk full".into(),
+            status: IDLE.into(),
+            created: now.clone(),
+            updated: now,
+            digest_upto: 0,
+            last_error: None,
+            waiting_for_user: None,
+            provider: None,
+        };
+        store.create_thread(&meta, "NONCE12345").await.unwrap();
+
+        // First read goes to disk and fills the cache.
+        assert_eq!(store.list_chats().await.len(), 1);
+        assert_eq!(store.thread_states(&chat.id).await.len(), 1);
+
+        // Move the records away out of band: a cached read must still answer, which is the
+        // proof that no file was read.
+        let chat_md = store.chat_dir(&chat.id).join("chat.md");
+        tokio::fs::rename(&chat_md, chat_md.with_extension("hidden"))
+            .await
+            .unwrap();
+        assert_eq!(
+            store.list_chats().await.len(),
+            1,
+            "the chat list is answered from memory while nothing changed"
+        );
+        assert_eq!(
+            store.thread_states(&chat.id).await.len(),
+            1,
+            "and so are a chat's threads"
+        );
+
+        // The store's own write is what moves the cache.
+        store.trash(&store.chat_dir(&chat.id)).await.unwrap();
+        assert!(
+            store.list_chats().await.is_empty(),
+            "a write makes the next read see the disk again"
+        );
     }
 }

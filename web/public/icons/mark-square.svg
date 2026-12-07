@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- mark.svg, full bleed: for the two icons the OS crops itself. mark.svg says how to render. -->
+  <rect width="512" height="512" fill="#a3a3f5" />
+  <path d="M256 112 400 256 256 400 112 256Z" fill="#14142a" />
+</svg>

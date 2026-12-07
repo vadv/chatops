@@ -1,151 +1,15 @@
 /* Design tokens. Every color, size, radius and duration used anywhere lives here.
-   Color is defined twice — once for dark, once for light — under the scheme the page
-   carries (lib/theme.ts puts it on <html data-theme>); nothing else names a color.
 
-   Two families carry the look: `--acc` (signal cyan) is what you can act on — links,
-   focus, the send button, whatever is selected; `--mint` (green) is only a verdict:
-   a call that succeeded, a shell that is live. Reasoning is lilac, running is amber,
-   failure is coral, the operator's own words are blue. */
+   Two dimensions, both on <html> (lib/theme.ts puts them there). data-theme is the scheme
+   in force, light or dark; data-palette is the family, graphite, warm or slate — each
+   family comes in both schemes so a choice keeps its character when the system flips.
+   Nothing else names a color; every ratio below is held by tokens.test.ts.
 
-:root,
-[data-theme='dark'] {
-  color-scheme: dark;
-
-  /* surfaces: deep ink with a blue cast, page to raised */
-  --bg-0: #05090f;
-  --bg-1: #090e16;
-  --bg-2: #0d141f;
-  --bg-3: #121b28;
-  --bg-4: #182334;
-  --bg-5: #212e42;
-  --bg-6: #2b3a52;
-
-  /* hairlines */
-  --line-0: rgb(255 255 255 / 0.05);
-  --line-1: #131c29;
-  --line-2: #1e2a3c;
-  --line-3: #2c3c52;
-
-  /* ink */
-  --fg-0: #e9eff7;
-  --fg-1: #b3c0d2;
-  --fg-2: #7f8ea3;
-  --fg-3: #55647a;
-  --fg-4: #3b4759;
-
-  /* the accent: everything interactive, everything selected */
-  --acc: #4fc3ff;
-  --acc-ink: #032230;
-  --acc-strong: #7cd4ff;
-  --acc-soft: rgb(79 195 255 / 0.13);
-  --acc-line: rgb(79 195 255 / 0.36);
-  --acc-glow: rgb(79 195 255 / 0.55);
-  --grad-acc-end: #8f9bff;
-
-  /* signal colors — one meaning each */
-  --mint: #58e6a8; /* a good outcome, a live shell */
-  --mint-ink: #03281a;
-  --mint-strong: #7deeb9;
-  --mint-soft: rgb(88 230 168 / 0.12);
-  --mint-line: rgb(88 230 168 / 0.34);
-  --mint-glow: rgb(88 230 168 / 0.6);
-  --violet: #c0a6ff; /* reasoning, digest */
-  --violet-soft: rgb(192 166 255 / 0.12);
-  --violet-line: rgb(192 166 255 / 0.34);
-  --violet-glow: rgb(192 166 255 / 0.5);
-  --amber: #ffc24b; /* running, waiting */
-  --amber-soft: rgb(255 194 75 / 0.12);
-  --amber-line: rgb(255 194 75 / 0.38);
-  --red: #ff7d88; /* failure */
-  --red-soft: rgb(255 125 136 / 0.12);
-  --red-line: rgb(255 125 136 / 0.38);
-  --red-ink: #2b0a10;
-  --blue: #8fb4ff; /* the user's own words */
-
-  /* the terminal's palette: the signals above, and the greys that carry no signal */
-  --t-black: #3b4759;
-  --t-bright-black: #55647a;
-  --t-white: #b3c0d2;
-  --t-bright-white: #e9eff7;
-  --t-blue: #6fb6ff;
-  --t-magenta: #d59bff;
-
-  --scrim: rgb(3 6 10 / 0.62);
-
-  --shadow-1: 0 1px 0 rgb(255 255 255 / 0.04) inset, 0 1px 2px rgb(0 0 0 / 0.5);
-  --shadow-2: 0 1px 0 rgb(255 255 255 / 0.03) inset, 0 14px 34px -14px rgb(0 0 0 / 0.75), 0 2px 6px rgb(0 0 0 / 0.3);
-  --shadow-3: 0 30px 80px -20px rgb(0 0 0 / 0.85), 0 0 0 1px var(--line-0);
-}
-
-[data-theme='light'] {
-  color-scheme: light;
-
-  --bg-0: #eef2f7;
-  --bg-1: #f7fafc;
-  --bg-2: #ffffff;
-  --bg-3: #f2f6fa;
-  --bg-4: #e8eef5;
-  --bg-5: #dde6ef;
-  --bg-6: #cfdae6;
-
-  --line-0: rgb(16 32 54 / 0.04);
-  --line-1: #e3eaf2;
-  --line-2: #d2dce8;
-  --line-3: #b9c8d9;
-
-  /* ink: 17 : 1, 10 : 1, 6.6 : 1, 5.1 : 1, 3.7 : 1 on a white card. --fg-3 is secondary
-     text — timestamps, hints, meta, the state of a tool call — so it clears 4.5 : 1, and
-     --fg-2 deepens to keep the steps apart. --fg-4 is the faint tier: counts, placeholders,
-     micro-labels. It is called decoration, but it is rendered as text, so it is as light as
-     text may be and no lighter. */
-  --fg-0: #101a26;
-  --fg-1: #35465a;
-  --fg-2: #4a5f74;
-  --fg-3: #5f7081;
-  --fg-4: #6e879c;
-
-  /* signals deepen on white so they still read as text (4.5 : 1 or better) */
-  --acc: #0284c7;
-  --acc-ink: #ffffff;
-  --acc-strong: #0369a1;
-  --acc-soft: rgb(2 132 199 / 0.1);
-  --acc-line: rgb(2 132 199 / 0.35);
-  --acc-glow: rgb(2 132 199 / 0.3);
-  --grad-acc-end: #6a5ae0;
-
-  --mint: #12915c;
-  --mint-ink: #ffffff;
-  --mint-strong: #0b7449;
-  --mint-soft: rgb(18 145 92 / 0.1);
-  --mint-line: rgb(18 145 92 / 0.35);
-  --mint-glow: rgb(18 145 92 / 0.35);
-  --violet: #7c53e8;
-  --violet-soft: rgb(124 83 232 / 0.1);
-  --violet-line: rgb(124 83 232 / 0.35);
-  --violet-glow: rgb(124 83 232 / 0.3);
-  --amber: #b45309;
-  --amber-soft: rgb(180 83 9 / 0.12);
-  --amber-line: rgb(180 83 9 / 0.4);
-  --red: #d33a4b;
-  --red-soft: rgb(211 58 75 / 0.1);
-  --red-line: rgb(211 58 75 / 0.4);
-  --red-ink: #ffffff;
-  --blue: #2563eb;
-
-  /* greys turn round on white: "white" is what dim text is drawn in */
-  --t-black: #4b5563;
-  --t-bright-black: #374151;
-  --t-white: #6b7280;
-  --t-bright-white: #4b5563;
-  --t-blue: #1d4ed8;
-  --t-magenta: #a21caf;
-
-  --scrim: rgb(15 26 42 / 0.4);
-
-  --shadow-1: 0 1px 0 rgb(255 255 255 / 0.7) inset, 0 1px 2px rgb(16 32 54 / 0.06);
-  --shadow-2: 0 1px 2px rgb(16 32 54 / 0.06), 0 12px 32px -12px rgb(16 32 54 / 0.18);
-  --shadow-3: 0 24px 64px -20px rgb(16 32 54 / 0.3), 0 0 0 1px var(--line-0);
-}
+   Two families carry the look: `--acc` is what you can act on — links, focus, the send
+   button, whatever is selected; `--mint` (green) is only a verdict: a call that
+   succeeded, a shell that is live. Reasoning is lilac, running is amber, failure is red,
+   the operator's own words are blue. Nothing glows and nothing is a gradient: a filled
+   button is one flat color, a hairline is one hairline. */
 
 :root {
   /* type */
@@ -174,4 +38,337 @@
   --gutter: 62px;
   /* The thread's timeline and composer: as wide as the page, up to this. */
   --content: 1920px;
+}
+
+/* What every dark palette shares; the palettes below add the colors. */
+[data-theme='dark'] {
+  color-scheme: dark;
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.5);
+  --shadow-2: 0 14px 34px -14px rgb(0 0 0 / 0.7);
+  --shadow-3: 0 30px 80px -20px rgb(0 0 0 / 0.85), 0 0 0 1px var(--line-0);
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+  --shadow-1: 0 1px 2px rgb(20 20 22 / 0.08);
+  --shadow-2: 0 1px 2px rgb(20 20 22 / 0.06), 0 12px 32px -12px rgb(20 20 22 / 0.18);
+  --shadow-3: 0 24px 64px -20px rgb(20 20 22 / 0.3), 0 0 0 1px var(--line-0);
+}
+
+/* ---- Dark ---- */
+
+/* Graphite: neutral greys, an indigo accent. */
+[data-theme='dark'][data-palette='graphite'],
+[data-theme='dark']:not([data-palette]) {
+  --bg-0: #0b0b0d;
+  --bg-1: #0f0f12;
+  --bg-2: #141417;
+  --bg-3: #19191d;
+  --bg-4: #1f1f24;
+  --bg-5: #26262c;
+  --bg-6: #32323a;
+
+  --line-1: #17171b;
+  --line-2: #26262c;
+  --line-3: #383840;
+  --line-0: rgb(237 237 240 / 0.05);
+
+  --fg-0: #ededf0;
+  --fg-1: #b4b4bc;
+  --fg-2: #95959f;
+  --fg-3: #7f7f8a;
+  --fg-4: #62626b;
+
+  --acc: #a3a3f5;
+  --acc-ink: #14142a;
+  --acc-strong: #b8b8ff;
+  --acc-soft: rgb(163 163 245 / 0.13);
+  --acc-line: rgb(163 163 245 / 0.36);
+  --mint: #6fdcb4;
+  --mint-ink: #06281c;
+  --mint-strong: #8eebc9;
+  --mint-soft: rgb(111 220 180 / 0.12);
+  --mint-line: rgb(111 220 180 / 0.34);
+  --violet: #c4b5fd;
+  --violet-soft: rgb(196 181 253 / 0.12);
+  --violet-line: rgb(196 181 253 / 0.34);
+  --amber: #f0c060;
+  --amber-soft: rgb(240 192 96 / 0.12);
+  --amber-line: rgb(240 192 96 / 0.38);
+  --red: #ff8a8f;
+  --red-ink: #2b0a10;
+  --red-soft: rgb(255 138 143 / 0.12);
+  --red-line: rgb(255 138 143 / 0.38);
+  --blue: #8fb4ff;
+
+  --t-black: #62626b;
+  --t-bright-black: #7f7f8a;
+  --t-white: #b4b4bc;
+  --t-bright-white: #ededf0;
+  --t-blue: #8fb4ff;
+  --t-magenta: #d59bff;
+  --scrim: rgb(11 11 13 / 0.62);
+}
+
+/* Warm: warm greys, a coral or terracotta accent. */
+[data-theme='dark'][data-palette='warm'] {
+  --bg-0: #0f0e0c;
+  --bg-1: #131210;
+  --bg-2: #181614;
+  --bg-3: #1e1b18;
+  --bg-4: #252119;
+  --bg-5: #2d2820;
+  --bg-6: #3a342a;
+
+  --line-1: #1a1815;
+  --line-2: #2a2620;
+  --line-3: #3d372e;
+  --line-0: rgb(242 237 230 / 0.05);
+
+  --fg-0: #f2ede6;
+  --fg-1: #bfb7ab;
+  --fg-2: #9e9486;
+  --fg-3: #8a8174;
+  --fg-4: #6e6659;
+
+  --acc: #ff9466;
+  --acc-ink: #2b1206;
+  --acc-strong: #ffab86;
+  --acc-soft: rgb(255 148 102 / 0.13);
+  --acc-line: rgb(255 148 102 / 0.36);
+  --mint: #7fdcb0;
+  --mint-ink: #06281c;
+  --mint-strong: #9debc6;
+  --mint-soft: rgb(127 220 176 / 0.12);
+  --mint-line: rgb(127 220 176 / 0.34);
+  --violet: #cdb4f6;
+  --violet-soft: rgb(205 180 246 / 0.12);
+  --violet-line: rgb(205 180 246 / 0.34);
+  --amber: #f2c14e;
+  --amber-soft: rgb(242 193 78 / 0.12);
+  --amber-line: rgb(242 193 78 / 0.38);
+  --red: #ff8a80;
+  --red-ink: #2b0a10;
+  --red-soft: rgb(255 138 128 / 0.12);
+  --red-line: rgb(255 138 128 / 0.38);
+  --blue: #93b8f0;
+
+  --t-black: #6e6659;
+  --t-bright-black: #8a8174;
+  --t-white: #bfb7ab;
+  --t-bright-white: #f2ede6;
+  --t-blue: #93b8f0;
+  --t-magenta: #d9a3e8;
+  --scrim: rgb(15 14 12 / 0.62);
+}
+
+/* Slate: cool greys, a blue accent. */
+[data-theme='dark'][data-palette='slate'] {
+  --bg-0: #0d1117;
+  --bg-1: #11161d;
+  --bg-2: #161c24;
+  --bg-3: #1c232d;
+  --bg-4: #232b36;
+  --bg-5: #2c3542;
+  --bg-6: #3a4555;
+
+  --line-1: #1a212b;
+  --line-2: #2a333f;
+  --line-3: #3d4a59;
+  --line-0: rgb(230 237 243 / 0.05);
+
+  --fg-0: #e6edf3;
+  --fg-1: #b4bfcc;
+  --fg-2: #939fab;
+  --fg-3: #7d8b9c;
+  --fg-4: #5f6d7e;
+
+  --acc: #6cb6ff;
+  --acc-ink: #04182b;
+  --acc-strong: #8fc7ff;
+  --acc-soft: rgb(108 182 255 / 0.13);
+  --acc-line: rgb(108 182 255 / 0.36);
+  --mint: #5fd3a3;
+  --mint-ink: #04261a;
+  --mint-strong: #7fe4b8;
+  --mint-soft: rgb(95 211 163 / 0.12);
+  --mint-line: rgb(95 211 163 / 0.34);
+  --violet: #c0a8f5;
+  --violet-soft: rgb(192 168 245 / 0.12);
+  --violet-line: rgb(192 168 245 / 0.34);
+  --amber: #f0bf60;
+  --amber-soft: rgb(240 191 96 / 0.12);
+  --amber-line: rgb(240 191 96 / 0.38);
+  --red: #ff8a8a;
+  --red-ink: #2b0a10;
+  --red-soft: rgb(255 138 138 / 0.12);
+  --red-line: rgb(255 138 138 / 0.38);
+  --blue: #93bcff;
+
+  --t-black: #5f6d7e;
+  --t-bright-black: #7d8b9c;
+  --t-white: #b4bfcc;
+  --t-bright-white: #e6edf3;
+  --t-blue: #93bcff;
+  --t-magenta: #d59bff;
+  --scrim: rgb(13 17 23 / 0.62);
+}
+
+/* ---- Light ---- */
+
+/* Graphite: neutral greys, an indigo accent. */
+[data-theme='light'][data-palette='graphite'],
+[data-theme='light']:not([data-palette]) {
+  --bg-0: #f4f4f5;
+  --bg-1: #fafafa;
+  --bg-2: #ffffff;
+  --bg-3: #f4f4f5;
+  --bg-4: #e9e9eb;
+  --bg-5: #dedee1;
+  --bg-6: #cfcfd4;
+
+  --line-1: #ebebec;
+  --line-2: #dcdcdf;
+  --line-3: #c5c5ca;
+  --line-0: rgb(24 24 27 / 0.04);
+
+  --fg-0: #18181b;
+  --fg-1: #3f3f46;
+  --fg-2: #52525b;
+  --fg-3: #63636d;
+  --fg-4: #767680;
+
+  --acc: #5353cf;
+  --acc-ink: #ffffff;
+  --acc-strong: #4646ba;
+  --acc-soft: rgb(83 83 207 / 0.11);
+  --acc-line: rgb(83 83 207 / 0.35);
+  --mint: #0a744e;
+  --mint-ink: #ffffff;
+  --mint-strong: #08603f;
+  --mint-soft: rgb(10 116 78 / 0.1);
+  --mint-line: rgb(10 116 78 / 0.33);
+  --violet: #6f4dd0;
+  --violet-soft: rgb(111 77 208 / 0.1);
+  --violet-line: rgb(111 77 208 / 0.33);
+  --amber: #9a5400;
+  --amber-soft: rgb(154 84 0 / 0.1);
+  --amber-line: rgb(154 84 0 / 0.37);
+  --red: #c42c35;
+  --red-ink: #ffffff;
+  --red-soft: rgb(196 44 53 / 0.1);
+  --red-line: rgb(196 44 53 / 0.37);
+  --blue: #2250c8;
+
+  --t-black: #52525b;
+  --t-bright-black: #3f3f46;
+  --t-white: #71717a;
+  --t-bright-white: #52525b;
+  --t-blue: #2456d6;
+  --t-magenta: #a21caf;
+  --scrim: rgb(24 24 27 / 0.4);
+}
+
+/* Warm: warm greys, a coral or terracotta accent. */
+[data-theme='light'][data-palette='warm'] {
+  --bg-0: #f6f3ee;
+  --bg-1: #fbf9f6;
+  --bg-2: #fffdf9;
+  --bg-3: #f5f1eb;
+  --bg-4: #ebe6de;
+  --bg-5: #e0d9cf;
+  --bg-6: #d1c8bb;
+
+  --line-1: #ece7df;
+  --line-2: #ddd6cb;
+  --line-3: #c6bdae;
+  --line-0: rgb(31 27 22 / 0.04);
+
+  --fg-0: #1f1b16;
+  --fg-1: #453f37;
+  --fg-2: #585147;
+  --fg-3: #6a6358;
+  --fg-4: #7b7468;
+
+  --acc: #b93c0a;
+  --acc-ink: #ffffff;
+  --acc-strong: #a03308;
+  --acc-soft: rgb(185 60 10 / 0.11);
+  --acc-line: rgb(185 60 10 / 0.35);
+  --mint: #0b7a53;
+  --mint-ink: #ffffff;
+  --mint-strong: #096645;
+  --mint-soft: rgb(11 122 83 / 0.1);
+  --mint-line: rgb(11 122 83 / 0.33);
+  --violet: #7549cb;
+  --violet-soft: rgb(117 73 203 / 0.1);
+  --violet-line: rgb(117 73 203 / 0.33);
+  --amber: #955200;
+  --amber-soft: rgb(149 82 0 / 0.1);
+  --amber-line: rgb(149 82 0 / 0.37);
+  --red: #bd2d37;
+  --red-ink: #ffffff;
+  --red-soft: rgb(189 45 55 / 0.1);
+  --red-line: rgb(189 45 55 / 0.37);
+  --blue: #2654c9;
+
+  --t-black: #585147;
+  --t-bright-black: #453f37;
+  --t-white: #7b7468;
+  --t-bright-white: #585147;
+  --t-blue: #2a5bd7;
+  --t-magenta: #a21caf;
+  --scrim: rgb(31 27 22 / 0.4);
+}
+
+/* Slate: cool greys, a blue accent. */
+[data-theme='light'][data-palette='slate'] {
+  --bg-0: #f1f4f8;
+  --bg-1: #f8fafc;
+  --bg-2: #ffffff;
+  --bg-3: #f1f5f9;
+  --bg-4: #e5ebf2;
+  --bg-5: #d9e2ec;
+  --bg-6: #c7d3e0;
+
+  --line-1: #e4eaf1;
+  --line-2: #d3dce6;
+  --line-3: #b9c7d6;
+  --line-0: rgb(15 26 38 / 0.04);
+
+  --fg-0: #0f1a26;
+  --fg-1: #334155;
+  --fg-2: #475569;
+  --fg-3: #5a6a7d;
+  --fg-4: #6c7d90;
+
+  --acc: #0a64bd;
+  --acc-ink: #ffffff;
+  --acc-strong: #0854a0;
+  --acc-soft: rgb(10 100 189 / 0.11);
+  --acc-line: rgb(10 100 189 / 0.35);
+  --mint: #09724c;
+  --mint-ink: #ffffff;
+  --mint-strong: #075e3d;
+  --mint-soft: rgb(9 114 76 / 0.1);
+  --mint-line: rgb(9 114 76 / 0.33);
+  --violet: #6839d0;
+  --violet-soft: rgb(104 57 208 / 0.1);
+  --violet-line: rgb(104 57 208 / 0.33);
+  --amber: #985a00;
+  --amber-soft: rgb(152 90 0 / 0.1);
+  --amber-line: rgb(152 90 0 / 0.37);
+  --red: #c22c37;
+  --red-ink: #ffffff;
+  --red-soft: rgb(194 44 55 / 0.1);
+  --red-line: rgb(194 44 55 / 0.37);
+  --blue: #1b48c4;
+
+  --t-black: #475569;
+  --t-bright-black: #334155;
+  --t-white: #6c7d90;
+  --t-bright-white: #475569;
+  --t-blue: #1d4ed8;
+  --t-magenta: #a21caf;
+  --scrim: rgb(15 26 38 / 0.4);
 }

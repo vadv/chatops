@@ -8,7 +8,7 @@ import { useSyncExternalStore } from 'react';
 import { api, messageOf } from './api';
 import { openStream } from './sse';
 import { toast } from './toasts';
-import type { Block, Part, Queued, ThreadMeta } from './types';
+import type { Block, Part, PendingQuestion, Queued, ThreadMeta } from './types';
 
 export type Connection = 'connecting' | 'live' | 'reconnecting';
 
@@ -278,4 +278,18 @@ export function resultsByCall(blocks: Block[]): Map<string, Extract<Block, { kin
   const map = new Map<string, Extract<Block, { kind: 'tool' }>>();
   for (const b of blocks) if (b.kind === 'tool') map.set(b.call, b);
   return map;
+}
+
+/** The call that opened this pending question: a wait ends its turn, so it is the last match. */
+export function pendingQuestionCall(blocks: Block[], pending: PendingQuestion | null | undefined): string | undefined {
+  if (!pending) return undefined;
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const block = blocks[i];
+    if (block.kind !== 'assistant') continue;
+    const call = block.parts.find(
+      (part) => part.t === 'tool' && part.name === 'wait_for_user' && (part.input as { question?: unknown })?.question === pending.question,
+    );
+    if (call?.t === 'tool') return call.id;
+  }
+  return undefined;
 }

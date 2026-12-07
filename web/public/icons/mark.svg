@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- The mark: the accent of the default palette with its ink on top, flat.
+       The PNGs next to this file are this drawing, rendered with headless Chrome's screenshot
+       flag at a window the size of the icon, with the default background color 00000000 so the
+       corners stay clear. A document-sized SVG does not scale on its own: set width and height
+       to the icon's size first. maskable-512 and apple-touch-icon come from mark-square.svg:
+       those two are masked by the OS, so they fill the square and leave no transparency for it
+       to fill with black. -->
+  <rect width="512" height="512" rx="144" fill="#a3a3f5" />
+  <path d="M256 96 416 256 256 416 96 256Z" fill="#14142a" />
+</svg>

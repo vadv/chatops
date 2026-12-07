@@ -3,7 +3,7 @@
 // nothing streams until the block ends.
 
 import { describe, expect, it } from 'vitest';
-import { ThreadStore, resultsByCall } from './thread';
+import { ThreadStore, pendingQuestionCall, resultsByCall } from './thread';
 import type { AssistantBlock, Block, ToolBlock } from './types';
 
 const TS = '2026-12-01T10:00:00.000Z';
@@ -116,5 +116,18 @@ describe('the thread stream', () => {
     ];
     expect(resultsByCall(blocks).get('call_1')).toBe(tool);
     expect(resultsByCall(blocks).size).toBe(1);
+  });
+  it('selects only the call that opened the pending question', () => {
+    const asked = (seq: number, id: string): AssistantBlock => ({
+      seq,
+      kind: 'assistant',
+      ts: TS,
+      complete: true,
+      parts: [{ t: 'tool', id, name: 'wait_for_user', args: '{}', input: { question: 'Continue?' } }],
+    });
+    const blocks = [asked(2, 'call_old'), asked(4, 'call_current')];
+    const pending = { id: 'q2', question: 'Continue?', choices: [], expires: TS };
+    expect(pendingQuestionCall(blocks, pending)).toBe('call_current');
+    expect(pendingQuestionCall(blocks, null)).toBeUndefined();
   });
 });

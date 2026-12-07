@@ -52,12 +52,21 @@ export function Menu({
     const tb = t.getBoundingClientRect();
     const pb = p.getBoundingClientRect();
     const edge = 8;
-    const up =
-      drop === 'up'
-        ? tb.top - pb.height - 6 >= edge || tb.bottom + pb.height + 6 > window.innerHeight - edge
-        : tb.bottom + pb.height + 6 > window.innerHeight - edge && tb.top - pb.height - 6 >= edge;
+    const gap = 6;
+    // The height the content wants, whatever cap was set last time.
+    const natural = p.scrollHeight + (p.offsetHeight - p.clientHeight);
+    const roomUp = tb.top - gap - edge;
+    const roomDown = window.innerHeight - edge - tb.bottom - gap;
+    const fitsUp = roomUp >= natural;
+    const fitsDown = roomDown >= natural;
+    // Either way it takes the side with more room when only one fits; a menu told to drop up
+    // stays up unless the room below is plainly better.
+    const up = drop === 'up' ? fitsUp || roomUp >= roomDown : !fitsDown && roomUp > roomDown;
+    const room = Math.max(96, up ? roomUp : roomDown);
+    // Taller than the room it picked: the panel is capped and scrolls, never past the window's edge.
+    p.style.maxHeight = `${Math.min(natural, room)}px`;
     const left = Math.min(Math.max(edge, align === 'right' ? tb.right - pb.width : tb.left), window.innerWidth - pb.width - edge);
-    setStyle({ left, top: up ? tb.top - pb.height - 6 : tb.bottom + 6, up });
+    setStyle({ left, top: up ? tb.top - Math.min(natural, room) - gap : tb.bottom + gap, up });
     setPlaced(true);
   }, [align, drop]);
 

@@ -27,6 +27,10 @@ const toolIcon = (name: string) => FAMILIES.find(([pattern]) => pattern.test(nam
 /** The one argument that says what the call is about. */
 function subject(part: ToolPart): string {
   const input = part.input;
+  if (part.name === 'wait_for_user' && input && typeof input === 'object') {
+    const value = (input as Record<string, unknown>).question;
+    if (typeof value === 'string' && value) return value;
+  }
   if (input && typeof input === 'object') {
     for (const key of ['path', 'query', 'thread_id', 'command', 'cmd', 'file']) {
       const value = (input as Record<string, unknown>)[key];
@@ -134,6 +138,7 @@ export function ToolCard({
   liveText,
   chat,
   turnRunning = false,
+  waiting = false,
 }: {
   part: ToolPart;
   streaming: boolean;
@@ -142,6 +147,8 @@ export function ToolCard({
   chat?: string;
   /** Whether the turn that made this call is still in play. */
   turnRunning?: boolean;
+  /** A `wait_for_user` whose question is still on the table. */
+  waiting?: boolean;
 }) {
   // A running call has a result block that is not complete yet: the engine opens that block
   // before the call runs, so it also carries the moment the call started. A call with no
@@ -183,6 +190,10 @@ export function ToolCard({
       ? shellTarget(part.input as Record<string, unknown>)
       : null;
   const shell = target && chat ? { chat, ...target } : null;
+  const asked =
+    part.name === 'wait_for_user' && part.input && typeof part.input === 'object'
+      ? (part.input as { question?: string; choices?: { id: string; title: string }[] })
+      : null;
   const pretty = part.input && typeof part.input === 'object' ? JSON.stringify(part.input, null, 2) : null;
   const input = calling || !pretty ? part.args : pretty;
   const state = live ? (calling ? 'streaming' : 'running') : interrupted ? 'interrupted' : failed ? 'fail' : 'ok';
@@ -230,9 +241,23 @@ export function ToolCard({
       </button>
       <Collapsible open={open}>
         <div className="tool-body" onClick={(e) => e.stopPropagation()}>
-          <Section title="input" text={input}>
-            {pretty && !streaming ? highlightJson(input) : input || '(empty)'}
-          </Section>
+          {asked ? (
+            <div className="question-record">
+              <div className="question-kicker">Agent needs an answer</div>
+              <div className="question-text">{asked.question}</div>
+              {(asked.choices ?? []).length > 0 && (
+                <ul className="question-choices">
+                  {(asked.choices ?? []).map((choice) => (
+                    <li key={choice.id}>{choice.title}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          ) : (
+            <Section title="input" text={input}>
+              {pretty && !streaming ? highlightJson(input) : input || '(empty)'}
+            </Section>
+          )}
           {shell && (
             <div className="tool-actions">
               <button type="button" className="btn btn-ghost btn-s" onClick={() => void openDock(shell.chat, shell.name, shell.text)}>
@@ -248,11 +273,17 @@ export function ToolCard({
               <LiveOutput text={shown} />
             </div>
           )}
-          {result && result.complete && (
-            <Section title="output" text={result.output} tone={failed ? 'error' : undefined}>
-              {result.output || '(empty)'}
-            </Section>
-          )}
+          {result &&
+            result.complete &&
+            (asked && !failed ? (
+              <div className="tool-title">
+                <span>{waiting ? 'waiting for your answer' : 'question recorded'}</span>
+              </div>
+            ) : (
+              <Section title="output" text={result.output} tone={failed ? 'error' : undefined}>
+                {result.output || '(empty)'}
+              </Section>
+            ))}
         </div>
       </Collapsible>
     </section>

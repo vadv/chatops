@@ -502,7 +502,7 @@ pub fn register(r: &mut Registry) {
     r.register(
         spec.always(),
         |ctx: ToolCtx, args: serde_json::Value| async move {
-            let code = tools::required(&args, "code")?.to_string();
+            let code = tools::raw_required(&args, "code")?.to_string();
             run(ctx, code).await
         },
     );

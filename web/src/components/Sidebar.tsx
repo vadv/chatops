@@ -1,11 +1,12 @@
-// The left column: a way into everything, and — at the top, whenever there is any —
-// what the service is working on right now.
+// The left column: a way into everything, each chat ringed by what its threads are to the
+// operator — a question waiting for an answer, an error, work in progress, news.
 
 import {
   Archive,
   ArchiveRestore,
   CalendarClock,
   Check,
+  CircleHelp,
   ChevronRight,
   Cpu,
   Keyboard,
@@ -26,14 +27,18 @@ import { cx } from '../lib/cx';
 import { isTyping } from '../lib/dom';
 import { phaseLabel } from '../lib/phases';
 import { navigate, useRoute } from '../lib/router';
-import { runningThreads, threadsOf, useStoreState, type State } from '../lib/store';
+import { threadSignal, type Seen } from '../lib/signals';
+import { threadsOf, useStoreState, type State } from '../lib/store';
 import type { ChatMeta, ThreadMeta } from '../lib/types';
 import { toast } from '../lib/toasts';
-import { Button, Equalizer, IconButton, InlineRename, Menu, RelTime, StatusDot } from './ui';
+import { Button, Equalizer, IconButton, InlineRename, Menu, RelTime, StatusDot, ThreadRing } from './ui';
 import { palette } from './Palette';
 
-export const ThreadRow = memo(function ThreadRow({ thread, active }: { thread: ThreadMeta; active: boolean }) {
+/** Pages that list threads without saying what was read show them as read. */
+const NO_SEEN: Seen = {};
+export const ThreadRow = memo(function ThreadRow({ thread, active, seen = NO_SEEN }: { thread: ThreadMeta; active: boolean; seen?: Seen }) {
   const running = thread.status === 'running';
+  const signal = threadSignal(thread, seen);
   // The name edits where it stands: a double-click on it, or the menu's Rename.
   const [renaming, setRenaming] = useState(false);
   return (
@@ -58,10 +63,20 @@ export const ThreadRow = memo(function ThreadRow({ thread, active }: { thread: T
           onDoubleClick={() => setRenaming(true)}
           data-tip={thread.title || 'untitled'}
         >
-          {running ? <Equalizer /> : <StatusDot status={thread.status} />}
-          <span className="row-title ellipsis">{thread.title || <em>untitled</em>}</span>
-          {running ? (
+          {signal === 'waiting' ? (
+            <CircleHelp size={13} className="row-wait" />
+          ) : running ? (
+            <Equalizer />
+          ) : (
+            <StatusDot status={thread.status} failed={signal === 'error'} />
+          )}
+          <span className={cx('row-title', 'ellipsis', signal === 'unread' && 'unread')}>{thread.title || <em>untitled</em>}</span>
+          {signal === 'waiting' ? (
+            <span className="row-phase wait">needs you</span>
+          ) : running ? (
             <span className="row-phase">{phaseLabel(thread.phase)}</span>
+          ) : signal === 'error' ? (
+            <span className="row-phase failed">error</span>
           ) : thread.status === 'closed' ? (
             <span className="row-time">closed</span>
           ) : (
@@ -109,7 +124,6 @@ const ChatGroup = memo(function ChatGroup({
   onToggle: () => void;
 }) {
   const threads = useMemo(() => threadsOf(state, chat.id), [state, chat.id]);
-  const running = threads.filter((t) => t.status === 'running').length;
   const [renaming, setRenaming] = useState(false);
 
   return (
@@ -135,18 +149,12 @@ const ChatGroup = memo(function ChatGroup({
             data-tip={chat.title || 'untitled'}
           >
             <ChevronRight size={13} className={cx('chev', open && 'open')} />
-            <MessageSquare size={14} className="row-glyph" />
+            <ThreadRing threads={threads} seen={state.seen} />
             <span className="row-title ellipsis">{chat.title || <em>untitled</em>}</span>
             {chat.mode === 'act' && <Unlock size={11} className="mode-mark" aria-label="act mode" />}
-            {running > 0 ? (
-              <span className="count-badge running" data-tip={`${running} running`}>
-                {running}
-              </span>
-            ) : threads.length > 1 ? (
-              <span className="count-badge" data-tip={`${threads.length} threads`}>
-                {threads.length}
-              </span>
-            ) : null}
+            <span className="count-badge" data-tip={`${threads.length} threads`}>
+              {threads.length}
+            </span>
           </button>
         )}
         {/* A thread of this chat, one click away, without hunting through the chat page. */}
@@ -183,7 +191,7 @@ const ChatGroup = memo(function ChatGroup({
       {open && (
         <div className="chat-threads">
           {threads.length ? (
-            threads.map((t) => <ThreadRow key={t.id} thread={t} active={t.id === activeThread} />)
+            threads.map((t) => <ThreadRow key={t.id} thread={t} active={t.id === activeThread} seen={state.seen} />)
           ) : (
             <button type="button" className="chat-empty" onClick={() => navigate(`/c/${chat.id}`)}>
               No threads yet
@@ -206,7 +214,11 @@ export function Sidebar({ onHelp }: { onHelp: () => void }) {
   const activeChat = page === 'c' ? id : page === 't' ? state.threads[id ?? '']?.chat : undefined;
   const activeThread = page === 't' ? id : undefined;
 
-  const live = useMemo(() => runningThreads(state), [state]);
+  // A chat with a question waiting opens by itself: the answer is one click away.
+  const needsYou = useMemo(
+    () => new Set(state.chats.filter((c) => threadsOf(state, c.id).some((t) => t.waiting_for_user)).map((c) => c.id)),
+    [state],
+  );
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -287,24 +299,6 @@ export function Sidebar({ onHelp }: { onHelp: () => void }) {
       </div>
 
       <nav className="sidebar-list" aria-label="Chats">
-        <div className={cx('row nav-row', page === 'jobs' && 'active')}>
-          <button type="button" className="row-link" onClick={() => navigate('/jobs')}>
-            <CalendarClock size={14} className="row-glyph" />
-            <span className="row-title">Injections</span>
-            <span className="row-time num">{Object.keys(state.jobs).length}</span>
-          </button>
-        </div>
-        {live.length > 0 && (
-          <section className="side-section" aria-label="Running now">
-            <h3 className="side-heading live">
-              <Equalizer /> live <span className="side-count">{live.length}</span>
-            </h3>
-            {live.map((t) => (
-              <ThreadRow key={t.id} thread={t} active={t.id === activeThread} />
-            ))}
-          </section>
-        )}
-
         <section className="side-section" aria-label="Chats">
           <h3 className="side-heading">
             chats <span className="side-count">{state.chats.length}</span>
@@ -314,7 +308,7 @@ export function Sidebar({ onHelp }: { onHelp: () => void }) {
               key={chat.id}
               chat={chat}
               state={state}
-              open={expanded[chat.id] ?? chat.id === activeChat}
+              open={expanded[chat.id] ?? (chat.id === activeChat || needsYou.has(chat.id))}
               active={chat.id === activeChat && page === 'c'}
               activeThread={activeThread}
               onToggle={() => {
@@ -330,6 +324,15 @@ export function Sidebar({ onHelp }: { onHelp: () => void }) {
       </nav>
 
       <div className="sidebar-foot">
+        <button
+          type="button"
+          className={cx('foot-link', page === 'jobs' && 'active')}
+          data-tip="Scheduled injections"
+          onClick={() => navigate('/jobs')}
+        >
+          <CalendarClock size={15} />
+          <span className="num">{Object.keys(state.jobs).length}</span>
+        </button>
         <Menu
           label="Model provider"
           align="left"

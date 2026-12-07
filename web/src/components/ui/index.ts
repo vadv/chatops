@@ -12,6 +12,7 @@ export { PolicyControl, PolicyPanel, enabledTools, policyOf } from './PolicyCont
 export { Meter } from './Meter';
 export { Segmented } from './Segmented';
 export { Spinner } from './Spinner';
+export { ThreadRing } from './ThreadRing';
 export { Equalizer, StatusDot } from './StatusDot';
 export { RelTime, useNow } from './Time';
 export { Tooltips } from './Tooltip';

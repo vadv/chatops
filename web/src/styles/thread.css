@@ -680,6 +680,24 @@
   color: var(--amber);
 }
 
+/* The stopwatch and the rate tick ten times a second; their slots are sized for the widest
+   value, so the pill keeps still instead of nudging its neighbours with every change. */
+.status-time,
+.status-rate {
+  min-width: 7ch;
+  text-align: right;
+}
+
+.status-rate {
+  min-width: 9ch;
+}
+
+@media (max-width: 600px) {
+  .status-rate {
+    display: none;
+  }
+}
+
 .digest-chip:hover {
   box-shadow: inset 0 0 0 1px var(--violet-line);
 }
@@ -704,11 +722,38 @@
   user-select: text;
 }
 
-/* ---- what the context holds: the readout under the composer -------------------------- */
+/* ---- the one setup button under the composer: a ring for the context, and — opened —
+      the numbers, the agent and the model ------------------------------------------------- */
 
-.ctx-pop {
+.setup-pop {
   width: 320px;
   padding: 12px;
+}
+
+.ctx-ring {
+  display: block;
+  flex: none;
+}
+
+.ctx-ring-track {
+  stroke: var(--line-3);
+  stroke-width: 3;
+}
+
+.ctx-ring-fill {
+  stroke: var(--acc);
+  stroke-width: 3;
+  transition:
+    stroke-dasharray var(--t-2) var(--ease),
+    stroke var(--t-2) var(--ease);
+}
+
+.ctx-ring[data-level='high'] .ctx-ring-fill {
+  stroke: var(--amber);
+}
+
+.ctx-ring[data-level='full'] .ctx-ring-fill {
+  stroke: var(--red);
 }
 
 .ctx-head {
@@ -813,6 +858,38 @@
   font-size: 14px;
   line-height: 1.5;
   white-space: pre-wrap;
+}
+
+/* The question as the timeline remembers it: a record above, the answer surface below. */
+.question-record {
+  padding: 2px 0 4px;
+}
+
+.question-choices {
+  display: grid;
+  gap: 5px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.question-choices li {
+  padding-left: 14px;
+  position: relative;
+  color: var(--fg-1);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.question-choices li::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 8px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--amber);
 }
 
 .question-actions {
@@ -1138,20 +1215,21 @@
   gap: 5px;
   flex: none;
   max-width: 220px;
-  height: 26px;
-  padding: 0 9px;
+  height: 28px;
+  padding: 0 10px;
   border-radius: var(--pill);
   border: 1px solid var(--line-2);
   background: var(--bg-3);
-  color: var(--fg-3);
-  font-size: 11.5px;
+  color: var(--fg-2);
+  font-size: 12.5px;
+  font-weight: 500;
   white-space: nowrap;
 }
 
 /* A chip that opens a menu reads as one. */
 .composer-chip.opens {
   cursor: pointer;
-  color: var(--fg-2);
+  color: var(--fg-1);
 }
 
 .composer-chip.opens:hover,
@@ -1170,7 +1248,7 @@
   gap: 4px;
   margin-right: 6px;
   color: var(--fg-4);
-  font-size: 11px;
+  font-size: 11.5px;
 }
 
 .composer-hints kbd {
@@ -1183,13 +1261,12 @@
 .send {
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
   flex: none;
   border-radius: var(--r-10);
-  background: linear-gradient(160deg, var(--acc-strong), var(--acc));
+  background: var(--acc);
   color: var(--acc-ink);
-  box-shadow: 0 4px 16px -6px var(--acc-glow);
   transition:
     background var(--t-1) var(--ease),
     color var(--t-1) var(--ease),
@@ -1205,13 +1282,13 @@
 }
 
 .send:disabled {
-  background: var(--bg-5);
-  color: var(--fg-4);
+  background: var(--bg-4);
+  color: var(--fg-3);
 }
 
 .send.stop {
-  background: var(--bg-5);
-  color: var(--fg-0);
+  background: var(--red-soft);
+  color: var(--red);
 }
 
 .send.stop:hover {
@@ -1335,6 +1412,12 @@
 /* Below a phone's width the call's arguments share their row with the duration and the
    state and get about sixty pixels left — unreadable. They take a line of their own. */
 @media (max-width: 600px) {
+  /* A phone has no room for the attach button, three chips, the context readout and the
+     send button on one line. The context readout goes (every answer still shows its token
+     count); the chips scroll inside their group, the send button stays in place. */
+  .composer-right .menu:has(.num) {
+    display: none;
+  }
   .tool-head {
     flex-wrap: wrap;
     row-gap: 2px;

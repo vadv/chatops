@@ -1,7 +1,7 @@
 // Message input. Enter sends, Shift+Enter breaks the line, Esc stops the running turn.
 // Drafts survive navigation: one per thread, for as long as the tab lives.
 
-import { ArrowUp, CalendarClock, ChevronDown, Check, Paperclip, Server, Sparkles, Square, StepForward, X, Zap } from 'lucide-react';
+import { ArrowUp, CalendarClock, ChevronDown, Check, Paperclip, Square, StepForward, X, Zap } from 'lucide-react';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { api, messageOf } from '../../lib/api';
 import type { Delivery } from '../../lib/types';
@@ -9,7 +9,7 @@ import { cx } from '../../lib/cx';
 import { useStoreState } from '../../lib/store';
 import { toast } from '../../lib/toasts';
 import { IconButton, Menu, Spinner } from '../ui';
-import { ContextInfo } from './ContextInfo';
+import { ContextBreakdown, ContextRing, useContextReport } from './ContextInfo';
 import { openNewInjection } from '../injections/Injections';
 
 const drafts = new Map<string, string>();
@@ -114,6 +114,7 @@ export function Composer({
 
   const providers = state.providers?.providers ?? [];
   const chosen = providers.find((p) => p.name === providerChoice);
+  const report = useContextReport(thread, running, contextStamp);
   // Following the service means asking its default. The chip says which server that is,
   // because "the service" is not a thing an operator can check.
   const fallback = providers.find((p) => p.name === state.providers?.default);
@@ -122,7 +123,6 @@ export function Composer({
   // eyes would send the operator looking at the wrong bill.
   const eyes = chosen ?? fallback;
   const prompts = state.prompts;
-  const prompt = prompts.find((p) => p.id === promptId);
 
   useEffect(() => {
     ref.current?.focus();
@@ -294,94 +294,76 @@ export function Composer({
                 onClick={() => fileInput.current?.click()}
               />
             )}
-            {promptId && onPromptChange && (
-              <Menu
-                label="System prompt of this chat"
-                align="left"
-                drop="up"
-                panelClassName="opt-pop"
-                summary={
-                  <span className="composer-chip opens">
-                    <Sparkles size={12} />
-                    <span className="ellipsis">{prompt?.title ?? promptId}</span>
-                    <ChevronDown size={11} className="chev" />
-                  </span>
-                }
-              >
-                <div className="menu-note">From the next turn on.</div>
-                {prompts.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className={cx('menu-item', p.id === promptId && 'current')}
-                    onClick={() => onPromptChange(p.id)}
-                  >
-                    <span className="opt-mark">{p.id === promptId && <Check size={12} />}</span>
-                    <span className="opt-text">
-                      <span className="opt-title">{p.title}</span>
-                      {p.description && <span className="opt-desc">{p.description}</span>}
-                    </span>
-                  </button>
-                ))}
-              </Menu>
-            )}
-            {onProviderChange && providers.length > 0 && (
-              <Menu
-                label="Server"
-                align="left"
-                drop="up"
-                panelClassName="opt-pop"
-                summary={
-                  <span
-                    className={cx('composer-chip', 'opens', !chosen && !fallback && 'warn')}
-                    data-tip={
-                      chosen
-                        ? `${chosen.name} · ${chosen.model}`
-                        : fallback
-                          ? `Service default · ${fallback.name} · ${fallback.model}`
-                          : 'No provider is configured'
-                    }
-                  >
-                    <Server size={12} />
-                    <span className="ellipsis">{chosen?.name ?? fallback?.name ?? 'no server'}</span>
-                    <ChevronDown size={11} className="chev" />
-                  </span>
-                }
-              >
-                <div className="menu-note">Which server answers this thread. Nothing else changes.</div>
-                <button
-                  type="button"
-                  className={cx('menu-item', !chosen && 'current')}
-                  onClick={() => pick(null, onProviderChange, providerChoice, setProviderChoice)}
-                >
-                  <span className="opt-mark">{!chosen && <Check size={12} />}</span>
-                  <span className="opt-text">
-                    <span className="opt-title">Follow the service</span>
-                    <span className="opt-sub">{fallback ? `${fallback.name} · ${fallback.model}` : 'no default is set'}</span>
-                  </span>
-                </button>
-                {providers.map((p) => (
-                  <button
-                    key={p.name}
-                    type="button"
-                    className={cx('menu-item', p.name === providerChoice && 'current')}
-                    onClick={() => pick(p.name, onProviderChange, providerChoice, setProviderChoice)}
-                  >
-                    <span className="opt-mark">{p.name === providerChoice && <Check size={12} />}</span>
-                    <span className="opt-text">
-                      <span className="opt-title">{p.name}</span>
-                      <span className="opt-sub mono">
-                        {p.model}
-                        {p.key_hint ? ` · key ${p.key_hint}` : ' · no key'}
-                      </span>
-                    </span>
-                  </button>
-                ))}
-              </Menu>
-            )}
           </div>
           <div className="composer-right">
-            {contextStamp !== undefined && <ContextInfo thread={thread} running={running} stamp={contextStamp} />}
+            {contextStamp !== undefined && (
+              <Menu
+                label="Context, agent and model"
+                align="right"
+                drop="up"
+                keepOpen
+                panelClassName="setup-pop"
+                summary={
+                  <span className="composer-chip opens" data-tip="Context, agent and model">
+                    <ContextRing report={report} />
+                  </span>
+                }
+              >
+                <ContextBreakdown report={report} />
+                {promptId && onPromptChange && (
+                  <>
+                    <div className="menu-title">Agent</div>
+                    {prompts.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className={cx('menu-item', p.id === promptId && 'current')}
+                        onClick={() => onPromptChange(p.id)}
+                      >
+                        <span className="opt-mark">{p.id === promptId && <Check size={12} />}</span>
+                        <span className="opt-text">
+                          <span className="opt-title">{p.title}</span>
+                          {p.description && <span className="opt-desc">{p.description}</span>}
+                        </span>
+                      </button>
+                    ))}
+                  </>
+                )}
+                {onProviderChange && providers.length > 0 && (
+                  <>
+                    <div className="menu-title">Model</div>
+                    <button
+                      type="button"
+                      className={cx('menu-item', !chosen && 'current')}
+                      onClick={() => pick(null, onProviderChange, providerChoice, setProviderChoice)}
+                    >
+                      <span className="opt-mark">{!chosen && <Check size={12} />}</span>
+                      <span className="opt-text">
+                        <span className="opt-title">Follow the service</span>
+                        <span className="opt-sub">{fallback ? `${fallback.name} · ${fallback.model}` : 'no default is set'}</span>
+                      </span>
+                    </button>
+                    {providers.map((p) => (
+                      <button
+                        key={p.name}
+                        type="button"
+                        className={cx('menu-item', p.name === providerChoice && 'current')}
+                        onClick={() => pick(p.name, onProviderChange, providerChoice, setProviderChoice)}
+                      >
+                        <span className="opt-mark">{p.name === providerChoice && <Check size={12} />}</span>
+                        <span className="opt-text">
+                          <span className="opt-title">{p.name}</span>
+                          <span className="opt-sub mono">
+                            {p.model}
+                            {p.key_hint ? ` · key ${p.key_hint}` : ' · no key'}
+                          </span>
+                        </span>
+                      </button>
+                    ))}
+                  </>
+                )}
+              </Menu>
+            )}
             {canSchedule && text.trim() && (
               <IconButton
                 size="s"

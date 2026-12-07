@@ -18,6 +18,7 @@ import type {
   ScheduleInfo,
   ProviderConfig,
   PushConfig,
+  StorageReport,
   NotificationEventSettings,
   ThreadMeta,
   ThreadPage,
@@ -91,6 +92,10 @@ async function call<T>(method: string, path: string, body?: unknown, plain = fal
 export const api = {
   bootstrap: () => call<Bootstrap>('GET', '/bootstrap'),
   pushConfig: () => call<PushConfig>('GET', '/notifications'),
+  storage: () => call<StorageReport>('GET', '/storage'),
+  emptyTrash: () => call<{ removed: number }>('DELETE', '/storage/trash'),
+  deleteChatAttachments: (id: string) => call<{ removed: number }>('DELETE', `/chats/${id}/attachments`),
+
   savePushEvents: (events: NotificationEventSettings) => call<void>('PUT', '/notifications', events),
   subscribePush: (subscription: BrowserPushSubscription) => call<void>('PUT', '/notifications/subscription', subscription),
   unsubscribePush: (endpoint: string) => call<void>('DELETE', '/notifications/subscription', { endpoint }),

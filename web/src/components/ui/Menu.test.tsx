@@ -12,6 +12,7 @@ function openMenu() {
 /** jsdom lays nothing out: the boxes are said by hand. */
 function boxes(panel: HTMLElement, panelBox: Partial<DOMRect>, triggerBox: Partial<DOMRect>) {
   vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue(panelBox as DOMRect);
+  vi.spyOn(panel, 'scrollHeight', 'get').mockReturnValue(panelBox.height ?? 0);
   const trigger = screen.getByRole('button', { name: 'Actions' });
   vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(triggerBox as DOMRect);
 }
@@ -34,6 +35,12 @@ it('turns up when the panel would run past the bottom of the window', () => {
   boxes(panel, { top: 244, bottom: 344, height: 100, width: 120 }, { top: 350, bottom: 376, right: 300, left: 180 });
   fireEvent(window, new Event('resize'));
   expect(panel.style.top).toBe('244px');
+  // Taller than the room above it: it is capped to that room and scrolls instead of
+  // leaving the window — the panel sits at the window's edge, not past it.
+  boxes(panel, { top: 20, bottom: 20, height: 500, width: 120 }, { top: 300, bottom: 326, right: 300, left: 180 });
+  fireEvent(window, new Event('resize'));
+  expect(panel.style.maxHeight).toBe('286px');
+  expect(panel.style.top).toBe('8px');
 });
 
 it('closes on an outside click, on Escape, and after a choice', () => {

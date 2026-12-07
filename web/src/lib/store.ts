@@ -6,6 +6,7 @@ import { useSyncExternalStore } from 'react';
 import { api } from './api';
 import { notificationStatus } from './notifications';
 import { navigate } from './router';
+import { loadSeen, saveSeen, type Seen } from './signals';
 import { threadStores } from './thread';
 import { toast } from './toasts';
 import type { BusEvent, ChatMeta, EngineStatus, Job, PromptMeta, SecretsStatus, ProviderConfig, ThreadMeta, ToolCategory } from './types';
@@ -15,6 +16,8 @@ export interface State {
   providers: ProviderConfig | null;
   chats: ChatMeta[];
   threads: Record<string, ThreadMeta>;
+  /** The last event of each thread this browser has seen; what came after is unread. */
+  seen: Seen;
   prompts: PromptMeta[];
   /** Every tool the service has, by category. What a chat gets is its own policy. */
   tools: ToolCategory[];
@@ -62,6 +65,7 @@ class Store {
     chats: [],
     threads: {},
     prompts: [],
+    seen: loadSeen(),
     tools: [],
     jobs: {},
     memoryVersion: {},
@@ -92,17 +96,32 @@ class Store {
     const b = await api.bootstrap();
     const threads: Record<string, ThreadMeta> = {};
     for (const t of b.threads) threads[t.id] = t;
+    // A thread met for the first time is read up to its last event: history is not unread.
+    const seen = { ...this.state.seen };
+    if (!this.state.ready) for (const t of b.threads) if (!(t.id in seen)) seen[t.id] = t.last_seq;
     this.set({
       ready: true,
       providers: b.providers,
       chats: [...b.chats].sort(byNewest),
       threads,
+      seen,
       prompts: b.prompts,
       tools: b.tools,
       jobs: Object.fromEntries(b.jobs.map((j) => [j.id, j])),
       engine: b.docker,
       secrets: b.secrets,
     });
+  }
+
+  /** The operator is looking at the thread: everything it holds so far is read. */
+  markSeen(id: string, seq: number) {
+    if (seq <= (this.state.seen[id] ?? 0)) return;
+    this.setSeen({ ...this.state.seen, [id]: seq });
+  }
+
+  private setSeen(seen: Seen) {
+    saveSeen(seen);
+    this.set({ seen });
   }
 
   apply(event: BusEvent) {
@@ -132,7 +151,9 @@ class Store {
         const threads = { ...s.threads };
         delete threads[id];
         threadStores.delete(id);
-        this.set({ threads });
+        const seen = { ...s.seen };
+        delete seen[id];
+        this.setSeen(seen);
         break;
       }
       case 'job': {

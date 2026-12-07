@@ -34,8 +34,8 @@ import { clock, fullStamp } from '../lib/format';
 import { PREF_THINKING } from '../lib/keys';
 import { usePref } from '../lib/prefs';
 import { navigate } from '../lib/router';
-import { jobsForThread, useStoreState } from '../lib/store';
-import { resultsByCall, threadStore, useThread } from '../lib/thread';
+import { jobsForThread, store, useStoreState } from '../lib/store';
+import { pendingQuestionCall, resultsByCall, threadStore, useThread } from '../lib/thread';
 import { toast } from '../lib/toasts';
 import type { AssistantBlock, Block } from '../lib/types';
 import { Markdown } from './Markdown';
@@ -140,6 +140,17 @@ export function ThreadView({ id }: { id: string }) {
   const last = state.blocks[state.blocks.length - 1];
   const streaming = last !== undefined && !last.complete && (last.kind === 'assistant' || last.kind === 'tool');
   const retryable = !running && last?.kind === 'system' && last.code !== undefined && RETRYABLE.has(last.code);
+
+  // Looking at the thread is reading it: while the tab is visible, everything it holds is seen.
+  const seq = meta?.last_seq ?? 0;
+  useEffect(() => {
+    const mark = () => {
+      if (document.visibilityState === 'visible') store.markSeen(id, seq);
+    };
+    mark();
+    document.addEventListener('visibilitychange', mark);
+    return () => document.removeEventListener('visibilitychange', mark);
+  }, [id, seq]);
 
   // Whether the finished turn's reasoning stays open. Latched ONCE, at the turn's
   // end, from where the reader then was — never from the scroll position afterwards:
@@ -326,6 +337,7 @@ export function ThreadView({ id }: { id: string }) {
     }
     return 0;
   })();
+  const waitingCall = pendingQuestionCall(state.blocks, meta?.waiting_for_user);
 
   const older = state.total > state.blocks.length ? state.total - state.blocks.length : 0;
   const empty = state.blocks.length === 0 && queue.length === 0;
@@ -518,6 +530,7 @@ export function ThreadView({ id }: { id: string }) {
                             showThinking={showThinking}
                             liveOutput={state.live}
                             chat={state.meta?.chat}
+                            waitingCall={waitingCall}
                             // Only the turn in play: the reader scrolling never reopens
                             // the reasoning of older turns, and a finished turn folds by the
                             // latched decision above, not by where the reader scrolls now.

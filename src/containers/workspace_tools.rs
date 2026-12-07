@@ -109,7 +109,7 @@ pub(super) fn register(r: &mut Registry) {
         ),
         |ctx: ToolCtx, args: Value| async move {
             let path = required(&args, "path")?;
-            let content = required(&args, "content")?;
+            let content = raw_required(&args, "content")?;
             let overwrite = args
                 .get("overwrite")
                 .and_then(Value::as_bool)

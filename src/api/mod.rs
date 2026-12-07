@@ -8,6 +8,7 @@ mod hands;
 mod jobs;
 mod notifications;
 mod secrets;
+mod storage;
 mod streams;
 mod threads;
 
@@ -36,6 +37,8 @@ pub fn router(app: Arc<App>) -> Router {
     let api = Router::new()
         .route("/bootstrap", get(admin::bootstrap))
         .route("/tools", get(admin::tools))
+        .route("/storage", get(storage::get))
+        .route("/storage/trash", delete(storage::empty_trash))
         .route(
             "/notifications",
             get(notifications::config).put(notifications::configure),
@@ -65,6 +68,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route(
             "/chats/{id}",
             get(chats::get).patch(chats::patch).delete(chats::remove),
+        )
+        .route(
+            "/chats/{id}/attachments",
+            delete(storage::delete_attachments),
         )
         .route(
             "/chats/{id}/memory",
@@ -362,5 +369,47 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{response}");
         assert_eq!(response["answered"], true);
         assert_eq!(response["choice"], "Approve");
+    }
+    #[tokio::test]
+    async fn storage_reports_what_the_trash_and_the_uploads_cost() {
+        let (_dir, app, key) = bed().await;
+        let chat = app.store.create_chat("big", "default").await.unwrap();
+        let uploads = app.store.workspace_dir(&chat.id).join("attachments");
+        tokio::fs::create_dir_all(&uploads).await.unwrap();
+        tokio::fs::write(uploads.join("dump.sql"), vec![b'x'; 4096])
+            .await
+            .unwrap();
+        let gone = app.store.chat_dir(&chat.id).join("old-thread");
+        tokio::fs::create_dir_all(&gone).await.unwrap();
+        tokio::fs::write(gone.join("thread.md"), vec![b'y'; 1024])
+            .await
+            .unwrap();
+        app.store.trash(&gone).await.unwrap();
+
+        let (status, page) = call(&app, "GET", "/api/storage", Some(&key), None).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["trash"]["items"], 1);
+        assert_eq!(page["trash"]["bytes"], 1024);
+        assert_eq!(page["chats"][0]["id"], chat.id);
+        assert_eq!(page["chats"][0]["items"], 1);
+        assert_eq!(page["chats"][0]["bytes"], 4096);
+
+        let (status, done) = call(
+            &app,
+            "DELETE",
+            &format!("/api/chats/{}/attachments", chat.id),
+            Some(&key),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{done}");
+        assert_eq!(done["removed"], 1);
+        assert!(uploads.exists(), "the folder the uploads live in stays");
+
+        let (status, done) = call(&app, "DELETE", "/api/storage/trash", Some(&key), None).await;
+        assert_eq!(status, StatusCode::OK, "{done}");
+        assert_eq!(done["removed"], 1);
+        let (_, page) = call(&app, "GET", "/api/storage", Some(&key), None).await;
+        assert_eq!(page["trash"]["items"], 0);
     }
 }
