@@ -498,6 +498,15 @@ impl App {
         self.store
             .trash(&self.store.thread_dir_path(&h.chat_id, &h.id))
             .await?;
+        // Artifacts live outside the thread dir; trash them too.
+        let artifacts_dir = self
+            .store
+            .chat_dir(&h.chat_id)
+            .join("artifacts")
+            .join(&h.id);
+        if artifacts_dir.exists() {
+            let _ = self.store.trash(&artifacts_dir).await;
+        }
         self.bus
             .send(json!({ "type": "thread_deleted", "data": { "id": h.id, "chat": h.chat_id } }));
         if let Some(question) = pending {

@@ -136,6 +136,7 @@ pub(super) fn register_running(r: &mut Registry) {
                         command: tools::arg(&args, "command").map(str::to_string),
                         env: pairs(args.get("env"))?,
                         ports: numbers(args.get("ports"))?,
+                        artifacts: None,
                         workspace: mount_workspace.then(|| ws.root().to_path_buf()),
                         secrets,
                         volumes,
