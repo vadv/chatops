@@ -424,24 +424,18 @@ pub struct EnsureReport {
     pub migrated: Option<(u32, u32)>,
     /// A trailing partial line was dropped.
     pub dropped_partial: bool,
+    /// A legacy assistant without results was given placeholder tool blocks.
+    pub repaired_unpaired: bool,
+    /// Those placeholder blocks, for the caller to write to the transcript.
+    pub repair_blocks: Vec<crate::transcript::Block>,
 }
 
-/// A transcript holds an assistant with tool calls that is followed by a user message
-/// and no tool results: the model's request would be invalid, and no append can fix it.
+/// An assistant with tool calls that is followed by a user message and no tool results.
+/// Only a pre-wire transcript can hold one; `ensure` repairs it during migration.
 #[derive(Debug)]
 pub struct Unpaired {
     pub assistant_seq: u64,
     pub call_ids: Vec<String>,
-}
-
-impl std::fmt::Display for Unpaired {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "thread has assistant #{} with tool calls {:?} followed by no results; it was mid-turn at a crash before the wire log existed",
-            self.assistant_seq, self.call_ids
-        )
-    }
 }
 
 /// A line as read from the file. `msg` is re-parsed into `Msg` by the caller.
@@ -487,15 +481,16 @@ pub async fn read(path: &Path) -> io::Result<Option<(Vec<Line>, bool)>> {
 /// Walk the transcript and find an assistant whose tool calls have no result before the
 /// next user message. This is the one state `ensure` refuses: it can only come from a
 /// crash before the wire log existed, and no append repairs it.
-pub fn find_unpaired(blocks: &[Block]) -> Option<Unpaired> {
+pub fn find_unpaired(blocks: &[Block]) -> Vec<Unpaired> {
+    let mut found = Vec::new();
     let mut open: Option<(u64, Vec<String>)> = None;
     for b in blocks {
         match b.kind {
             Kind::Assistant => {
-                if let Some((seq, ids)) = &open {
-                    return Some(Unpaired {
-                        assistant_seq: *seq,
-                        call_ids: ids.clone(),
+                if let Some((seq, ids)) = open.take() {
+                    found.push(Unpaired {
+                        assistant_seq: seq,
+                        call_ids: ids,
                     });
                 }
                 let ids: Vec<String> = b.tool_calls().iter().map(|(c, _)| c.id.clone()).collect();
@@ -512,18 +507,18 @@ pub fn find_unpaired(blocks: &[Block]) -> Option<Unpaired> {
                 }
             }
             Kind::User | Kind::System => {
-                if let Some((seq, ids)) = &open {
-                    return Some(Unpaired {
-                        assistant_seq: *seq,
-                        call_ids: ids.clone(),
+                if let Some((seq, ids)) = open.take() {
+                    found.push(Unpaired {
+                        assistant_seq: seq,
+                        call_ids: ids,
                     });
                 }
             }
         }
     }
-    // A trailing assistant with open calls at the very end is fine: the bootstrap
-    // repair has already written placeholders for it before `ensure` runs.
-    None
+    // A trailing assistant with open calls at the very end is not "mid-log": the
+    // bootstrap repair has already written placeholders for it before `ensure` runs.
+    found
 }
 
 /// Bring the wire file in line with the transcript. Three things, in order:
@@ -557,9 +552,63 @@ where
         ..EnsureReport::default()
     };
 
-    if let Some(unpaired) = find_unpaired(blocks) {
-        return Err(EnsureError::Unpaired(unpaired));
-    }
+    // A transcript from before the wire log may hold an assistant whose tool results were
+    // lost to a cancel or a crash: the model's request would be invalid. The file is being
+    // made anew anyway (a pre-wire thread has no wire log), so the missing results are
+    // written now — as placeholder tool blocks at the tail of the transcript, with their
+    // wire entries placed right after the assistant they answer. In steady state this
+    // cannot happen: the bootstrap repair writes placeholders before `ensure` runs.
+    let unpaired = find_unpaired(blocks);
+    let repaired_blocks: Vec<Block>;
+    let blocks: &[Block] = if unpaired.is_empty() {
+        blocks
+    } else {
+        let now = crate::ids::now_rfc3339();
+        let mut seq = blocks.last().map_or(1, |b| b.seq + 1);
+        let mut extra = blocks.to_vec();
+        for u in &unpaired {
+            for id in &u.call_ids {
+                let call = blocks
+                    .iter()
+                    .find(|b| b.seq == u.assistant_seq)
+                    .and_then(|b| {
+                        b.tool_calls()
+                            .into_iter()
+                            .find(|(c, _)| &c.id == id)
+                            .map(|(c, _)| c)
+                    });
+                let Some(call) = call else { continue };
+                let mut ph = Block::tool(seq, &now, call);
+                ph.output =
+                    "The tool did not run: the turn ended before its result was written.".into();
+                ph.complete = true;
+                ph.attrs.insert("ok".into(), serde_json::json!(false));
+                ph.attrs.insert("ms".into(), serde_json::json!(0));
+                ph.attrs
+                    .insert("code".into(), serde_json::json!("repaired"));
+                extra.push(ph);
+                seq += 1;
+            }
+        }
+        repaired_blocks = extra;
+        &repaired_blocks
+    };
+    // Which placeholder seqs answer which assistant.
+    let after_assistant: BTreeMap<u64, Vec<u64>> = {
+        let n_placeholders: usize = unpaired.iter().map(|u| u.call_ids.len()).sum();
+        let tail = &blocks[blocks.len() - n_placeholders..];
+        let mut map = BTreeMap::new();
+        let mut it = tail.iter();
+        for u in &unpaired {
+            map.insert(
+                u.assistant_seq,
+                (&mut it).take(u.call_ids.len()).map(|b| b.seq).collect(),
+            );
+        }
+        map
+    };
+    let placeholder_seqs: std::collections::HashSet<u64> =
+        after_assistant.values().flatten().copied().collect();
 
     // Render every block once; `None` blocks have no line.
     let mut rendered: BTreeMap<u64, Msg> = BTreeMap::new();
@@ -575,24 +624,41 @@ where
             .map_err(|e| EnsureError::Io(e.to_string()))?;
     }
 
+    // A whole-file render for a version change, or for a legacy repair (the file is
+    // being made anyway; the placeholders must be placed, not appended).
     let versioned = existing.iter().any(|l| l.v != WIRE_VERSION);
-    if versioned {
+    if versioned || !unpaired.is_empty() {
         // The one whole-file rewrite. Every block is rendered in block order with fresh `w`s.
         let old = existing.first().map(|l| l.v).unwrap_or(0);
+        // Placeholder tool blocks (a legacy repair) follow their assistant in the wire,
+        // wherever they sit in the transcript.
         let mut text = String::new();
         let mut entries = Vec::new();
         let mut w = 0u64;
-        for b in blocks {
+        let emit = |b: &Block, w: &mut u64, text: &mut String, entries: &mut Vec<WireEntry>| {
             if let Some(m) = rendered.get(&b.seq) {
-                w += 1;
-                let line = serde_json::json!({ "w": w, "seq": b.seq, "v": WIRE_VERSION, "msg": m.to_json() });
+                *w += 1;
+                let line = serde_json::json!({ "w": *w, "seq": b.seq, "v": WIRE_VERSION, "msg": m.to_json() });
                 text.push_str(&line.to_string());
                 text.push('\n');
                 entries.push(WireEntry {
-                    w,
+                    w: *w,
                     seq: b.seq,
                     msg: m.clone(),
                 });
+            }
+        };
+        for b in blocks {
+            if placeholder_seqs.contains(&b.seq) {
+                continue;
+            }
+            emit(b, &mut w, &mut text, &mut entries);
+            if let Some(follow) = after_assistant.get(&b.seq) {
+                for seq in follow {
+                    if let Some(pb) = blocks.iter().find(|x| x.seq == *seq) {
+                        emit(pb, &mut w, &mut text, &mut entries);
+                    }
+                }
             }
         }
         let tmp = path.with_extension("jsonl.tmp");
@@ -603,6 +669,10 @@ where
             .await
             .map_err(|e| EnsureError::Io(e.to_string()))?;
         report.migrated = Some((old, WIRE_VERSION));
+        if !unpaired.is_empty() {
+            report.repaired_unpaired = true;
+            report.repair_blocks = blocks[blocks.len() - placeholder_seqs.len()..].to_vec();
+        }
         return Ok((entries, report));
     }
 
@@ -672,14 +742,12 @@ async fn truncate_partial_tail(path: &Path) -> io::Result<()> {
 #[derive(Debug)]
 pub enum EnsureError {
     Io(String),
-    Unpaired(Unpaired),
 }
 
 impl std::fmt::Display for EnsureError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             EnsureError::Io(s) => write!(f, "wire log: {s}"),
-            EnsureError::Unpaired(u) => write!(f, "{u}"),
         }
     }
 }
@@ -839,11 +907,45 @@ mod ensure_tests {
     }
 
     #[tokio::test]
-    async fn a_legacy_unpaired_assistant_fails_closed() {
+    async fn a_legacy_unpaired_assistant_is_repaired_during_migration() {
         let (_d, p) = tmp().await;
+        // Pre-wire: no file at all. The transcript lost the result of c1.
         let blocks = vec![user(1), assistant(2, &[("c1", "{}")]), user(3)];
-        let err = ensure(&p, &blocks, render).await.unwrap_err();
-        assert!(matches!(err, EnsureError::Unpaired(u) if u.assistant_seq == 2));
+        let (entries, report) = ensure(&p, &blocks, render).await.unwrap();
+        assert!(report.repaired_unpaired);
+        assert_eq!(report.repair_blocks.len(), 1);
+        assert_eq!(report.repair_blocks[0].call.as_ref().unwrap().id, "c1");
+        assert_eq!(
+            report.repair_blocks[0].seq, 4,
+            "placeholder goes to the tail of the transcript"
+        );
+        // In the wire, the placeholder sits right after its assistant, before user(3).
+        let seqs: Vec<u64> = entries.iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, [1, 2, 4, 3]);
+        let ws: Vec<u64> = entries.iter().map(|e| e.w).collect();
+        assert_eq!(
+            ws,
+            [1, 2, 3, 4],
+            "w follows wire order, not transcript order"
+        );
+        // On disk too.
+        let (lines, _) = read(&p).await.unwrap().unwrap();
+        let on_disk: Vec<u64> = lines.iter().map(|l| l.seq).collect();
+        assert_eq!(on_disk, [1, 2, 4, 3]);
+    }
+
+    #[tokio::test]
+    async fn a_paired_assistant_is_not_touched() {
+        let (_d, p) = tmp().await;
+        let blocks = vec![
+            user(1),
+            assistant(2, &[("c1", "{}")]),
+            tool(3, "c1"),
+            user(4),
+        ];
+        let (_, report) = ensure(&p, &blocks, render).await.unwrap();
+        assert!(!report.repaired_unpaired);
+        assert!(report.repair_blocks.is_empty());
     }
 
     #[tokio::test]
@@ -884,5 +986,90 @@ mod ensure_tests {
         assert_ne!(m.text("prefix hunter2 suffix"), "prefix hunter2 suffix");
         assert_eq!(m.text("clean"), "clean");
         let _ = json!({});
+    }
+}
+
+#[cfg(test)]
+mod prod_transcript_check {
+    use super::*;
+    /// Runs the real parser and the repair over a production transcript copy, when one
+    /// is present. `PROD_THREAD=/path/to/thread.md cargo test prod_transcript`.
+    #[tokio::test]
+    async fn a_real_production_transcript_parses_and_is_repaired() {
+        let Ok(path) = std::env::var("PROD_THREAD") else {
+            return;
+        };
+        let src = std::fs::read_to_string(&path).unwrap();
+        let nonce = src
+            .lines()
+            .find(|l| l.starts_with("nonce: "))
+            .map(|l| l.trim_start_matches("nonce: ").trim().to_string())
+            .expect("nonce in frontmatter");
+        let body = src.splitn(3, "---\n").nth(2).unwrap_or("");
+        let blocks = crate::transcript::parse(&nonce, body);
+        assert!(blocks.len() > 100, "parsed {} blocks", blocks.len());
+        let unpaired = find_unpaired(&blocks);
+        eprintln!(
+            "blocks={} unpaired={:?}",
+            blocks.len(),
+            unpaired
+                .iter()
+                .map(|u| (u.assistant_seq, u.call_ids.len()))
+                .collect::<Vec<_>>()
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let wire = dir.path().join("wire.jsonl");
+        let manifest = Manifest::fresh();
+        let tid = "T";
+        let (entries, report) = ensure(&wire, &blocks, |b| match b.kind {
+            Kind::User | Kind::System => Some(user(b, &Masker::default())),
+            Kind::Assistant => assistant(
+                b,
+                &Masker::default(),
+                &WireCtx {
+                    thread_id: tid,
+                    artifacts: &manifest,
+                },
+            ),
+            Kind::Tool => Some(tool(
+                b,
+                &Masker::default(),
+                &WireCtx {
+                    thread_id: tid,
+                    artifacts: &manifest,
+                },
+            )),
+        })
+        .await
+        .unwrap();
+        eprintln!(
+            "entries={} migrated={:?} repaired={} appended={}",
+            entries.len(),
+            report.migrated,
+            report.repaired_unpaired,
+            report.appended
+        );
+        // Every assistant with calls is followed by one tool entry per call before any user entry.
+        let mut i = 0;
+        while i < entries.len() {
+            if let Msg::Assistant { tool_calls, .. } = &entries[i].msg {
+                let n = tool_calls.len();
+                if n > 0 {
+                    for k in 1..=n {
+                        assert!(
+                            matches!(entries.get(i + k), Some(WireEntry { msg: Msg::Tool { call_id, .. }, .. }) if tool_calls.iter().any(|c| &c.id == call_id)),
+                            "entry {} (seq {}) call {} has no tool entry after it",
+                            i,
+                            entries[i].seq,
+                            k
+                        );
+                    }
+                }
+            }
+            i += 1;
+        }
+        // Second run is a no-op.
+        let (_, r2) = ensure(&wire, &blocks, |_| None).await.unwrap();
+        assert_eq!(r2.appended, 0);
     }
 }

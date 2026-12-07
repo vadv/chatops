@@ -173,6 +173,20 @@ impl App {
         if report.appended > 0 {
             tracing::info!(thread = %thread_id, appended = report.appended, "wire log repaired");
         }
+        if report.repaired_unpaired {
+            // A pre-wire transcript lost a tool result to a cancel or crash. The wire log
+            // places the placeholders right after their assistant; the transcript gets
+            // them at its tail, so the chat and `thread_read` show what the model sees.
+            tracing::warn!(thread = %thread_id, count = report.repair_blocks.len(), "legacy transcript repaired: placeholder tool results written");
+            {
+                let mut w = Writer::open(&thread_file, &nonce).await?;
+                for b in &report.repair_blocks {
+                    w.tool_result(b);
+                }
+                w.sync().await?;
+            }
+            blocks.extend(report.repair_blocks.iter().cloned());
+        }
         let writer = Writer::open_with_wire(&thread_file, &nonce, Some(&wire_path)).await?;
         let (tx, _) = broadcast::channel(EVENT_CAPACITY);
         let handle = Arc::new(ThreadHandle {
