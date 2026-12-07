@@ -132,9 +132,11 @@ fn render_block(b: &Block, cap: usize) -> String {
             let ms = b.attrs.get("ms").and_then(Value::as_u64).unwrap_or(0);
             let name = b.call.as_ref().map(|c| c.name.as_str()).unwrap_or("?");
             let status = if ok { "ok" } else { "error" };
+            let pointer = format!("r{} · artifact_read(\"r{}\")", b.seq, b.seq);
             format!(
-                "[#{} tool {name} {status} {ms}ms]\n{}\n\n",
+                "[#{} tool {name} {status} {ms}ms] {}\n{}\n\n",
                 b.seq,
+                pointer,
                 cap_chars(&b.output, cap)
             )
         }
