@@ -34,6 +34,10 @@ pub struct Ctx<'a> {
     /// prompt: a timestamp at the front changes every second, and a changed prefix means
     /// the server re-reads the whole prompt from scratch on every single call.
     pub now: String,
+    /// Immutable artifact projection manifest for this thread.
+    pub artifacts: &'a crate::artifacts::Manifest,
+    /// Thread ID for artifact paths in projections.
+    pub thread_id: &'a str,
 }
 
 pub struct Built {
@@ -107,9 +111,17 @@ fn assemble(ctx: &Ctx) -> Built {
     let mut avail = ctx.budget_tokens.saturating_sub(estimate(&ctx.system) + 16);
     let mut first = turns.saturating_sub(1);
     if turns > 0 {
-        avail = avail.saturating_sub(group_tokens(&ctx.blocks[starts[turns - 1]..]));
+        avail = avail.saturating_sub(group_tokens(
+            &ctx.blocks[starts[turns - 1]..],
+            ctx.artifacts,
+            ctx.thread_id,
+        ));
         while first > 0 {
-            let older = group_tokens(&ctx.blocks[starts[first - 1]..starts[first]]);
+            let older = group_tokens(
+                &ctx.blocks[starts[first - 1]..starts[first]],
+                ctx.artifacts,
+                ctx.thread_id,
+            );
             if older > avail {
                 break;
             }
@@ -180,22 +192,43 @@ fn assemble(ctx: &Ctx) -> Built {
     }
 }
 
-fn group_tokens(blocks: &[Block]) -> usize {
-    blocks.iter().map(|b| block_tokens(b) + 8).sum()
+fn group_tokens(blocks: &[Block], manifest: &crate::artifacts::Manifest, thread_id: &str) -> usize {
+    blocks
+        .iter()
+        .map(|b| block_tokens(b, manifest, thread_id) + 8)
+        .sum()
 }
 
-fn block_tokens(b: &Block) -> usize {
+fn block_tokens(b: &Block, manifest: &crate::artifacts::Manifest, thread_id: &str) -> usize {
     match b.kind {
         Kind::User | Kind::System => estimate(&b.text),
         Kind::Assistant => {
-            estimate(&b.text())
-                + estimate(&b.thinking())
-                + b.tool_calls()
-                    .iter()
-                    .map(|(_, a)| estimate(a) + 12)
-                    .sum::<usize>()
+            let args_size: usize = b
+                .tool_calls()
+                .iter()
+                .map(|(c, a)| {
+                    manifest
+                        .call_seq(&c.id)
+                        .and_then(|seq| manifest.lookup(seq).map(|item| (seq, item)))
+                        .map(|(seq, item)| {
+                            let cleaned = crate::llm::clean_args(a);
+                            estimate(&crate::artifacts::render_call(
+                                item, seq, thread_id, &cleaned,
+                            ))
+                        })
+                        .unwrap_or_else(|| estimate(a))
+                        + 12
+                })
+                .sum();
+            estimate(&b.text()) + estimate(&b.thinking()) + args_size
         }
-        Kind::Tool => estimate(&project(&b.output, b.seq, MAX_TOOL_RESULT)),
+        Kind::Tool => manifest
+            .lookup(b.seq)
+            .map(|item| {
+                let content = crate::artifacts::render_result(item, b.seq, thread_id, &b.output);
+                estimate(&content)
+            })
+            .unwrap_or_else(|| estimate(&project(&b.output, b.seq, MAX_TOOL_RESULT))),
     }
 }
 
@@ -338,6 +371,15 @@ fn render(ctx: &Ctx, window: &[Block], level: usize, drop: usize) -> (Vec<Msg>, 
                     .into_iter()
                     .map(|(call, args)| {
                         open.push(call.id.clone());
+                        let args = ctx
+                            .artifacts
+                            .call_seq(&call.id)
+                            .and_then(|seq| ctx.artifacts.lookup(seq).map(|item| (seq, item)))
+                            .map(|(seq, item)| {
+                                let cleaned = crate::llm::clean_args(&args);
+                                crate::artifacts::render_call(item, seq, ctx.thread_id, &cleaned)
+                            })
+                            .unwrap_or(args);
                         ToolCall {
                             id: call.id,
                             name: call.name,
@@ -486,22 +528,19 @@ mod tests {
     }
 
     fn ctx(blocks: &[Block], budget: usize) -> Ctx<'_> {
-        Ctx {
-            system: "sys".into(),
-            blocks,
-            digest_upto: 0,
-            budget_tokens: budget,
-            now: String::new(),
-        }
+        ctx_at(blocks, budget, "")
     }
 
     fn ctx_at<'b>(blocks: &'b [Block], budget: usize, now: &str) -> Ctx<'b> {
+        static EMPTY: std::sync::OnceLock<crate::artifacts::Manifest> = std::sync::OnceLock::new();
         Ctx {
             system: "sys".into(),
             blocks,
             digest_upto: 0,
             budget_tokens: budget,
             now: now.into(),
+            artifacts: EMPTY.get_or_init(crate::artifacts::Manifest::fresh),
+            thread_id: "T1",
         }
     }
 

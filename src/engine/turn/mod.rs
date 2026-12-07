@@ -251,6 +251,8 @@ pub(super) async fn build_context(
                 digest_upto: inner.meta.digest_upto,
                 budget_tokens: provider.prompt_budget(),
                 now: ids::now_rfc3339(),
+                artifacts: &inner.artifacts,
+                thread_id: &h.id,
             })
         };
         match built.uncovered {
@@ -314,6 +316,8 @@ pub async fn context_report(app: &App, id: &str) -> Result<serde_json::Value, Ap
             digest_upto: inner.meta.digest_upto,
             budget_tokens: provider.prompt_budget(),
             now: ids::now_rfc3339(),
+            artifacts: &inner.artifacts,
+            thread_id: &h.id,
         });
         // The input count of the newest model call, as the model server reported it.
         let reported = inner.blocks.iter().rev().find_map(|b| {
