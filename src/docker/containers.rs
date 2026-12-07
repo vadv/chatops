@@ -257,17 +257,17 @@ impl Engine {
             });
         }
         // Read-only artifact mount: only the agent's own container, never a service.
-        if spec.role == crate::docker::ROLE_WORKSPACE {
-            if let Some(dir) = &spec.artifacts {
-                let _ = std::fs::create_dir_all(dir);
-                mounts.push(Mount {
-                    typ: Some(MountType::BIND),
-                    source: Some(dir.to_string_lossy().into_owned()),
-                    target: Some(crate::docker::ARTIFACTS_MOUNT.to_string()),
-                    read_only: Some(true),
-                    ..Default::default()
-                });
-            }
+        if spec.role == crate::docker::ROLE_WORKSPACE
+            && let Some(dir) = &spec.artifacts
+        {
+            let _ = std::fs::create_dir_all(dir);
+            mounts.push(Mount {
+                typ: Some(MountType::BIND),
+                source: Some(dir.to_string_lossy().into_owned()),
+                target: Some(crate::docker::ARTIFACTS_MOUNT.to_string()),
+                read_only: Some(true),
+                ..Default::default()
+            });
         }
         for (volume, target) in &spec.volumes {
             mounts.push(Mount {

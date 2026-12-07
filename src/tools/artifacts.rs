@@ -5,42 +5,36 @@ use crate::artifacts::{self, Manifest};
 
 /// Parse `r124`, `c124`, or a canonical artifact path into (kind, seq, thread_hint).
 enum Ref {
-    Result { seq: u64, thread: Option<String> },
-    Call { seq: u64, thread: Option<String> },
+    Result { seq: u64 },
+    Call { seq: u64 },
 }
 
 fn parse_ref(s: &str) -> Option<Ref> {
     let s = s.trim();
     // r124 / c124
-    if let Some(rest) = s.strip_prefix('r') {
-        if let Ok(seq) = rest.parse::<u64>() {
-            return Some(Ref::Result { seq, thread: None });
-        }
+    if let Some(rest) = s.strip_prefix('r')
+        && let Ok(seq) = rest.parse::<u64>()
+    {
+        return Some(Ref::Result { seq });
     }
-    if let Some(rest) = s.strip_prefix('c') {
-        if let Ok(seq) = rest.parse::<u64>() {
-            return Some(Ref::Call { seq, thread: None });
-        }
+    if let Some(rest) = s.strip_prefix('c')
+        && let Ok(seq) = rest.parse::<u64>()
+    {
+        return Some(Ref::Call { seq });
     }
     // Path forms: .../<thread>/results/00000124.log or .../<thread>/calls/00000124.json
     let path = s.strip_prefix("/chat/artifacts/").unwrap_or(s);
     let parts: Vec<&str> = path.split('/').collect();
     // Expect: <thread>/<kind>/<file>
     if parts.len() >= 3 {
-        let thread = parts[0].to_string();
+        let _thread = parts[0];
         let kind = parts[1];
         let file = parts[2];
         let seq_str = file.split('.').next().unwrap_or("");
         if let Ok(seq) = seq_str.parse::<u64>() {
             return match kind {
-                "results" => Some(Ref::Result {
-                    seq,
-                    thread: Some(thread),
-                }),
-                "calls" => Some(Ref::Call {
-                    seq,
-                    thread: Some(thread),
-                }),
+                "results" => Some(Ref::Result { seq }),
+                "calls" => Some(Ref::Call { seq }),
                 _ => None,
             };
         }
@@ -113,8 +107,8 @@ fn resolve_path(
         return Err(format!(
             "`{}` is not in this thread; specify `thread_id` or a canonical path",
             match r {
-                Ref::Result { seq, .. } => format!("r{seq}"),
-                Ref::Call { seq, .. } => format!("c{seq}"),
+                Ref::Result { seq } => format!("r{seq}"),
+                Ref::Call { seq } => format!("c{seq}"),
             }
         ));
     }
@@ -124,7 +118,7 @@ fn resolve_path(
         Ref::Call { .. } => ("calls", "json", "c"),
     };
     let seq = match r {
-        Ref::Result { seq, .. } | Ref::Call { seq, .. } => *seq,
+        Ref::Result { seq } | Ref::Call { seq } => *seq,
     };
     let path = root
         .join(&thread_id)
@@ -142,7 +136,7 @@ async fn artifact_read(ctx: ToolCtx, args: Value) -> ToolResult {
     let explicit_thread = arg(&args, "thread_id");
     let (path, thread_id, label) = resolve_path(&ctx, &r, &None, explicit_thread)?;
     let seq = match &r {
-        Ref::Result { seq, .. } | Ref::Call { seq, .. } => *seq,
+        Ref::Result { seq } | Ref::Call { seq } => *seq,
     };
 
     let offset = args
@@ -231,10 +225,10 @@ async fn artifact_grep(ctx: ToolCtx, args: Value) -> ToolResult {
                 let is_call = line.path.contains("/calls/");
                 let item = manifest.lookup(s);
                 let tool = item.map(|i| i.tool.as_str()).unwrap_or("?");
-                if let Some(tf) = tool_filter {
-                    if tool != tf {
-                        continue;
-                    }
+                if let Some(tf) = tool_filter
+                    && tool != tf
+                {
+                    continue;
                 }
                 (if is_call { "c" } else { "r" }, tool)
             }
