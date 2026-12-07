@@ -71,8 +71,13 @@ enum Outcome {
 
 /// Say why the turn ended, and hand the reason back to the loop that decides
 /// whether anything runs next.
-async fn stop_outcome(app: &Arc<App>, h: &ThreadHandle) -> Outcome {
+async fn stop_outcome(app: &Arc<App>, h: &Arc<ThreadHandle>) -> Outcome {
     let reason = h.take_stop_reason().unwrap_or(StopReason::User);
+    // An assistant sealed with tool calls whose tools never ran gets its placeholders
+    // first, so the wire log stays paired; the notice follows them.
+    if let Err(e) = calls::finish_abandoned(app, h, "the turn was stopped").await {
+        tracing::warn!(thread = %h.id, error = %e.message, "could not finish the abandoned assistant");
+    }
     // A distinct code, not just distinct words: the transcript, the UI and the tests
     // all key off it, and an interrupt that reported "stopped" was indistinguishable
     // from the operator pressing Stop.
@@ -183,7 +188,12 @@ async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &Cancellation
             return stop_outcome(app, h).await;
         }
         match step.stop {
-            Stop::Failed(message) => return Outcome::Failed(message),
+            Stop::Failed(message) => {
+                if let Err(e) = calls::finish_abandoned(app, h, "the model request failed").await {
+                    tracing::warn!(thread = %h.id, error = %e.message, "could not finish the abandoned assistant");
+                }
+                return Outcome::Failed(message);
+            }
             Stop::Cancelled => return stop_outcome(app, h).await,
             Stop::Done => {}
         }
@@ -392,7 +402,7 @@ pub(super) use prompt::system_prompt;
 
 mod calls;
 mod compact;
-mod deliver;
+pub(super) mod deliver;
 mod prompt;
 
 #[cfg(test)]

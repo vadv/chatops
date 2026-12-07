@@ -93,9 +93,16 @@ pub async fn commit(
         Ok(()) => {
             let mut inner = h.lock();
             for b in new_blocks {
-                inner.blocks.push(b.clone());
-                inner.meta.updated = b.ts.clone();
-                emit(&mut inner, "block_start", b.to_api());
+                // A block the caller already published (`run_tools` shows tool blocks as
+                // open before they run) is completed in place; anything else is appended.
+                if let Some(existing) = inner.blocks.iter_mut().find(|e| e.seq == b.seq) {
+                    *existing = b.clone();
+                    emit(&mut inner, "block_end", b.to_api());
+                } else {
+                    inner.blocks.push(b.clone());
+                    inner.meta.updated = b.ts.clone();
+                    emit(&mut inner, "block_start", b.to_api());
+                }
             }
             inner.wire.extend(written);
             Ok(())

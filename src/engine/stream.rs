@@ -373,8 +373,13 @@ pub(super) async fn stream_step(
     st.seal(Some(&end_attrs));
     drop(st);
     w.sync().await?;
+    drop(w);
 
-    let calls = {
+    // Finalise the block in memory before anything reads it: the wire renderer decides
+    // on `stop`, which only now is set. A text-only reply is complete here and gets its
+    // wire entry at once; a reply with tool calls is complete on disk but its wire
+    // entry waits for `run_tools`, when the manifest holds those calls.
+    let (calls, block, with_calls) = {
         let mut inner = h.lock();
         let b = inner.blocks.last_mut().expect("streaming block exists");
         b.complete = true;
@@ -390,10 +395,25 @@ pub(super) async fn stream_step(
                 args,
             })
             .collect();
+        let with_calls = !calls.is_empty();
         let api = b.to_api();
         emit(&mut inner, "block_end", api);
-        calls
+        (
+            calls,
+            inner.blocks.last().expect("streaming block exists").clone(),
+            with_calls,
+        )
     };
+    if !with_calls {
+        let masker = app.masker(&h.chat_id).await;
+        let manifest = h.lock().artifacts.clone();
+        let wctx = crate::wire::WireCtx {
+            thread_id: &h.id,
+            artifacts: &manifest,
+        };
+        let msg = crate::wire::assistant(&block, &masker, &wctx);
+        super::turn::deliver::commit(h, &[], &[(block.seq, msg)]).await?;
+    }
 
     let stop = match (cancelled, failure) {
         (true, _) => Stop::Cancelled,

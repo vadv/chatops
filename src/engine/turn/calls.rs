@@ -124,8 +124,8 @@ pub async fn run_tools(
     let manifest_file =
         crate::artifacts::manifest_path(&app.store.thread_dir_path(&h.chat_id, &h.id));
     let mut new_items: Vec<(u64, crate::artifacts::Item)> = Vec::new();
+    let mut finished: Vec<Block> = Vec::with_capacity(calls.len());
 
-    let mut w = h.writer.lock().await;
     for (i, result) in results.into_iter().enumerate() {
         let (ok, ms, output) = match result {
             Ok((Ok(output), ms)) => (true, ms, output),
@@ -136,8 +136,8 @@ pub async fn run_tools(
         let output = cap_output(&raw_output);
         let seq = first_seq + i as u64;
 
-        // Write artifact files with the FULL masked output (before cap_output).
-        // Only add to manifest on success so the legacy projection path handles failures.
+        // Artifact files with the FULL masked output (before cap_output). On failure no
+        // manifest item is added, and the wire entry falls back to the legacy projection.
         let masked_args = masker.text(&calls[i].args);
         let masked_full = masker.text(&raw_output);
         let cf = crate::artifacts::call_file(&artifacts_root, &h.id, seq);
@@ -160,52 +160,164 @@ pub async fn run_tools(
         }
         .await;
         if write_ok.is_some() {
-            let item = crate::artifacts::make_item(
-                &calls[i].name,
-                &calls[i].id,
-                ok,
-                ms,
-                &masked_args,
-                &masked_full,
-            );
-            new_items.push((seq, item));
+            new_items.push((
+                seq,
+                crate::artifacts::make_item(
+                    &calls[i].name,
+                    &calls[i].id,
+                    ok,
+                    ms,
+                    &masked_args,
+                    &masked_full,
+                ),
+            ));
         } else {
             tracing::warn!(thread = %h.id, seq, "artifact write failed; legacy projection will be used");
         }
 
+        // Complete the block in memory: the page has shown it open since the call started.
         let block = {
             let mut inner = h.lock();
             let idx = inner.blocks.len() - calls.len() + i;
-            let api = {
-                let b = &mut inner.blocks[idx];
-                b.complete = true;
-                b.output = output.clone();
-                b.attrs.insert("ok".into(), json!(ok));
-                b.attrs.insert("ms".into(), json!(ms));
-                masker.block(b).to_api()
-            };
+            let b = &mut inner.blocks[idx];
+            b.complete = true;
+            b.output = output.clone();
+            b.attrs.insert("ok".into(), json!(ok));
+            b.attrs.insert("ms".into(), json!(ms));
+            let api = masker.block(b).to_api();
             emit(&mut inner, "block_end", api);
             inner.blocks[idx].clone()
         };
-        w.tool_result(&masker.block(&block));
+        finished.push(block);
     }
-    w.sync().await?;
 
-    // Update in-memory manifest and persist to disk after transcript sync.
+    // The manifest is final for every tool of this step, so the assistant's arguments
+    // envelope is available now. Assistant entry first, then each tool, one commit.
     {
         let mut inner = h.lock();
         for (seq, item) in &new_items {
             inner.artifacts.items.insert(*seq, item.clone());
         }
     }
-    let manifest = {
+    let (manifest, assistant) = {
         let inner = h.lock();
-        inner.artifacts.clone()
+        let manifest = inner.artifacts.clone();
+        let assistant = inner
+            .blocks
+            .iter()
+            .rev()
+            .find(|b| b.kind == Kind::Assistant)
+            .cloned();
+        (manifest, assistant)
     };
+    let wctx = crate::wire::WireCtx {
+        thread_id: &h.id,
+        artifacts: &manifest,
+    };
+    let mut wire: Vec<(u64, Option<Msg>)> = Vec::with_capacity(finished.len() + 1);
+    if let Some(a) = &assistant {
+        wire.push((a.seq, crate::wire::assistant(a, &masker, &wctx)));
+    }
+    let mut transcript_blocks: Vec<Block> = Vec::with_capacity(finished.len());
+    for b in &finished {
+        wire.push((b.seq, Some(crate::wire::tool(b, &masker, &wctx))));
+        transcript_blocks.push(masker.block(b));
+    }
+    super::deliver::commit(h, &transcript_blocks, &wire).await?;
+
     if let Err(e) = manifest.save(&manifest_file).await {
         tracing::warn!(thread = %h.id, error = %e.message, "artifact manifest save failed");
     }
     Ok(())
+}
+
+/// Complete an assistant that was sealed with tool calls but whose tools never ran —
+/// the turn was cancelled, failed, or cut between the seal and `run_tools`. One
+/// placeholder tool block per call, the assistant's wire entry, the tools' entries, in
+/// one commit. Written at the tail, before whatever notice the caller adds next.
+pub async fn finish_abandoned(
+    app: &Arc<App>,
+    h: &Arc<ThreadHandle>,
+    reason: &str,
+) -> Result<(), AppError> {
+    let (assistant, first_seq) = {
+        let inner = h.lock();
+        let Some(a) = inner
+            .blocks
+            .iter()
+            .rev()
+            .find(|b| b.kind == Kind::Assistant)
+        else {
+            return Ok(());
+        };
+        if a.attrs.get("stop").and_then(Value::as_str) != Some("tool_calls") {
+            return Ok(());
+        }
+        // Already finished by a tool block after it.
+        if inner
+            .blocks
+            .iter()
+            .any(|b| b.seq > a.seq && b.kind == Kind::Tool)
+        {
+            return Ok(());
+        }
+        (a.clone(), h.next_seq())
+    };
+    let calls: Vec<ToolCall> = assistant
+        .tool_calls()
+        .into_iter()
+        .map(|(c, args)| ToolCall {
+            id: c.id,
+            name: c.name,
+            args,
+        })
+        .collect();
+    if calls.is_empty() {
+        return Ok(());
+    }
+    let now = ids::now_rfc3339();
+    let masker = app.masker(&h.chat_id).await;
+    let mut blocks = Vec::with_capacity(calls.len());
+    for (i, c) in calls.iter().enumerate() {
+        let mut b = Block::tool(
+            first_seq + i as u64,
+            &now,
+            Call {
+                id: c.id.clone(),
+                name: c.name.clone(),
+            },
+        );
+        b.output = format!("The tool did not run: {reason}.");
+        b.complete = true;
+        b.attrs.insert("ok".into(), json!(false));
+        b.attrs.insert("ms".into(), json!(0));
+        b.attrs.insert("code".into(), json!("abandoned"));
+        blocks.push(b);
+    }
+    // Publish the placeholders as open blocks first, the way `run_tools` does, so
+    // `commit` completes them in place.
+    {
+        let mut inner = h.lock();
+        for b in &blocks {
+            emit(&mut inner, "block_start", b.to_api());
+        }
+        inner.blocks.extend(blocks.iter().cloned());
+    }
+    let manifest = h.lock().artifacts.clone();
+    let wctx = crate::wire::WireCtx {
+        thread_id: &h.id,
+        artifacts: &manifest,
+    };
+    let mut wire: Vec<(u64, Option<Msg>)> = Vec::with_capacity(blocks.len() + 1);
+    wire.push((
+        assistant.seq,
+        crate::wire::assistant(&assistant, &masker, &wctx),
+    ));
+    let masked: Vec<Block> = blocks.iter().map(|b| masker.block(b)).collect();
+    for b in &masked {
+        wire.push((b.seq, Some(crate::wire::tool(b, &masker, &wctx))));
+    }
+    super::deliver::commit(h, &masked, &wire).await
 }
 
 pub fn cap_output(output: &str) -> String {
