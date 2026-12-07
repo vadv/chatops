@@ -125,6 +125,8 @@ fn decode(data: &str) -> Vec<StreamItem> {
 
     // Usage-only chunks have empty `choices`.
     if let Some(u) = v.get("usage").filter(|u| !u.is_null()) {
+        // TEMP: the raw usage block from the server, for cache diagnostics.
+        tracing::info!(raw = %u, "server usage");
         out.push(StreamItem::Finished {
             reason: None,
             usage: parse_usage(u),
