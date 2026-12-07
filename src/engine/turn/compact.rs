@@ -10,28 +10,6 @@ pub fn human_len(bytes: u64) -> String {
     }
 }
 
-/// Compute how far to fold: not just what didn't fit, but all old turns except the last few.
-/// This frees enough room for dozens of calls instead of re-compacting every 2–3 steps.
-fn fold_target(blocks: &[Block], digest_upto: u64) -> u64 {
-    // Find user-turn boundaries (block indices, not seq).
-    let starts: Vec<usize> = blocks
-        .iter()
-        .enumerate()
-        .filter(|(_, b)| b.kind == Kind::User)
-        .map(|(i, _)| i)
-        .collect();
-    let turns = starts.len();
-    // Keep the last 3 turns verbatim; fold everything before that.
-    let keep = 3;
-    if turns <= keep {
-        // Too few turns — fold up to the first block of the last turn.
-        return starts.last().map(|&i| blocks[i].seq).unwrap_or(digest_upto);
-    }
-    // Fold up to the start of the third-to-last turn.
-    let fold_idx = starts[turns - keep];
-    blocks[fold_idx].seq.saturating_sub(1)
-}
-
 /// Fold blocks `from..=to` into the thread digest, slice by slice, persisting progress.
 pub async fn compact(
     app: &App,
@@ -42,8 +20,6 @@ pub async fn compact(
     to: u64,
 ) -> Result<(), String> {
     let blocks = h.blocks();
-    // Expand the fold range: not just what didn't fit, but all old turns.
-    let to = fold_target(&blocks, from).max(to);
     let mut digest = app
         .store
         .read_digest(&h.chat_id, &h.id)
