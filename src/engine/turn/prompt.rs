@@ -52,9 +52,9 @@ pub async fn system_prompt(app: &App, chat: &crate::store::ChatMeta, meta: &Thre
 Long tool results are stored as files outside the conversation. A result shown as a stub\n\
 (`[r123 · tool · ok · 45.2 kB]`) means the full output is available via `artifact_read`.\n\
 Use `artifact_read(\"r123\")` to read it, or `artifact_grep` to search across all artifacts.\n\
-When you need to re-read old tool output, prefer `artifact_read` over `thread_read`: it\n\
-returns the complete result, while `thread_read` shows the transcript view with stubs.\n\
-Do not use `lua` to read transcript or tool output — call the tools directly.\n\n";
+To filter or aggregate large output, write code in `lua` that reads the artifact file\n\
+directly — that keeps raw data out of your context. Prefer code that computes the answer\n\
+over loading entire results into the conversation.\n\n";
     let injections = crate::jobs::prompt_section();
     let digest_section = if digest.is_empty() {
         "## Thread digest\n\n_(nothing folded yet: the whole thread is in context)_".to_string()
