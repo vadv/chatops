@@ -699,16 +699,26 @@ where
     }
 
     // Suffix repair: append what is missing, in block order. Orphans are left alone.
-    let mut entries: Vec<WireEntry> = existing
-        .iter()
-        .filter_map(|l| {
-            parse_msg(&l.msg).map(|m| WireEntry {
-                w: l.w,
-                seq: l.seq,
-                msg: m,
-            })
-        })
-        .collect();
+    //
+    // A line this build cannot read is not a line to drop: the model would answer without that
+    // turn and every entry after it would shift, with nothing on screen to show for it. `read`
+    // already refuses a line that is not JSON; this is the role-and-shape half of the same rule.
+    let mut entries: Vec<WireEntry> = Vec::with_capacity(existing.len());
+    for l in &existing {
+        let Some(m) = parse_msg(&l.msg) else {
+            return Err(EnsureError::Io(format!(
+                "{}: the entry at w{} (block {}) is not a message this build can read",
+                path.display(),
+                l.w,
+                l.seq
+            )));
+        };
+        entries.push(WireEntry {
+            w: l.w,
+            seq: l.seq,
+            msg: m,
+        });
+    }
     let by_seq: BTreeMap<u64, &Line> = existing.iter().map(|l| (l.seq, l)).collect();
     let mut next_w = existing.last().map_or(0, |l| l.w);
     let mut appended = Vec::new();
