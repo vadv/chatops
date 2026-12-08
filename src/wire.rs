@@ -1003,6 +1003,35 @@ mod ensure_tests {
     }
 
     #[tokio::test]
+    async fn an_entry_this_build_cannot_read_refuses_the_load() {
+        // The shape this build does not recognise used to be dropped by `filter_map`: the model
+        // answered without that turn and nothing said so.
+        let (_d, p) = tmp().await;
+        let first_only = vec![user(1)];
+        let (written, _) = ensure(&p, &first_only, render).await.unwrap();
+        assert_eq!(written.len(), 1);
+        let mut text = tokio::fs::read_to_string(&p).await.unwrap();
+        text.push_str(
+            &json!({
+                "w": 2,
+                "seq": 2,
+                "v": WIRE_VERSION,
+                "msg": { "role": "banana", "content": "x" }
+            })
+            .to_string(),
+        );
+        text.push('\n');
+        tokio::fs::write(&p, text).await.unwrap();
+
+        let err = ensure(&p, &[user(1), user(2)], render)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("w2"), "{err}");
+        assert!(err.contains("block 2"), "{err}");
+    }
+
+    #[tokio::test]
     async fn a_hole_in_the_middle_renders_the_file_anew_in_block_order() {
         // A lost entry in the middle must not be appended at the end: the model would read the
         // answer before the question, and an assistant would sit next to the wrong tool result.
