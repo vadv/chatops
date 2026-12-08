@@ -1,0 +1,262 @@
+# Wire log: implementation spec, 4th edition — final
+
+Проект `/Users/vadv/Projects/chat`. Base: `tool-artifacts` @ `46e8384`.  
+Supersedes v1–v3. This edition is the implementation contract; no further spec review.
+
+## 0. The rule
+
+> **Every wire entry takes its number from the Writer's atomic counter at the instant it is written, and is never written again.**
+
+`wire_seq: AtomicU64` lives on `Writer` (single owner; loaded from the file's last `w` at open, else 0). `Writer::wire(seq, &Msg)` does `fetch_add(1)` and appends. Strictly increasing, append-only by construction. Transcript `seq` is correlation only.
+
+Two logged whole-file exceptions: version migration (§6.2) and legacy mid-log repair (§6.3). Neither reorders an existing line in steady state.
+
+---
+
+## 1. Storage
+
+`chats/<chat>/threads/<thread>/wire.jsonl`:
+
+```json
+{"w":1,"seq":435,"v":1,"msg":{…}}
+```
+
+`w` = wire seq (primary key). `seq` = transcript block seq (correlation; every wire line maps to exactly one transcript block, including placeholder blocks which get their own transcript seq). `v` = `WIRE_VERSION` = 1. `msg` = `Msg::to_json()`, byte-exact.
+
+`Writer` holds two files. `sync()` flushes and fsyncs transcript first, wire second. Recovery:
+
+| On disk | Repair |
+|---|---|
+| transcript has block, wire lacks line | `wire::ensure` appends |
+| transcript lacks block, wire has line | truncate wire tail to last line whose `seq` exists; warn |
+| last wire line partial | drop it; the Writer that produced it is poisoned |
+
+`Inner { wire: Vec<WireEntry>, poisoned: bool }`. `wire` is appended only after `sync()` returned `Ok`.
+
+---
+
+## 2. The completion path
+
+### 2.1 One helper
+
+```rust
+// src/engine/turn/deliver.rs
+pub(crate) async fn commit(
+    app: &App,
+    h: &ThreadHandle,
+    new_blocks: &[Block],                 // transcript blocks to write now (tool_result / simple)
+    wire: &[(u64, Option<Msg>)],          // (transcript seq, msg) — the block may be new or already on disk
+) -> Result<(), AppError>
+```
+
+- Locks `h.writer`. For each `new_blocks[i]`: `simple` or `tool_result` by kind. For each `wire[i]` with `Some(msg)`: `w.wire(seq, msg)`. `sync()`. Push `new_blocks` to `Inner.blocks`, every `(seq, msg)` to `Inner.wire` as `WireEntry { w, seq, msg }` (the `w` is returned by `Writer::wire`). Emit events. Any error → `Inner.poisoned = true` (§6.4) and return `Err`.
+- `stop_outcome` becomes `stop_outcome(app, h)`.
+- Masker: `app.masker(&h.chat_id)` inside the callers, passed to `wire::*`.
+
+### 2.2 Assistant sealed — `stream_step`
+
+Finalise `complete/stop/ms/usage` **before** `seal` (today they are set after `sync`, `stream.rs:352-366`). Then:
+
+- **No tool calls**: `let msg = wire::assistant(&block, masker, &manifest)`; `st.seal(end_attrs)`; `commit(app, h, &[], &[(block.seq, msg)])`. Done at seal.
+- **With tool calls**: `st.seal(end_attrs)`; `w.sync()`. No wire entry. The entry is produced by whoever finishes this assistant: `run_tools` (2.3) or the abandon path (2.4).
+
+### 2.3 Tool results — `run_tools`
+
+After all tools finished:
+
+```rust
+// 1. per result: artifact files + inner.artifacts.items.insert(tool_seq, item)        (as today)
+// 2. assistant_msg = wire::assistant(&assistant_block, masker, &manifest)            // envelope available now
+// 3. tool_msgs[i]   = wire::tool(&tool_block_i, masker, &manifest)
+// 4. commit(app, h, &[tool blocks…], &[(assistant.seq, assistant_msg), (tool_0.seq, Some(tool_msgs[0])), …])
+// 5. manifest.save()
+```
+
+Wire order: `assistant(w=n) → tool(n+1) → tool(n+2)`. One `commit`, one `sync`.
+
+### 2.4 Any exit after seal with calls, before `run_tools`
+
+Three cases, one helper: `finish_abandoned(app, h)`. It finds the last assistant in `Inner.blocks` with `stop == tool_calls` and no tool block after it, and runs exactly 2.3 with placeholder tool blocks (`output: "the tool did not run: <reason>"`, `ok: false`, `attrs.code = "abandoned"`) for every call. Then the caller proceeds with its own notice.
+
+| Case | Where | Caller does before its own outcome |
+|---|---|---|
+| Cancel | `turn_steps` L182-184 → `stop_outcome` | `finish_abandoned` then the stopped/cut notice |
+| **Failed** | `turn_steps` L186 `Stop::Failed` | `finish_abandoned` then `Outcome::Failed` — the error notice is emitted on the bus, not written through the writer if poisoned |
+| Crash | bootstrap (§6.5) | transcript-only equivalent, before `ThreadHandle` exists |
+
+### 2.5 Compaction
+
+Writes digest, advances `digest_upto`, records `digest_w` (§4). Its notice goes through `commit` with a wire entry.
+
+---
+
+## 3. Rendering — `src/wire.rs`
+
+```rust
+pub const WIRE_VERSION: u32 = 1;
+pub struct WireCtx<'a> { pub thread_id: &'a str, pub artifacts: &'a Manifest }
+pub fn user(block: &Block, masker: &Masker) -> Msg;
+pub fn assistant(block: &Block, masker: &Masker, ctx: &WireCtx) -> Option<Msg>;
+pub fn tool(block: &Block, masker: &Masker, ctx: &WireCtx) -> Msg;
+```
+
+- Masking parity: clone the block, `masker.block(&mut clone)`, read `text()/thinking()/tool_calls()` from the clone. `tool` masks `output` with `masker.text()`. Masked from birth. The raw-once path (`calls.rs:17-19`) is removed.
+- Assistant `failed() && tool_calls().is_empty()` → `None`. Args: envelope via manifest when the item exists, else `clean_args`.
+- Tool: `render_result` via manifest, else legacy `project`.
+- `match item.pver { 1 => … }` — any other value is a compile-time exhaustive error, not a silent fallback. `render_*` changes bump `PROJECTION_VERSION` and `WIRE_VERSION` together.
+- Golden v1: exact `to_json()` per kind.
+
+---
+
+## 4. `build()` — the reader
+
+```rust
+pub struct Ctx<'a> { pub system: String, pub wire: &'a [WireEntry], pub digest_w: u64, pub digest: String, pub volatile: String, pub now: String, pub budget_tokens: usize }
+pub struct Built { pub messages: Vec<Msg>, pub tokens: usize, pub over_budget: bool, pub tally: Tally, pub window_from: u64 }
+```
+
+- **`digest_w` = the `w` of the last folded entry.** 0 when nothing is folded. `build` reads from `partition_point(|e| e.w <= digest_w)` — inclusive, no off-by-one.
+- **Persisted** in `ThreadMeta` as `digest_w: u64` with `#[serde(default)]`, written in the same `persist()` as `digest_upto`. On load it is whatever was saved; nothing is derived. A version migration that rewrites `w` values recomputes `digest_w` as the `w` of the last entry whose `seq <= digest_upto` and persists it.
+
+```rust
+pub fn build(ctx: &Ctx) -> Built {
+    let from = ctx.wire.partition_point(|e| e.w <= ctx.digest_w);
+    let mut m = vec![Msg::System(ctx.system.clone()), Msg::System(format!("## Thread digest\n\n{}", ctx.digest))];
+    m.extend(ctx.wire[from..].iter().map(|e| e.msg.clone()));
+    m.push(Msg::System(ctx.volatile.clone()));
+    m.push(Msg::System(format!("[service] Now: {} (UTC).", ctx.now)));
+    let tally = tally_of(&m);
+    let tokens = m.iter().map(msg_tokens).sum::<usize>() + 8 * m.len();
+    Built { tokens, over_budget: tokens > ctx.budget_tokens, tally, messages: m, window_from: ctx.wire.get(from).map_or(0, |e| e.seq) }
+}
+```
+
+No `level`, `elide`, `drop`, `in_newest`, `last_assistant`, `rank`, `uncovered`. `build()` never adds or reorders.
+
+### Budget → compaction
+
+```rust
+let mut keep = 3usize;
+loop {
+    let built = build_fresh().await;                               // re-reads digest_w, digest, volatile
+    if !built.over_budget { return Ok(built); }
+    if keep == 0 { break; }                                         // keep=0 was tried last iteration
+    let Some(to) = fold_target(&h.blocks(), h.meta().digest_upto, keep) else { keep -= 1; continue; };
+    let before = h.meta().digest_upto;
+    if to <= before { keep -= 1; continue; }
+    compact(app, h, model, provider, before + 1, to).await?;       // own session id; records digest_w
+    if h.meta().digest_upto == before { keep -= 1; }                // no progress → widen
+}
+tracing::warn!(thread = %h.id, "context over budget with nothing left to fold");
+Ok(build_fresh().await)
+```
+
+`fold_target(blocks, digest_upto, keep) -> Option<u64>`: `starts` = user block seqs with `seq > digest_upto`. `None` if `starts.len() <= keep`. `Some(seq_of_block_before(starts[len - keep]))` for `keep ≥ 1`. **`keep = 0`: `Some(seq_of_block_before(starts.last()))`** — fold up to the newest user block; the newest turn is never split. The loop reaches `keep = 0` because the `if keep == 0 { break }` sits **after** the build and the fold at `keep=0` runs before the next iteration.
+
+---
+
+## 5. Head / tail
+
+Stable head: library prompt, mode, runtime notes, tool sections. Tail: `[digest]`, `[ids/titles/note/memory index]`, `[Now]`.
+
+---
+
+## 6. Migration and recovery
+
+### 6.1 `wire::ensure` — suffix repair
+
+After the bootstrap repair (6.5) and `artifacts::ensure` (6.6), before `Writer::open`. Read lines, drop a partial trailing one, index by `seq`. For each transcript block with no line, in block order: render against the current manifest and masker, `fetch_add`, append, fsync. Idempotent (mtime test).
+
+### 6.2 Version migration
+
+If any line has `v != WIRE_VERSION`: render every transcript block **in block order** into a temp file, fsync, atomic rename, log once. Recompute and persist `digest_w`. Then 6.1.
+
+### 6.3 Legacy mid-log repair — fail-closed
+
+A pre-PR transcript may hold `assistant(calls) → user/notice` with no tool blocks. Append cannot fix pairing. **Decision: do not repair it.** `wire::ensure` detects it (assistant with calls, no tool entry before the next user entry) and returns an error; `load_thread` fails with a diagnostic naming the thread and seq. The operator deletes the thread or restarts it. This is the only state we refuse to load; it can only exist for threads that were mid-turn at the moment of a pre-PR crash. Logged as `error`, not silently worked around.
+
+### 6.4 Poison, fail-closed, serialised
+
+- `Writer.poisoned: bool`. Every `Writer` method checks it first and returns `Err`. A sync failure sets it.
+- `Inner.poisoned` set under `h.lock()` by the failing `commit`. `build_context` checks it under the same lock and returns `Err`.
+- The failing turn's error path emits on the bus only; no notice through the writer.
+- **Eviction is deferred to the end of the turn that failed.** The handle stays in `App::threads` and refuses every operation (`poisoned`). When that turn's cleanup finishes (`run_turn` → status idle → persist), it removes the handle from the map. The next access loads fresh. One handle at a time, one gate, one Writer — the old one is gone before the new one is created. Test 16 includes a concurrent `post_message` during cleanup: it must queue, not start a turn on the poisoned handle.
+
+### 6.5 Bootstrap repair — before `ThreadHandle` exists
+
+In `load_thread`, after parse and **before** `Writer::open` (today the order is open → repair; it becomes repair → `artifacts::ensure` → `wire::ensure` → open). The repair works on the `blocks` vec and a temporary transcript-only writer:
+
+1. Today's branch: last block `!complete` → seal it, write the interrupted notice. Unchanged.
+2. **New branch**: last block is a complete assistant with `stop == tool_calls` and no tool block after it → append placeholder tool blocks (`output: "the service stopped before the tool ran"`, `ok: false`, `attrs.code = "interrupted"`) to the transcript and to `blocks`, then the interrupted notice. Sync.
+3. Both branches: `blocks` is now consistent. `artifacts::ensure` sees the placeholders and writes their manifest items.
+
+### 6.6 `artifacts::ensure` — masking parity
+
+Takes the masker. Manifest items and artifact files are built from **masked** args/output, exactly as `run_tools` does. Existing items are not skipped blindly: if `item.pver != PROJECTION_VERSION` or a stored `preview` contains a secret the current masker knows, the item is rebuilt from the masked transcript block (this is the manifest migration that precedes any wire migration). Test 7 covers a secret in `args` preview, not only in a tool result.
+
+---
+
+## 7. Deleted (against `46e8384`)
+
+`src/context.rs`: `KEEP_RECENT_TOOL_RESULTS`, `Built.level`, `Built.uncovered`, the `assemble()` turn-selection loop, `render()`, `block_tokens`, `group_tokens`, `resolve_open`; the elide/level/shed/reasoning-replay tests. The prefix-identity tests are kept and ported to `build()`.
+
+`src/engine/turn/mod.rs`: `MAX_COMPACT_ROUNDS = 4` → the §4 loop; `uncovered`-driven folding; `level` consumers.
+
+`src/engine/stream.rs:280-282`, `turn/mod.rs:340-342`: `level`/`uncovered` consumers.
+
+`src/engine/turn/calls.rs`: L17-19 comment; `sweep()` stays.
+
+`web/src/lib/types.ts`: `ContextReport` loses `from`, `uncovered`, `level`; gains `window_from`.
+
+---
+
+## 8. Tests
+
+| # | Test | Where |
+|---|------|-------|
+| 1 | Prefix identity on `build()`: K < N, byte-identical prefix, manifest filled in real time. | `context.rs` |
+| 2 | Wire order after 3 parallel calls: `assistant(n) tool(n+1..n+3)`; transcript: assistant end first. | `wire.rs` |
+| 3 | Envelope with real timing: 20 KB args; no item at seal; envelope after `run_tools`. | `wire.rs` |
+| 4 | Failed assistant: `stop=error`, no calls → no line. **`stop=error` with calls → `finish_abandoned` writes assistant + placeholders on the resident handle, before `Outcome::Failed`.** | `turn/tests.rs` |
+| 5 | Cancel after seal: `finish_abandoned` → `assistant → placeholder… → notice`, wire seqs monotonic. | `turn/tests.rs` |
+| 6 | **Bootstrap**: transcript ends with complete assistant with calls, no tools, no notice → `load_thread` writes placeholders + notice, then `artifacts::ensure`, then `wire::ensure` is a no-op on second load. | `threads.rs` |
+| 7 | Masked at birth: secret in tool result **and in args**; `sweep()`, later secret add, and `artifacts::ensure` after a crash leave entries masked. | `turn/tests.rs` |
+| 8 | Chat edits leave wire alone. | `turn/tests.rs` |
+| 9 | Restart: `ensure()` identical, writes nothing. | `threads.rs` |
+| 10 | Crash matrix per §1 table; fault injection at each sync boundary. | `threads.rs`, `transcript.rs` |
+| 11 | Compaction cut: entries after digest byte-identical; `digest_w` persisted and read back after restart; `partition_point` inclusive. | `turn/tests.rs` |
+| 12 | Budget loop: 1.2× budget, 6 turns → one compaction. One huge newest turn → `keep` reaches 0, folds up to newest user, newest turn intact. **Asserts `keep=0` was exercised.** | `turn/tests.rs` |
+| 13 | Tail crosses budget → `over_budget`. | `context.rs` |
+| 14 | Version migration: whole file, atomic rename, `digest_w` recomputed, one warn. | `threads.rs` |
+| 15 | pver dispatch: exhaustive `match`, compile-time. | `wire.rs` |
+| 16 | **Poison, concurrent**: sync error → `Inner.poisoned`; a `post_message` during the same turn's cleanup queues and does not start; after cleanup the handle is evicted; next access reloads through `ensure()`. | `turn/tests.rs` |
+| 17 | **Legacy mid-log fail-closed**: transcript `assistant(calls) → user` with no tools → `load_thread` returns an error naming thread and seq. | `threads.rs` |
+
+---
+
+## 9. Commits
+
+1. `wire.rs`: renderers, `WireCtx`, pver `match`, golden (3, 15).
+2. `Writer`: second file, `wire_seq`, poison, ordered sync. Tests (10 partial).
+3. `commit()` helper; `Inner.wire`/`poisoned`; `ThreadMeta.digest_w`; `wire::ensure` (6.1/6.2/6.3); bootstrap repair (6.5); `artifacts::ensure` masking (6.6). Tests (6, 7, 9, 10, 14, 17).
+4. Completion paths: `append_block`, `stream_step` two branches, `run_tools`, `finish_abandoned` for cancel **and failed**, `stop_outcome(app, h)`. Tests (2, 4, 5, 8).
+5. `build()` reader; delete `render`/`assemble`/levels; compaction loop with `keep=0`; deferred eviction (6.4); `context_report`/web type. Tests (1, 11, 12, 13, 16).
+6. Docs: `docs/wire-log.md`, `AGENTS.md`, comments.
+
+Each commit: `cargo test --bin chat`, `cargo clippy -- -D warnings` clean. Then one code review by kimi-3.1; fix; **deploy only on the operator's explicit approval.**
+
+---
+
+## 10. What changed from v3
+
+| Topic | v3 | v4 |
+|---|---|---|
+| `commit` contract | `entries[i] ↔ blocks[i]` | `new_blocks: &[Block]` + `wire: &[(seq, Option<Msg>)]` — a wire entry may reference a block already on disk |
+| Bootstrap repair | "same placeholder commit" before the handle exists | transcript-only branch in `load_thread`, before `Writer::open`; placeholders get their own seq; then `artifacts::ensure`, `wire::ensure`, open |
+| Exit with calls | cancel + crash only | cancel, **failed**, crash — one `finish_abandoned`; `Stop::Failed` calls it before returning |
+| `digest_w` | "first after" comment vs "last folded" derivation; not persisted | **last folded `w`**, `<=` predicate, **persisted** in `ThreadMeta`, recomputed on migration |
+| `keep=0` | unreachable; `starts[len]` out of bounds | reachable (break sits after the fold); `keep=0` → `starts.last()` |
+| Manifest recovery | raw args/output could re-enter `preview` | `artifacts::ensure` masks; stale `pver` or secret-bearing `preview` → rebuild |
+| Poison eviction | immediate, unsynchronised | handle stays, refuses; evicted at the end of the failing turn's cleanup; concurrent post queues |
+| Legacy mid-log | "append placeholder to tail + re-render" | fail-closed: `load_thread` errors with a diagnostic; not silently worked around |
+| `wire_seq` owner | `Inner` and `Writer` both named | `Writer` only |
