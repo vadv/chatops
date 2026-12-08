@@ -159,14 +159,19 @@ impl App {
         })?;
         if let Some((from, to)) = report.migrated {
             tracing::warn!(thread = %thread_id, from, to, "wire log migrated");
-            // Fresh `w`s: the digest pointer is the `w` of the last folded entry, recomputed
-            // against the new numbering, and persisted before the handle is published.
-            meta.digest_w = wire
-                .iter()
-                .filter(|e| e.seq <= meta.digest_upto)
-                .map(|e| e.w)
-                .max()
-                .unwrap_or(0);
+        }
+        // The digest pointer on the wire is the `w` of the last folded entry. Computed from
+        // the log as it stands now — on first load, after a migration, or after a repair —
+        // so a thread that was compacted before the wire log existed does not send its
+        // digest and then every folded entry again.
+        let digest_w = wire
+            .iter()
+            .filter(|e| e.seq <= meta.digest_upto)
+            .map(|e| e.w)
+            .max()
+            .unwrap_or(0);
+        if digest_w != meta.digest_w {
+            meta.digest_w = digest_w;
             let queue_vec: Vec<Queued> = queue.clone().into_iter().collect();
             self.store.write_thread_state(&meta, &queue_vec).await?;
         }
