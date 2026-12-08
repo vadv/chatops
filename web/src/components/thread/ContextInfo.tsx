@@ -83,9 +83,8 @@ export function ContextBreakdown({ report, thread }: { report: ContextReport | n
   const [folding, setFolding] = useState(false);
   const [folded, setFolded] = useState('');
   if (!report) return;
-  // The fold is the same one the engine runs when the window runs out; asking early is a
-  // choice the operator makes, because a fold loses detail. The numbers below refresh on
-  // their own: the fold appends a notice block, and the last block is what re-reads them.
+  // The same fold the engine runs when the window runs out. The numbers refresh on their own:
+  // a fold appends a notice block, and the last block is what re-reads them.
   async function fold() {
     setFolding(true);
     try {

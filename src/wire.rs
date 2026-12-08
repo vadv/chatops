@@ -613,8 +613,7 @@ where
         repaired_blocks = extra;
         &repaired_blocks
     };
-    // Which placeholder answers which assistant — recorded while they were made, not counted
-    // back out of the tail afterwards.
+    // Each placeholder answers a named assistant, by call id — never by tail position.
     let after_assistant: BTreeMap<u64, Vec<u64>> = follow;
     let placeholder_seqs: std::collections::HashSet<u64> =
         after_assistant.values().flatten().copied().collect();
@@ -636,10 +635,8 @@ where
     // A whole-file render for a version change, or for a legacy repair (the file is
     // being made anyway; the placeholders must be placed, not appended).
     let versioned = existing.iter().any(|l| l.v != WIRE_VERSION);
-    // A block whose entry is missing while a LATER block already has one is a mid-log hole:
-    // appending it now would place the message after entries the model has already been sent,
-    // which breaks assistant/tool pairing. The file is rendered anew instead — the third
-    // logged whole-file rewrite, after a version migration and the legacy unpaired repair.
+    // A missing entry with a later one present is a mid-log hole: appending it now would put a
+    // message after entries already sent, so the file is rendered anew in block order instead.
     let seen: std::collections::HashSet<u64> = existing.iter().map(|l| l.seq).collect();
     let mid_log_hole = blocks
         .iter()
@@ -649,11 +646,8 @@ where
                 .iter()
                 .any(|b| rendered.contains_key(&b.seq) && !seen.contains(&b.seq))
         });
-    // A line this build cannot read is dropped by a whole-file render: the block behind it is
-    // re-rendered from the transcript, which is the truth, so nothing leaves the request — only
-    // a projection this build does not know is replaced by one it does. The suffix path is
-    // stricter (the same line fails the load), because there the line has no block to go back to.
-    // The difference is deliberate, and it says so: "why did this entry change shape" has an answer.
+    // A whole-file render replaces entries this build cannot read with a fresh render of the
+    // block behind them. The suffix path below is stricter: there a line has no block to go back to.
     for l in existing.iter().filter(|l| parse_msg(&l.msg).is_none()) {
         tracing::error!(
             file = %path.display(),
@@ -714,9 +708,8 @@ where
 
     // Suffix repair: append what is missing, in block order. Orphans are left alone.
     //
-    // A line this build cannot read is not a line to drop: the model would answer without that
-    // turn and every entry after it would shift, with nothing on screen to show for it. `read`
-    // already refuses a line that is not JSON; this is the role-and-shape half of the same rule.
+    // Dropping such a line here would answer the model one turn short and shift every entry after
+    // it. `read` already refuses a line that is not JSON; this is the role-and-shape half of that.
     let mut entries: Vec<WireEntry> = Vec::with_capacity(existing.len());
     for l in &existing {
         let Some(m) = parse_msg(&l.msg) else {
@@ -1018,8 +1011,8 @@ mod ensure_tests {
 
     #[tokio::test]
     async fn an_entry_this_build_cannot_read_refuses_the_load() {
-        // The shape this build does not recognise used to be dropped by `filter_map`: the model
-        // answered without that turn and nothing said so.
+        // A stored line this build cannot read fails the load; skipping it would silently cost
+        // the model a turn.
         let (_d, p) = tmp().await;
         let first_only = vec![user(1)];
         let (written, _) = ensure(&p, &first_only, render).await.unwrap();
@@ -1043,6 +1036,49 @@ mod ensure_tests {
             .to_string();
         assert!(err.contains("w2"), "{err}");
         assert!(err.contains("block 2"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_migration_replaces_an_entry_this_build_cannot_read() {
+        // The suffix path refuses such a line. A whole-file render replaces it from the block
+        // behind it — that is where the content lives, so nothing leaves the request.
+        let (_d, p) = tmp().await;
+        let line = json!({
+            "w": 1,
+            "seq": 1,
+            "v": WIRE_VERSION - 1,
+            "msg": { "role": "banana" }
+        });
+        tokio::fs::write(&p, format!("{line}\n")).await.unwrap();
+
+        let blocks = vec![user(1), user(2)];
+        let (entries, _) = ensure(&p, &blocks, render).await.unwrap();
+        assert_eq!(entries.len(), 2, "both blocks reach the request");
+        assert!(matches!(entries[0].msg, Msg::User(_)));
+        let text = tokio::fs::read_to_string(&p).await.unwrap();
+        assert!(
+            !text.contains("banana"),
+            "the unreadable projection is gone"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_hole_render_keeps_the_blocks_behind_unreadable_entries() {
+        let (_d, p) = tmp().await;
+        // Entries for blocks 1 and 4, and 4 is one this build cannot read; 2 and 3 are missing.
+        let text = format!(
+            "{}\n{}\n",
+            json!({ "w": 1, "seq": 1, "v": WIRE_VERSION, "msg": { "role": "user", "content": "u1" } }),
+            json!({ "w": 2, "seq": 4, "v": WIRE_VERSION, "msg": { "role": "banana" } })
+        );
+        tokio::fs::write(&p, text).await.unwrap();
+
+        let blocks = vec![user(1), user(2), user(3), user(4)];
+        let (entries, _) = ensure(&p, &blocks, render).await.unwrap();
+        let seqs: Vec<u64> = entries.iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, vec![1, 2, 3, 4], "rendered anew in block order");
+        let ws: Vec<u64> = entries.iter().map(|e| e.w).collect();
+        assert!(ws.windows(2).all(|x| x[0] < x[1]), "w increases: {ws:?}");
     }
 
     #[tokio::test]

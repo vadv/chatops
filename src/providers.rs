@@ -195,10 +195,6 @@ impl ProviderConfig {
         self.providers.iter().find(|p| p.base_url == base_url)
     }
 
-    // There is no `default_provider()` any more: nothing in the execution path asks the config's
-    // preference, and a method that only the new-thread form could use invites someone to call
-    // it from a turn. `ProviderConfig::default` is read once, at creation.
-
     /// Which provider answers a thread: exactly the one its `ThreadMeta.provider` names.
     /// No default, no fallback. A name that is gone is an error the operator fixes; asking
     /// a different server on their behalf is how a thread ends up answering from somewhere

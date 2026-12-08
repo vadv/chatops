@@ -636,6 +636,46 @@ mod tests {
         assert!(said.contains("small"), "{said}");
     }
 
+    /// A turn has to prove which server it asked, not only `resolve` it. The model a reply
+    /// carries is the one the request was made with.
+    #[tokio::test]
+    async fn a_turn_is_answered_by_the_provider_its_thread_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::for_tests(dir.path()).await;
+        let chat = app
+            .store
+            .create_chat_with("Ops", "default", crate::store::MODE_PLAN, vec![])
+            .await
+            .unwrap();
+        let mut providers = app.providers().await;
+        providers
+            .providers
+            .push(provider("second", "mock", "model-of-second"));
+        app.save_providers(providers).await.unwrap();
+
+        let h = app.create_thread(&chat.id, None).await.unwrap();
+        app.patch_thread(&h, None, None, Some("second".into()))
+            .await
+            .unwrap();
+        app.post_message(&h, "hello".into()).await.unwrap();
+        assert!(wait_until(Duration::from_secs(30), || answered(&h, 1)).await);
+
+        let blocks = h.blocks();
+        let model = blocks
+            .iter()
+            .rev()
+            .find_map(|b| {
+                (b.kind == crate::transcript::Kind::Assistant)
+                    .then(|| b.attrs.get("model").and_then(|v| v.as_str()))
+                    .flatten()
+            })
+            .expect("an assistant reply in the transcript");
+        assert_eq!(
+            model, "model-of-second",
+            "the thread was answered by the provider it names, not by the service's preference"
+        );
+    }
+
     /// What a thread naming its own server is for: when that name stops existing, the turn
     /// stops. A reply from another configured server would look exactly like a normal answer,
     /// which is the failure nobody notices.

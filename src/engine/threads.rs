@@ -66,11 +66,8 @@ impl App {
                 pending = Some(cut);
             }
         }
-        // A sealed assistant at the tail whose calls have no result. The recorded stop reason is
-        // deliberately not part of the test: a provider that finished with `stop` or `length`
-        // after emitting tool calls leaves exactly the same unpaired transcript, and the wire
-        // log would render an assistant with calls nobody answered — which the provider then
-        // refuses. The missing result is the problem, whatever caused it.
+        // A sealed assistant whose calls have no result is repaired whatever its recorded stop
+        // reason says: the missing result is what makes the request unsendable.
         if pending.is_none()
             && let Some(last) = blocks.last()
             && last.kind == Kind::Assistant
@@ -586,8 +583,8 @@ impl App {
         }
         if let Some(provider) = provider {
             let wanted = provider.trim();
-            // A thread always names exactly one provider. An empty patch used to mean "follow
-            // the service default again"; nothing follows a default any more, so it is refused.
+            // A thread names exactly one provider, so "no provider" is not a choice an operator
+            // can make by clearing the field.
             if wanted.is_empty() {
                 return Err(AppError::bad_request(
                     "a thread must name one provider; pick one for it in the composer",

@@ -124,8 +124,7 @@ async fn dev_check(
         .await?;
     println!("chat      {}", chat.id);
 
-    // Everything past the throwaway chat has to leave that chat removed, so the run itself is
-    // one block and the chat goes away whatever that block returned.
+    // The throwaway chat goes away whatever the run below returned.
     let outcome: Result<(), Box<dyn std::error::Error>> = async {
         let h = app
             .create_thread(&chat.id, Some("dev-check".into()))
@@ -162,9 +161,8 @@ async fn dev_check(
         println!("sending   one message to this thread's provider…");
         app.post_message(&h, "Answer with the single word: ok".into())
             .await?;
-        // The turn starts in a spawned task, so its status is still `idle` at the moment
-        // `post_message` returns: waiting for `idle` alone can finish before a request to the
-        // provider was ever made.
+        // The turn starts in a spawned task: its status is still idle here, so wait for it to be
+        // seen running before waiting for it to end.
         let mut started = false;
         for _ in 0..600 {
             let status = h.status();

@@ -13,9 +13,9 @@ use serde_json::{Value, json};
 
 use crate::{
     engine::{App, Posted, ThreadHandle, compact_now, context_report},
-    error::{ApiResult, AppError},
+    error::ApiResult,
     ids,
-    store::{IDLE, ThreadMeta},
+    store::ThreadMeta,
     transcript::{Block, Kind},
 };
 
@@ -204,16 +204,12 @@ pub async fn context(
 }
 
 /// Fold the oldest turns into the digest now, instead of waiting for the window to run out.
-/// Only while the thread is idle: a fold moves the digest pointer, and a running turn is
-/// reading it — the same reason two turns of one thread never run at once.
+/// Refused with 409 while a turn of this thread is running.
 pub async fn compact(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let h = app.thread(&id).await?;
-    if h.status() != IDLE {
-        return Err(AppError::conflict("thread is running; stop it first"));
-    }
     Ok(Json(compact_now(&app, &h).await?))
 }
 

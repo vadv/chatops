@@ -1475,3 +1475,125 @@ async fn the_compact_context_tool_folds_at_the_step_boundary() {
         );
     }
 }
+
+/// A sealed assistant whose calls were never answered is repaired on load whatever its recorded
+/// `stop_reason` says: a provider that finished with `stop` or `length` after emitting calls
+/// leaves exactly the same unpaired transcript.
+#[tokio::test]
+async fn a_tail_assistant_with_open_calls_is_repaired_on_load_whatever_its_stop_reason() {
+    for reason in ["tool_calls", "stop", "length"] {
+        let dir = tempfile::tempdir().unwrap();
+        let thread_id = {
+            let app = App::for_tests(dir.path()).await;
+            let chat = app
+                .store
+                .create_chat_with("Ops", "default", crate::store::MODE_ACT, vec![])
+                .await
+                .unwrap();
+            let h = app.create_thread(&chat.id, None).await.unwrap();
+            let masker = app.masker(&chat.id).await;
+            let manifest = crate::artifacts::Manifest::fresh();
+            let ctx = crate::wire::WireCtx {
+                thread_id: &chat.id,
+                artifacts: &manifest,
+            };
+
+            let ask = Block::user(1, ids::now_rfc3339(), "deploy it");
+            deliver::commit(
+                &h,
+                std::slice::from_ref(&ask),
+                &[(1, Some(crate::wire::user(&ask, &masker)))],
+            )
+            .await
+            .unwrap();
+
+            let mut reply = Block::assistant(2, ids::now_rfc3339(), "mock");
+            reply.complete = true;
+            reply.parts.push(transcript::Part {
+                kind: transcript::PartKind::Tool,
+                text: "{}".into(),
+                call: Some(transcript::Call {
+                    id: "c1".into(),
+                    name: "memory_list".into(),
+                }),
+                ms: None,
+            });
+            reply.attrs.insert("stop".into(), json!(reason));
+            // The block goes out the way `stream_step` writes one: a call is a part, and the
+            // stop reason rides on the end marker.
+            {
+                let mut w = h.writer.lock().await;
+                w.begin(&reply);
+                w.part_begin("call", Some(&json!({ "id": "c1", "name": "memory_list" })));
+                w.push("{}");
+                w.part_end("call", None);
+                w.end(Some(&json!({ "stop": reason })));
+                w.sync().await.unwrap();
+            }
+            let entry = crate::wire::assistant(&reply, &masker, &ctx);
+            deliver::commit(&h, &[], &[(2, entry)]).await.unwrap();
+            h.persist(&app.store).await;
+            h.id.clone()
+        };
+
+        let app = App::for_tests(dir.path()).await;
+        let h = app.thread(&thread_id).await.unwrap();
+        let blocks = h.blocks();
+        assert!(
+            blocks
+                .iter()
+                .any(|b| { b.kind == Kind::Tool && b.call.as_ref().is_some_and(|c| c.id == "c1") }),
+            "{reason}: the open call got no placeholder: {:?}",
+            blocks
+                .iter()
+                .map(|b| (&b.kind, b.text.as_str()))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            blocks.iter().any(|b| {
+                b.kind == Kind::System
+                    && b.attrs.get("code").and_then(|v| v.as_str()) == Some("interrupted")
+            }),
+            "{reason}: no interrupted notice"
+        );
+    }
+}
+
+/// A fold writes a notice and moves the digest pointer, so it never runs while a turn of that
+/// thread holds it. Without the gate a fold requested at this moment would land between an
+/// assistant and its own tool results.
+#[tokio::test]
+async fn a_fold_is_refused_while_the_thread_is_answering() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests(dir.path()).await;
+    let chat = app
+        .store
+        .create_chat_with("Ops", "default", crate::store::MODE_ACT, vec![])
+        .await
+        .unwrap();
+    let h = app.create_thread(&chat.id, None).await.unwrap();
+    // Enough whole turns behind the running one that "nothing to fold" cannot be the answer.
+    for i in 0..4 {
+        app.post_message(&h, format!("Check disk on prod-{i} and say what you saw"))
+            .await
+            .unwrap();
+        assert!(wait_until(Duration::from_secs(30), || answered(&h, i + 1)).await);
+    }
+
+    app.post_message(&h, "long running please".into())
+        .await
+        .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(30), || h
+            .blocks()
+            .iter()
+            .any(|b| b.kind == Kind::Assistant && !b.complete))
+        .await,
+        "the mock never went long-running"
+    );
+
+    let err = compact_now(&app, &h).await.unwrap_err();
+    assert!(err.message.contains("thread is running"), "{err}");
+    assert_eq!(h.meta().digest_upto, 0, "the digest pointer did not move");
+    app.stop(&h);
+}

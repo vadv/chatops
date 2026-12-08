@@ -3,7 +3,7 @@
 //! folds the oldest turns into the digest. The file is the truth; the events are a view.
 
 use super::*;
-use compact::compact;
+use compact::{compact, fold_requested};
 use stream::{Stop, stream_step};
 
 pub(crate) fn kick(app: Arc<App>, h: Arc<ThreadHandle>) {
@@ -182,11 +182,10 @@ async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &Cancellation
         }
         first = false;
 
-        // `compact_context` asked for this. The fold belongs here, at a step boundary: it moves
-        // the digest pointer and writes a notice, and the wire log has to keep each assistant
-        // directly followed by its own tool entries.
+        // `compact_context` asked for this: a fold moves the digest pointer and writes a notice,
+        // so it belongs at a step boundary, never between an assistant and its results.
         let fold = std::mem::take(&mut h.lock().compact_requested);
-        if fold && let Err(e) = compact_now(app, h).await {
+        if fold && let Err(e) = fold_requested(app, h).await {
             tracing::warn!(thread = %h.id, error = %e.message, "the requested fold did not happen");
         }
 

@@ -162,17 +162,14 @@ pub struct ThreadMeta {
     /// the next turn starts, so it cannot survive the operator's answer into a later turn.
     #[serde(default)]
     pub waiting_for_user: Option<PendingQuestion>,
-    /// Which named provider this thread talks to — the only one its turns ask. Empty means
-    /// "nobody chose yet", which refuses a turn instead of asking the service default. A state
-    /// file written before this was a plain string reads as empty; the thread then says so on
-    /// its first turn, and nothing rewrites it behind the operator's back.
+    /// The one provider this thread's turns ask. Empty means nobody chose yet, which refuses a
+    /// turn rather than asking the service's preference.
     #[serde(default, deserialize_with = "stored_provider")]
     pub provider: String,
 }
 
-/// A state file written while `provider` was an `Option` holds `"provider": null`. That reads as
-/// "nobody chose yet" — the thread refuses its first turn and says why — instead of failing the
-/// load, which would lock the operator out of a thread they were using yesterday.
+/// Older state files hold `"provider": null`, which also means "nobody chose yet". Reading it as
+/// empty keeps the thread loadable: the refusal belongs to its turn, not to opening the file.
 fn stored_provider<'de, D>(d: D) -> Result<String, D::Error>
 where
     D: serde::Deserializer<'de>,

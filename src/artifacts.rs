@@ -220,10 +220,22 @@ pub fn pretty_args(raw: &str) -> String {
     }
 }
 
-/// An artifact file that is really a file. `try_exists` alone would let a directory stand in
-/// for one, and the reader would fail on it later.
+/// An artifact file that is really a file: a directory would pass for one and fail the reader.
 async fn artifact_file(path: &Path) -> bool {
     tokio::fs::metadata(path).await.is_ok_and(|m| m.is_file())
+}
+
+/// Write one artifact file: these paths are ours alone, so anything else wearing the name is in
+/// the way. A failed write is said out loud, because `artifact_read` will not find the file.
+async fn write_artifact(path: &Path, bytes: &[u8]) {
+    if let Ok(meta) = tokio::fs::metadata(path).await
+        && !meta.is_file()
+    {
+        let _ = tokio::fs::remove_dir_all(path).await;
+    }
+    if let Err(e) = crate::store::atomic_write(path, bytes).await {
+        tracing::error!(file = %path.display(), error = %e, "the artifact could not be written");
+    }
 }
 
 /// Rebuild or repair the artifact manifest and files from the transcript.
@@ -288,11 +300,8 @@ pub async fn ensure(
             .items
             .get(&seq)
             .filter(|i| i.pver == PROJECTION_VERSION);
-        // shortcut: an up-to-date entry is trusted, so only its files' presence is asked; a full
-        // read-and-compare of every artifact on every load re-reads the whole thread's history on
-        // every message. What that gives up: an artifact file edited by hand or by a stray
-        // `workspace_write` is not noticed while its entry stays current. The transcript and the
-        // mask stay the truth — an artifact is only the projection of them.
+        // shortcut: an up-to-date entry is trusted, so only its files' presence is asked. An
+        // artifact edited behind our back stays stale until `PROJECTION_VERSION` changes.
         let files_present = match current {
             Some(_) => artifact_file(&rf).await && artifact_file(&cf).await,
             None => false,
@@ -312,15 +321,11 @@ pub async fn ensure(
         if let Some(parent) = cf.parent() {
             let _ = tokio::fs::create_dir_all(parent).await;
         }
-        let _ = crate::store::atomic_write(&cf, pretty_args(&args_text).as_bytes())
-            .await
-            .ok();
+        write_artifact(&cf, pretty_args(&args_text).as_bytes()).await;
         if let Some(parent) = rf.parent() {
             let _ = tokio::fs::create_dir_all(parent).await;
         }
-        let _ = crate::store::atomic_write(&rf, output.as_bytes())
-            .await
-            .ok();
+        write_artifact(&rf, output.as_bytes()).await;
 
         let item = make_item(&call.name, &call.id, ok, ms, &args_text, &output);
         manifest.items.insert(seq, item);
@@ -561,6 +566,60 @@ mod tests {
         assert_eq!(
             small_out,
             "[r200 · workspace_write · ok]\nmemory/plan.md · 42 B written"
+        );
+    }
+
+    /// One call with a result, as `run_tools` leaves them.
+    fn tool_blocks() -> Vec<crate::transcript::Block> {
+        use crate::transcript::{Block, Call, Part, PartKind};
+        let call = Call {
+            id: "c1".into(),
+            name: "bash".into(),
+        };
+        let mut a = Block::assistant(2, "2026-01-01T00:00:00Z", "mock");
+        a.complete = true;
+        a.parts.push(Part {
+            kind: PartKind::Tool,
+            text: "{\"command\":\"ls\"}".into(),
+            call: Some(call.clone()),
+            ms: None,
+        });
+        let mut t = Block::tool(3, "2026-01-01T00:00:01Z", call);
+        t.complete = true;
+        t.output = "file one\nfile two\n".into();
+        t.attrs.insert("ok".into(), serde_json::json!(true));
+        vec![Block::user(1, "2026-01-01T00:00:00Z", "list"), a, t]
+    }
+
+    /// The current-entry fast path asks only whether the two files are there — so it still has
+    /// to rebuild when one is gone, or when something that is not a file holds the name.
+    #[tokio::test]
+    async fn a_current_entry_rebuilds_a_missing_or_wrong_kind_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::new(dir.path().to_path_buf());
+        store.init().await.unwrap();
+        let masker = crate::secrets::Masker::default();
+        let root = store.chat_dir("c").join("artifacts");
+        let blocks = tool_blocks();
+
+        let first = ensure(&store, "c", "t", &blocks, &masker).await;
+        let seq = *first.items.keys().next().expect("one item");
+        assert!(result_file(&root, "t", seq).is_file());
+
+        std::fs::remove_file(result_file(&root, "t", seq)).unwrap();
+        ensure(&store, "c", "t", &blocks, &masker).await;
+        assert!(
+            result_file(&root, "t", seq).is_file(),
+            "a missing artifact is rebuilt"
+        );
+
+        // Something else wearing the file's name is not the file.
+        std::fs::remove_file(result_file(&root, "t", seq)).unwrap();
+        std::fs::create_dir(result_file(&root, "t", seq)).unwrap();
+        ensure(&store, "c", "t", &blocks, &masker).await;
+        assert!(
+            result_file(&root, "t", seq).is_file(),
+            "a directory must not pass for an artifact"
         );
     }
 }

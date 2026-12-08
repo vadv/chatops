@@ -74,9 +74,8 @@ impl ThreadHandle {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Ask the thread to fold its oldest turns into the digest. Nothing is folded here: the
-    /// running turn does it at its next step boundary, where the wire log sits between turns.
-    /// A fold the turn never reached (cancelled, failed) is done by the next turn instead.
+    /// Ask for a fold. Nothing is folded here: the running turn does it at its next step
+    /// boundary, and a fold it never reached is done by the next turn.
     pub fn request_compaction(&self) {
         self.lock().compact_requested = true;
     }

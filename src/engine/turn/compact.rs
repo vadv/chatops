@@ -97,14 +97,25 @@ pub async fn compact(
     Ok(())
 }
 
-/// Fold the oldest turns into the digest on request: the operator's button and the model's
-/// `compact_context` tool. The same policy as the automatic fold — the newest `COMPACT_KEEP`
-/// turns stay verbatim — the same slices, the same persistence after every slice.
-///
-/// Whether a busy thread may be folded while its turn runs is the caller's decision, not this
-/// function's: a fold writes the wire log too, so a mid-turn caller has to run it at a step
-/// boundary rather than between an assistant and its tool results.
+/// Fold the oldest turns into the digest because the operator asked. A fold writes a notice and
+/// moves the digest pointer, so it runs with the thread's turn gate held: a turn running or
+/// starting would put those entries between an assistant and its results.
 pub async fn compact_now(
+    app: &Arc<App>,
+    h: &Arc<ThreadHandle>,
+) -> Result<serde_json::Value, AppError> {
+    // Held for the fold, and never waited for: a turn owns the gate, so taking it here is what
+    // keeps a turn started a moment ago from writing under us. Waiting instead would park the
+    // request until that turn ended.
+    let Ok(_turn) = h.gate.try_lock() else {
+        return Err(AppError::conflict("thread is running; stop it first"));
+    };
+    fold_requested(app, h).await
+}
+
+/// The fold a thread asked for, from inside its own turn or from [`compact_now`]. Keeps the
+/// newest `COMPACT_KEEP` turns verbatim, as the automatic fold does.
+pub(super) async fn fold_requested(
     app: &Arc<App>,
     h: &Arc<ThreadHandle>,
 ) -> Result<serde_json::Value, AppError> {
