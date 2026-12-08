@@ -1,7 +1,31 @@
 // Thin fetch wrapper: every call carries the access key; a 401 raises a global event
 // so the UI can ask for one.
 
-import type { Block, Bootstrap, BrowserPushSubscription, ChatDetail, ChatMeta, ContextReport, Delivery, DryRun, FoldReport, Job, JobInput, NotificationEventSettings, Prompt, PromptMeta, ProviderConfig, ProviderRow, PushConfig, ScheduleInfo, StorageReport, ThreadMeta, ThreadPage, ToolPolicy, WorkspaceEntry } from './types';
+import type {
+  Block,
+  Bootstrap,
+  BrowserPushSubscription,
+  ChatDetail,
+  ChatMeta,
+  ContextReport,
+  Delivery,
+  DryRun,
+  FoldReport,
+  Job,
+  JobInput,
+  NotificationEventSettings,
+  Prompt,
+  PromptMeta,
+  ProviderConfig,
+  ProviderRow,
+  PushConfig,
+  ScheduleInfo,
+  StorageReport,
+  ThreadMeta,
+  ThreadPage,
+  ToolPolicy,
+  WorkspaceEntry,
+} from './types';
 import type { Container, EngineStatus, SearchResults, SecretKind, SecretMeta, SecretsStatus, ShellInfo } from './types';
 
 const KEY = 'chat.key';

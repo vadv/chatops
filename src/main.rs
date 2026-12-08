@@ -124,57 +124,76 @@ async fn dev_check(
         .await?;
     println!("chat      {}", chat.id);
 
-    let h = app
-        .create_thread(&chat.id, Some("dev-check".into()))
-        .await?;
-    println!("thread    {}", h.id);
-    let shown = |name: String| {
-        if name.is_empty() {
-            "(none chosen)".to_string()
-        } else {
-            name
+    // Everything past the throwaway chat has to leave that chat removed, so the run itself is
+    // one block and the chat goes away whatever that block returned.
+    let outcome: Result<(), Box<dyn std::error::Error>> = async {
+        let h = app
+            .create_thread(&chat.id, Some("dev-check".into()))
+            .await?;
+        println!("thread    {}", h.id);
+        let shown = |name: String| {
+            if name.is_empty() {
+                "(none chosen)".to_string()
+            } else {
+                name
+            }
+        };
+        println!("provider  {}", shown(h.meta().provider.clone()));
+
+        if let Some(name) = &cfg.dev_check_provider {
+            app.patch_thread(&h, None, None, Some(name.clone())).await?;
+            println!(
+                "provider  {} (after the change)",
+                shown(h.meta().provider.clone())
+            );
         }
-    };
-    println!("provider  {}", shown(h.meta().provider.clone()));
 
-    if let Some(name) = &cfg.dev_check_provider {
-        app.patch_thread(&h, None, None, Some(name.clone())).await?;
-        println!(
-            "provider  {} (after the change)",
-            shown(h.meta().provider.clone())
-        );
-    }
-
-    match engine::context_report(&app, &h.id).await {
-        Ok(report) => println!(
-            "budget    {}",
-            serde_json::to_string(&report)?
-                .chars()
-                .take(400)
-                .collect::<String>()
-        ),
-        Err(e) => println!("budget    refused: {}", e.message),
-    }
-
-    println!("sending   one message to this thread's provider…");
-    app.post_message(&h, "Answer with the single word: ok".into())
-        .await?;
-    for _ in 0..600 {
-        if h.status() == store::IDLE {
-            break;
+        match engine::context_report(&app, &h.id).await {
+            Ok(report) => println!(
+                "budget    {}",
+                serde_json::to_string(&report)?
+                    .chars()
+                    .take(400)
+                    .collect::<String>()
+            ),
+            Err(e) => println!("budget    refused: {}", e.message),
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    for b in h.blocks() {
-        if b.kind == transcript::Kind::Assistant && !b.text.is_empty() {
-            println!("assistant {}", b.text.trim());
-        } else if b.kind == transcript::Kind::System && b.attrs.contains_key("code") {
-            println!("notice    {}", b.text.trim());
-        }
-    }
 
-    app.delete_thread(h).await?;
+        println!("sending   one message to this thread's provider…");
+        app.post_message(&h, "Answer with the single word: ok".into())
+            .await?;
+        // The turn starts in a spawned task, so its status is still `idle` at the moment
+        // `post_message` returns: waiting for `idle` alone can finish before a request to the
+        // provider was ever made.
+        let mut started = false;
+        for _ in 0..600 {
+            let status = h.status();
+            started |= status != store::IDLE;
+            if started && status == store::IDLE {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        let mut answered = false;
+        for b in h.blocks() {
+            if b.kind == transcript::Kind::Assistant && !b.text.is_empty() {
+                println!("assistant {}", b.text.trim());
+                answered = true;
+            } else if b.kind == transcript::Kind::System && b.attrs.contains_key("code") {
+                println!("notice    {}", b.text.trim());
+            }
+        }
+        // A check that prints a refusal and exits 0 is not a check.
+        if !answered {
+            return Err("the thread answered nothing: its provider gave no reply".into());
+        }
+        Ok(())
+    }
+    .await;
+
+    // The chat takes its threads with it.
     app.delete_chat(&chat.id).await?;
     println!("cleaned   the throwaway chat is gone");
-    Ok(())
+    outcome
 }

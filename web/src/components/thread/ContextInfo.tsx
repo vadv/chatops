@@ -79,13 +79,7 @@ export function ContextRing({ report }: { report: ContextReport | null }) {
 }
 
 /** The numbers behind the ring: the share, the bar, and which pieces of the prompt take the room. */
-export function ContextBreakdown({
-  report,
-  thread,
-}: {
-  report: ContextReport | null;
-  thread: string;
-}) {
+export function ContextBreakdown({ report, thread }: { report: ContextReport | null; thread: string }) {
   const [folding, setFolding] = useState(false);
   const [folded, setFolded] = useState('');
   if (!report) return;

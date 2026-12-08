@@ -220,6 +220,12 @@ pub fn pretty_args(raw: &str) -> String {
     }
 }
 
+/// An artifact file that is really a file. `try_exists` alone would let a directory stand in
+/// for one, and the reader would fail on it later.
+async fn artifact_file(path: &Path) -> bool {
+    tokio::fs::metadata(path).await.is_ok_and(|m| m.is_file())
+}
+
 /// Rebuild or repair the artifact manifest and files from the transcript.
 ///
 /// Idempotent: existing files and manifest entries are left alone.  A crash between
@@ -275,22 +281,20 @@ pub async fn ensure(
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0);
 
-        // Complete, current version, and the files hold what the transcript holds: skip.
-        // A stale version or a file that drifted from the transcript is rebuilt from the
-        // masked block — the one path by which an older raw artifact is replaced.
+        // Complete and of the current projection version: skip. A stale version, or a file that
+        // is not there at all, is rebuilt from the masked block — the one path by which an older
+        // raw artifact is replaced.
         let current = manifest
             .items
             .get(&seq)
             .filter(|i| i.pver == PROJECTION_VERSION);
-        // shortcut: an up-to-date entry is trusted, so only its files' existence is asked. A
-        // full read-and-compare of every artifact on every load re-reads the whole thread's
-        // history on every message; content drift is caught when the entry is missing or its
-        // pver changed, which is where a drift would have come from.
+        // shortcut: an up-to-date entry is trusted, so only its files' presence is asked; a full
+        // read-and-compare of every artifact on every load re-reads the whole thread's history on
+        // every message. What that gives up: an artifact file edited by hand or by a stray
+        // `workspace_write` is not noticed while its entry stays current. The transcript and the
+        // mask stay the truth — an artifact is only the projection of them.
         let files_present = match current {
-            Some(_) => {
-                tokio::fs::try_exists(&rf).await.unwrap_or(false)
-                    && tokio::fs::try_exists(&cf).await.unwrap_or(false)
-            }
+            Some(_) => artifact_file(&rf).await && artifact_file(&cf).await,
             None => false,
         };
         // A preview written before a secret was known may hold it. Skip only when the

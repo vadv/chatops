@@ -9,7 +9,7 @@ Supersedes v1–v3. This edition is the implementation contract; no further spec
 
 `wire_seq: AtomicU64` lives on `Writer` (single owner; loaded from the file's last `w` at open, else 0). `Writer::wire(seq, &Msg)` does `fetch_add(1)` and appends. Strictly increasing, append-only by construction. Transcript `seq` is correlation only.
 
-Two logged whole-file exceptions: version migration (§6.2) and legacy mid-log repair (§6.3). Neither reorders an existing line in steady state.
+Three logged whole-file renders: a version migration (§6.2), a legacy unpaired assistant whose placeholders are being written (§6.3), and a mid-log hole — a block with no entry while a later block has one (§6.3.1). Each keeps the prefix it did not touch byte-identical; none reorders an existing line in steady state.
 
 ---
 
@@ -171,9 +171,15 @@ After the bootstrap repair (6.5) and `artifacts::ensure` (6.6), before `Writer::
 
 If any line has `v != WIRE_VERSION`: render every transcript block **in block order** into a temp file, fsync, atomic rename, log once. Recompute and persist `digest_w`. Then 6.1.
 
-### 6.3 Legacy mid-log repair — fail-closed
+### 6.3 Legacy unpaired repair — placeholders, then a whole-file render
 
-A pre-PR transcript may hold `assistant(calls) → user/notice` with no tool blocks. Append cannot fix pairing. **Decision: do not repair it.** `wire::ensure` detects it (assistant with calls, no tool entry before the next user entry) and returns an error; `load_thread` fails with a diagnostic naming the thread and seq. The operator deletes the thread or restarts it. This is the only state we refuse to load; it can only exist for threads that were mid-turn at the moment of a pre-PR crash. Logged as `error`, not silently worked around.
+A pre-PR transcript may hold `assistant(calls) → user/notice` with no tool blocks. Append cannot fix that pairing, so `find_unpaired` finds every such assistant, `wire::ensure` writes a placeholder tool block per open call — placed **after its own assistant** in the render, mapped by `call.id`, never counted out of the tail — and the file is rendered anew in block order. The state that is *not* tolerated is a mid-log hole in a log that already has entries after it: §6.3.1.
+
+A tail assistant sealed with open calls and no result is repaired by `load_thread` whatever its `stop_reason` says: the seal is the fact, the reason field is a hint.
+
+### 6.3.1 Mid-log hole — a whole-file render, not an append
+
+`wire::ensure` compares blocks against the entries present. If some block has no entry while a **later** block does, appending the missing entry now would put a message after entries the model has already been sent, which breaks assistant/tool pairing. The file is rendered anew instead, in block order, with fresh `w`s; `digest_w` is recomputed. The prefix before the hole is unchanged by construction, because the render reproduces it from the same blocks and manifest.
 
 ### 6.4 Poison, fail-closed, serialised
 
@@ -187,12 +193,12 @@ A pre-PR transcript may hold `assistant(calls) → user/notice` with no tool blo
 In `load_thread`, after parse and **before** `Writer::open` (today the order is open → repair; it becomes repair → `artifacts::ensure` → `wire::ensure` → open). The repair works on the `blocks` vec and a temporary transcript-only writer:
 
 1. Today's branch: last block `!complete` → seal it, write the interrupted notice. Unchanged.
-2. **New branch**: last block is a complete assistant with `stop == tool_calls` and no tool block after it → append placeholder tool blocks (`output: "the service stopped before the tool ran"`, `ok: false`, `attrs.code = "interrupted"`) to the transcript and to `blocks`, then the interrupted notice. Sync.
+2. **New branch**: last block is a complete assistant with open calls and no tool block after it, whatever `stop_reason` → append placeholder tool blocks (`output: "the service stopped before the tool ran"`, `ok: false`, `attrs.code = "interrupted"`) to the transcript and to `blocks`, then the interrupted notice. Sync.
 3. Both branches: `blocks` is now consistent. `artifacts::ensure` sees the placeholders and writes their manifest items.
 
 ### 6.6 `artifacts::ensure` — masking parity
 
-Takes the masker. Manifest items and artifact files are built from **masked** args/output, exactly as `run_tools` does. Existing items are not skipped blindly: if `item.pver != PROJECTION_VERSION` or a stored `preview` contains a secret the current masker knows, the item is rebuilt from the masked transcript block (this is the manifest migration that precedes any wire migration). Test 7 covers a secret in `args` preview, not only in a tool result.
+Takes the masker. Manifest items and artifact files are built from **masked** args/output, exactly as `run_tools` does. Existing items are not skipped blindly: if `item.pver != PROJECTION_VERSION` or a stored `preview` contains a secret the current masker knows, the item is rebuilt from the masked transcript block (this is the manifest migration that precedes any wire migration). While `item.pver == PROJECTION_VERSION` and the previews are already clean, only the **presence** of the two files is asked (`metadata().is_file()`) — not their content: a full read-and-compare on every `load_thread` re-reads the whole thread's history on every message. What that gives up: an artifact file edited by hand or by a stray `workspace_write` keeps the stale projection until `PROJECTION_VERSION` changes or its entry disappears. Test 7 covers a secret in `args` preview, not only in a tool result.
 
 ---
 

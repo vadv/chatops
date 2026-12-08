@@ -649,6 +649,20 @@ where
                 .iter()
                 .any(|b| rendered.contains_key(&b.seq) && !seen.contains(&b.seq))
         });
+    // A line this build cannot read is dropped by a whole-file render: the block behind it is
+    // re-rendered from the transcript, which is the truth, so nothing leaves the request — only
+    // a projection this build does not know is replaced by one it does. The suffix path is
+    // stricter (the same line fails the load), because there the line has no block to go back to.
+    // The difference is deliberate, and it says so: "why did this entry change shape" has an answer.
+    for l in existing.iter().filter(|l| parse_msg(&l.msg).is_none()) {
+        tracing::error!(
+            file = %path.display(),
+            w = l.w,
+            block = l.seq,
+            "wire log: a whole-file render replaces an entry this build cannot read"
+        );
+    }
+
     if versioned || !unpaired.is_empty() || mid_log_hole {
         // The one whole-file rewrite. Every block is rendered in block order with fresh `w`s.
         let old = existing.first().map(|l| l.v).unwrap_or(0);
