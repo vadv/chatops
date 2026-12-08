@@ -31,6 +31,7 @@ import { threadSignal, type Seen } from '../lib/signals';
 import { threadsOf, useStoreState, type State } from '../lib/store';
 import type { ChatMeta, ThreadMeta } from '../lib/types';
 import { toast } from '../lib/toasts';
+import { FreshnessChip } from './FreshnessChip';
 import { Button, Equalizer, IconButton, InlineRename, Menu, RelTime, StatusDot, ThreadRing } from './ui';
 import { palette } from './Palette';
 
@@ -364,6 +365,7 @@ export function Sidebar({ onHelp }: { onHelp: () => void }) {
             <Keyboard size={14} /> Keyboard shortcuts
           </button>
         </Menu>
+        <FreshnessChip />
       </div>
     </aside>
   );

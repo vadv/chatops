@@ -227,6 +227,34 @@ mod tests {
         )
     }
 
+    /// A browser must never have to guess whether what it shows is current: every connection to
+    /// the service-wide stream opens by telling the client to refetch, because whatever the service
+    /// published while that browser was away is already gone from the stream.
+    #[tokio::test]
+    async fn the_events_stream_opens_by_telling_the_client_to_refetch() {
+        let (_dir, app, key) = bed().await;
+        let request = Request::builder()
+            .method("GET")
+            .uri("/api/events")
+            .header(header::AUTHORIZATION, format!("Bearer {key}"))
+            .body(Body::empty())
+            .unwrap();
+        let response = router(app).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        // The stream runs until the client hangs up, so read one frame and stop.
+        let mut frames = response.into_body().into_data_stream();
+        let first = futures::StreamExt::next(&mut frames)
+            .await
+            .expect("a first frame")
+            .expect("no transport error");
+        let text = String::from_utf8_lossy(&first);
+        assert!(
+            text.contains("resync"),
+            "the first frame should ask the client to refetch, got: {text}"
+        );
+    }
+
     #[tokio::test]
     async fn the_api_is_closed_without_a_key_and_open_with_one() {
         let (_dir, app, key) = bed().await;

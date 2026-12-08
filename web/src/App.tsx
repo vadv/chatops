@@ -65,7 +65,11 @@ export default function App() {
   // Service-wide changes, for as long as we are let in.
   useEffect(() => {
     if (boot !== 'ready') return;
-    return openStream('/events', { onEvent: (ev) => store.apply(ev as never) });
+    return openStream('/events', {
+      onEvent: (ev) => store.apply(ev as never),
+      onOpen: () => store.streamUp(),
+      onFail: () => store.streamDown(),
+    });
   }, [boot]);
 
   // ⌘K jumps, ⌘⇧M flips the chat's mode, ? explains the keyboard.

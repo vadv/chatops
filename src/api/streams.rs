@@ -56,5 +56,10 @@ pub async fn events(
             ready(Some(Ok(SseEvent::default().data(RESYNC))))
         }
     });
-    Sse::new(live).keep_alive(KeepAlive::new().interval(KEEP_ALIVE).text("ping"))
+    // A connection opens with a resync, including the very first one. The client cannot close
+    // this gap itself: its bootstrap fetch and this stream are two requests, so an event published
+    // between them is already gone, and everything published while a browser was disconnected was
+    // lost in silence — a screen that looked live and was a snapshot of some earlier minute.
+    let first = stream::once(async { Ok(SseEvent::default().data(RESYNC)) });
+    Sse::new(first.chain(live)).keep_alive(KeepAlive::new().interval(KEEP_ALIVE).text("ping"))
 }

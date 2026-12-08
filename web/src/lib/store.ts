@@ -4,6 +4,7 @@
 
 import { useSyncExternalStore } from 'react';
 import { api } from './api';
+import type { Stream } from './fresh';
 import { notificationStatus } from './notifications';
 import { navigate } from './router';
 import { loadSeen, saveSeen, type Seen } from './signals';
@@ -35,6 +36,8 @@ export interface State {
   secretsVersion: Record<string, number>;
   /** Changes when the service's shared secrets do. */
   sharedSecretsVersion: number;
+  /** The event stream's state and the age of the last full read: how much the screen is worth. */
+  stream: Stream;
 }
 
 type Dated = { updated: string };
@@ -74,6 +77,7 @@ class Store {
     secrets: null,
     secretsVersion: {},
     sharedSecretsVersion: 0,
+    stream: { up: false, changedAt: Date.now(), readAt: 0 },
   };
 
   private listeners = new Set<() => void>();
@@ -110,7 +114,21 @@ class Store {
       jobs: Object.fromEntries(b.jobs.map((j) => [j.id, j])),
       engine: b.docker,
       secrets: b.secrets,
+      stream: { ...this.state.stream, readAt: Date.now() },
     });
+  }
+
+  /** The event stream is a separate connection from every request: it can be down while the rest
+   *  of the app still answers, and then every list on screen is a snapshot of some earlier minute.
+   *  That is worth saying, not hiding behind a spinner. */
+  streamUp() {
+    if (this.state.stream.up) return;
+    this.set({ stream: { ...this.state.stream, up: true, changedAt: Date.now() } });
+  }
+
+  streamDown() {
+    if (!this.state.stream.up) return;
+    this.set({ stream: { ...this.state.stream, up: false, changedAt: Date.now() } });
   }
 
   /** The operator is looking at the thread: everything it holds so far is read. */

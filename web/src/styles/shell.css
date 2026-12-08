@@ -516,6 +516,59 @@
   border-top: 1px solid var(--line-1);
 }
 
+/* A stale screen is the one thing the sidebar has to interrupt the operator for, so it appears on
+   its own line below the foot rather than squeezing the controls that share it. */
+.sidebar-foot {
+  flex-wrap: wrap;
+}
+
+.fresh {
+  flex: 1 1 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 4px 8px;
+  border-radius: var(--r-8);
+  border: 1px solid var(--amber-line);
+  background: var(--bg-2);
+  color: var(--fg-2);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.fresh.lost {
+  border-color: var(--red-line);
+  color: var(--fg-1);
+}
+
+.fresh.lost > svg {
+  color: var(--red);
+}
+
+.fresh.reconnecting > svg {
+  color: var(--amber);
+}
+
+.fresh-spin {
+  animation: spin 0.9s linear infinite;
+}
+
+.fresh button {
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: var(--r-6);
+  border: 1px solid var(--line-3);
+  background: var(--bg-3);
+  color: var(--fg-0);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.fresh button:hover {
+  border-color: var(--acc);
+}
+
 .provider {
   flex: 1;
   min-width: 0;
