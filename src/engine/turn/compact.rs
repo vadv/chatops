@@ -10,6 +10,17 @@ pub fn human_len(bytes: u64) -> String {
     }
 }
 
+/// The `w` of the last wire entry whose block is covered by a digest up to `upto`. Blocks that
+/// render to no message have no entry, so this sits below `upto`; `build` reads the window from
+/// `digest_upto` itself and uses this only as the mirror the pages show.
+fn folded_w(wire: &[crate::wire::WireEntry], upto: u64) -> u64 {
+    wire.iter()
+        .filter(|e| e.seq <= upto)
+        .map(|e| e.w)
+        .max()
+        .unwrap_or(0)
+}
+
 /// Fold blocks `from..=to` into the thread digest, slice by slice, persisting progress.
 pub async fn compact(
     app: &App,
@@ -65,7 +76,12 @@ pub async fn compact(
             .await
             .map_err(|e| e.message)?;
         pos = next;
-        h.lock().meta.digest_upto = pos - 1;
+        // Both pointers move together, on every slice: a fold that dies halfway (the model is
+        // unreachable, the digest comes back empty) must not leave the wire pointer behind, or
+        // every later step sends what the digest already covers.
+        let mut inner = h.lock();
+        inner.meta.digest_upto = pos - 1;
+        inner.meta.digest_w = folded_w(&inner.wire, inner.meta.digest_upto);
     }
     // Block seqs start at 1; an empty digest reports its coverage as 0.
     let first = from.max(1);
@@ -80,19 +96,6 @@ pub async fn compact(
     notice(app, h, "compaction", &folded)
         .await
         .map_err(|e| e.message)?;
-    // The notice is the last folded block. `digest_w` is the wire seq of the last entry
-    // at or before `digest_upto`: `build` sends everything after it. Set only now, after
-    // the notice's own entry is written, so the fold covers exactly what was folded.
-    {
-        let mut inner = h.lock();
-        inner.meta.digest_w = inner
-            .wire
-            .iter()
-            .filter(|e| e.seq <= inner.meta.digest_upto)
-            .map(|e| e.w)
-            .max()
-            .unwrap_or(0);
-    }
     h.persist(&app.store).await;
     Ok(())
 }

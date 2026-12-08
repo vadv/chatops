@@ -23,8 +23,10 @@ pub struct Ctx<'a> {
     pub system: String,
     /// The whole wire log, in wire order.
     pub wire: &'a [WireEntry],
-    /// The `w` of the last entry folded into the digest; the log is read from the next.
-    pub digest_w: u64,
+    /// Blocks up to this transcript seq are folded into the digest, so their entries are not
+    /// sent. The window comes from this pointer, never from `ThreadMeta::digest_w`: a fold that
+    /// leaves that mirror behind sends the whole folded history again on every step.
+    pub digest_upto: u64,
     /// The digest text, or the line that says nothing is folded yet.
     pub digest: String,
     /// Ids, titles, the chat note, the memory index. Changes often; sent last.
@@ -118,8 +120,9 @@ fn tally_of(messages: &[Msg]) -> Tally {
 
 /// Build the prompt: head, digest, every wire entry after the digest, tail, clock.
 pub fn build(ctx: &Ctx) -> Built {
-    // Inclusive: `digest_w` is the last entry folded, so the log starts after it.
-    let from = ctx.wire.partition_point(|e| e.w <= ctx.digest_w);
+    // Inclusive: `digest_upto` is the last block folded, so the log starts after its entry.
+    // Entries are in wire order, which is block order, so they are sorted by `seq` as well.
+    let from = ctx.wire.partition_point(|e| e.seq <= ctx.digest_upto);
     let mut messages = Vec::with_capacity(ctx.wire.len() - from + 4);
     messages.push(Msg::System(ctx.system.clone()));
     messages.push(Msg::System(format!("## Thread digest\n\n{}", ctx.digest)));
@@ -147,11 +150,32 @@ mod tests {
         WireEntry { w, seq, msg }
     }
 
-    fn ctx<'a>(wire: &'a [WireEntry], digest_w: u64, budget: usize) -> Ctx<'a> {
+    /// The window follows the block pointer, not the wire numbering. Entries folded into the
+    /// digest stay out of the request however they are numbered: when `digest_w` was the guide,
+    /// a fold that left it behind sent the whole history again on every later step.
+    #[test]
+    fn folded_entries_stay_out_when_the_wire_numbering_is_ahead_of_the_pointer() {
+        let wire = [
+            entry(900, 1, Msg::User("a".into())),
+            entry(901, 2, Msg::User("b".into())),
+            entry(902, 3, Msg::User("c".into())),
+        ];
+        let b = build(&ctx(&wire, 2, 1_000));
+        assert!(
+            b.messages
+                .iter()
+                .all(|m| m.content() != "a" && m.content() != "b"),
+            "folded entries were sent again"
+        );
+        assert!(b.messages.iter().any(|m| m.content() == "c"));
+        assert_eq!(b.window_from, 3);
+    }
+
+    fn ctx<'a>(wire: &'a [WireEntry], digest_upto: u64, budget: usize) -> Ctx<'a> {
         Ctx {
             system: "sys".into(),
             wire,
-            digest_w,
+            digest_upto,
             digest: "_(nothing folded)_".into(),
             volatile: "[service] Thread T".into(),
             now: "2026-01-01T00:00:00Z".into(),

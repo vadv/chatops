@@ -284,7 +284,7 @@ pub(super) async fn build_context(
             context::build(&context::Ctx {
                 system,
                 wire: &inner.wire,
-                digest_w: inner.meta.digest_w,
+                digest_upto: inner.meta.digest_upto,
                 digest,
                 volatile,
                 budget_tokens: provider.prompt_budget(),
@@ -388,7 +388,7 @@ pub async fn context_report(app: &App, id: &str) -> Result<serde_json::Value, Ap
         let built = context::build(&context::Ctx {
             system,
             wire: &inner.wire,
-            digest_w: inner.meta.digest_w,
+            digest_upto: inner.meta.digest_upto,
             digest: digest.clone(),
             volatile,
             budget_tokens: provider.prompt_budget(),

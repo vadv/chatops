@@ -1597,3 +1597,73 @@ async fn a_fold_is_refused_while_the_thread_is_answering() {
     assert_eq!(h.meta().digest_upto, 0, "the digest pointer did not move");
     app.stop(&h);
 }
+
+/// The request follows what the digest says it covers. `digest_w` is only a mirror for the
+/// pages; while it was the window, a fold that died halfway (the model unreachable, the digest
+/// empty) left it behind, and every later step of that thread sent the summarised turns again —
+/// on the live service that was half of every prompt, until the next restart.
+#[tokio::test]
+async fn the_window_follows_the_digest_pointer_and_not_the_wire_mirror() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests(dir.path()).await;
+    let chat = app
+        .store
+        .create_chat_with("c", "default", crate::store::MODE_PLAN, vec![])
+        .await
+        .unwrap();
+    let h = app.create_thread(&chat.id, None).await.unwrap();
+    for i in 1..=2 {
+        app.post_message(&h, format!("question number {i}"))
+            .await
+            .unwrap();
+        assert!(
+            wait_until(Duration::from_secs(60), || answered(&h, i)).await,
+            "turn {i} should finish"
+        );
+    }
+    let before = context_report(&app, &h.id).await.unwrap();
+    assert_eq!(before["window_from"].as_u64().unwrap(), 1);
+
+    // The first answer is folded: the digest covers everything up to its block.
+    let upto = h
+        .blocks()
+        .iter()
+        .find(|b| b.kind == Kind::Assistant)
+        .unwrap()
+        .seq;
+    app.store
+        .write_digest(&chat.id, &h.id, "The first turn, summarised.")
+        .await
+        .unwrap();
+    let mirror = {
+        let mut inner = h.lock();
+        inner.meta.digest_upto = upto;
+        inner.meta.digest_w = inner
+            .wire
+            .iter()
+            .filter(|e| e.seq <= upto)
+            .map(|e| e.w)
+            .max()
+            .unwrap_or(0);
+        inner.meta.digest_w
+    };
+    assert!(mirror > 0, "the fold covers at least one entry");
+    let after = context_report(&app, &h.id).await.unwrap();
+    let folded_from = after["window_from"].as_u64().unwrap();
+    let folded_size = after["estimated"].as_u64().unwrap();
+    assert!(
+        folded_from > upto,
+        "the window has to start after the digest: {folded_from} vs {upto}"
+    );
+    assert!(folded_size < before["estimated"].as_u64().unwrap());
+
+    // The drift a half-failed fold used to leave: the mirror stuck at zero. Same request.
+    h.lock().meta.digest_w = 0;
+    let drifted = context_report(&app, &h.id).await.unwrap();
+    assert_eq!(drifted["window_from"].as_u64().unwrap(), folded_from);
+    assert_eq!(
+        drifted["estimated"].as_u64().unwrap(),
+        folded_size,
+        "a stale wire mirror widened the request"
+    );
+}

@@ -86,7 +86,7 @@ Three cases, one helper: `finish_abandoned(app, h)`. It finds the last assistant
 
 ### 2.5 Compaction
 
-Writes digest, advances `digest_upto`, records `digest_w` (§4). Its notice goes through `commit` with a wire entry.
+Writes digest, advances `digest_upto` and, in the same step, the `digest_w` mirror (§4). Its notice goes through `commit` with a wire entry.
 
 ---
 
@@ -111,16 +111,17 @@ pub fn tool(block: &Block, masker: &Masker, ctx: &WireCtx) -> Msg;
 ## 4. `build()` — the reader
 
 ```rust
-pub struct Ctx<'a> { pub system: String, pub wire: &'a [WireEntry], pub digest_w: u64, pub digest: String, pub volatile: String, pub now: String, pub budget_tokens: usize }
+pub struct Ctx<'a> { pub system: String, pub wire: &'a [WireEntry], pub digest_upto: u64, pub digest: String, pub volatile: String, pub now: String, pub budget_tokens: usize }
 pub struct Built { pub messages: Vec<Msg>, pub tokens: usize, pub over_budget: bool, pub tally: Tally, pub window_from: u64 }
 ```
 
-- **`digest_w` = the `w` of the last folded entry.** 0 when nothing is folded. `build` reads from `partition_point(|e| e.w <= digest_w)` — inclusive, no off-by-one.
-- **Persisted** in `ThreadMeta` as `digest_w: u64` with `#[serde(default)]`, written in the same `persist()` as `digest_upto`. On load it is whatever was saved; nothing is derived. A version migration that rewrites `w` values recomputes `digest_w` as the `w` of the last entry whose `seq <= digest_upto` and persists it.
+- **The window is `digest_upto`**, the transcript seq of the last folded block; 0 when nothing is folded. `build` reads from `partition_point(|e| e.seq <= digest_upto)` — inclusive, no off-by-one.
+- **`ThreadMeta::digest_w` is a mirror, not the window**: the `w` of the entry at that same boundary, kept for the pages. While it was the window, a fold that died halfway (model unreachable, empty digest) left it behind and every later step sent what the digest already covered — on the live service, half of every prompt until the next restart.
+- **Persisted**: `digest_upto` is the pointer in `ThreadMeta`; the mirror sits beside it as `digest_w: u64` with `#[serde(default)]`, written by the same `persist()`. Both are recomputed on load and on a version migration that rewrites `w` values, from the log as it then stands.
 
 ```rust
 pub fn build(ctx: &Ctx) -> Built {
-    let from = ctx.wire.partition_point(|e| e.w <= ctx.digest_w);
+    let from = ctx.wire.partition_point(|e| e.seq <= ctx.digest_upto);
     let mut m = vec![Msg::System(ctx.system.clone()), Msg::System(format!("## Thread digest\n\n{}", ctx.digest))];
     m.extend(ctx.wire[from..].iter().map(|e| e.msg.clone()));
     m.push(Msg::System(ctx.volatile.clone()));
@@ -138,13 +139,13 @@ No `level`, `elide`, `drop`, `in_newest`, `last_assistant`, `rank`, `uncovered`.
 ```rust
 let mut keep = 3usize;
 loop {
-    let built = build_fresh().await;                               // re-reads digest_w, digest, volatile
+    let built = build_fresh().await;                               // re-reads digest_upto, digest, volatile
     if !built.over_budget { return Ok(built); }
     if keep == 0 { break; }                                         // keep=0 was tried last iteration
     let Some(to) = fold_target(&h.blocks(), h.meta().digest_upto, keep) else { keep -= 1; continue; };
     let before = h.meta().digest_upto;
     if to <= before { keep -= 1; continue; }
-    compact(app, h, model, provider, before + 1, to).await?;       // own session id; records digest_w
+    compact(app, h, model, provider, before + 1, to).await?;       // own session id; moves the pointer and the mirror together
     if h.meta().digest_upto == before { keep -= 1; }                // no progress → widen
 }
 tracing::warn!(thread = %h.id, "context over budget with nothing left to fold");
@@ -169,7 +170,7 @@ After the bootstrap repair (6.5) and `artifacts::ensure` (6.6), before `Writer::
 
 ### 6.2 Version migration
 
-If any line has `v != WIRE_VERSION`: render every transcript block **in block order** into a temp file, fsync, atomic rename, log once. Recompute and persist `digest_w`. Then 6.1.
+If any line has `v != WIRE_VERSION`: render every transcript block **in block order** into a temp file, fsync, atomic rename, log once. Recompute and persist the `digest_w` mirror. Then 6.1.
 
 ### 6.3 Legacy unpaired repair — placeholders, then a whole-file render
 
@@ -179,7 +180,7 @@ A tail assistant sealed with open calls and no result is repaired by `load_threa
 
 ### 6.3.1 Mid-log hole — a whole-file render, not an append
 
-`wire::ensure` compares blocks against the entries present. If some block has no entry while a **later** block does, appending the missing entry now would put a message after entries the model has already been sent, which breaks assistant/tool pairing. The file is rendered anew instead, in block order, with fresh `w`s; `digest_w` is recomputed. The prefix before the hole is unchanged by construction, because the render reproduces it from the same blocks and manifest.
+`wire::ensure` compares blocks against the entries present. If some block has no entry while a **later** block does, appending the missing entry now would put a message after entries the model has already been sent, which breaks assistant/tool pairing. The file is rendered anew instead, in block order, with fresh `w`s; the `digest_w` mirror is recomputed. The prefix before the hole is unchanged by construction, because the render reproduces it from the same blocks and manifest.
 
 ### 6.4 Poison, fail-closed, serialised
 
@@ -230,10 +231,10 @@ Takes the masker. Manifest items and artifact files are built from **masked** ar
 | 8 | Chat edits leave wire alone. | `turn/tests.rs` |
 | 9 | Restart: `ensure()` identical, writes nothing. | `threads.rs` |
 | 10 | Crash matrix per §1 table; fault injection at each sync boundary. | `threads.rs`, `transcript.rs` |
-| 11 | Compaction cut: entries after digest byte-identical; `digest_w` persisted and read back after restart; `partition_point` inclusive. | `turn/tests.rs` |
+| 11 | Compaction cut: entries after digest byte-identical; the window follows `digest_upto` even when the `digest_w` mirror lags; `partition_point` inclusive. | `context.rs`, `turn/tests.rs` |
 | 12 | Budget loop: 1.2× budget, 6 turns → one compaction. One huge newest turn → `keep` reaches 0, folds up to newest user, newest turn intact. **Asserts `keep=0` was exercised.** | `turn/tests.rs` |
 | 13 | Tail crosses budget → `over_budget`. | `context.rs` |
-| 14 | Version migration: whole file, atomic rename, `digest_w` recomputed, one warn. | `threads.rs` |
+| 14 | Version migration: whole file, atomic rename, the `digest_w` mirror recomputed, one warn. | `threads.rs` |
 | 15 | pver dispatch: exhaustive `match`, compile-time. | `wire.rs` |
 | 16 | **Poison, concurrent**: sync error → `Inner.poisoned`; a `post_message` during the same turn's cleanup queues and does not start; after cleanup the handle is evicted; next access reloads through `ensure()`. | `turn/tests.rs` |
 | 17 | **Legacy mid-log fail-closed**: transcript `assistant(calls) → user` with no tools → `load_thread` returns an error naming thread and seq. | `threads.rs` |
@@ -260,7 +261,7 @@ Each commit: `cargo test --bin chat`, `cargo clippy -- -D warnings` clean. Then 
 | `commit` contract | `entries[i] ↔ blocks[i]` | `new_blocks: &[Block]` + `wire: &[(seq, Option<Msg>)]` — a wire entry may reference a block already on disk |
 | Bootstrap repair | "same placeholder commit" before the handle exists | transcript-only branch in `load_thread`, before `Writer::open`; placeholders get their own seq; then `artifacts::ensure`, `wire::ensure`, open |
 | Exit with calls | cancel + crash only | cancel, **failed**, crash — one `finish_abandoned`; `Stop::Failed` calls it before returning |
-| `digest_w` | "first after" comment vs "last folded" derivation; not persisted | **last folded `w`**, `<=` predicate, **persisted** in `ThreadMeta`, recomputed on migration |
+| `digest_w` | "first after" comment vs "last folded" derivation; not persisted **the window is `digest_upto`**; `digest_w` is the last folded `w` as a **persisted mirror**, recomputed on load and migration |
 | `keep=0` | unreachable; `starts[len]` out of bounds | reachable (break sits after the fold); `keep=0` → `starts.last()` |
 | Manifest recovery | raw args/output could re-enter `preview` | `artifacts::ensure` masks; stale `pver` or secret-bearing `preview` → rebuild |
 | Poison eviction | immediate, unsynchronised | handle stays, refuses; evicted at the end of the failing turn's cleanup; concurrent post queues |

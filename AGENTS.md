@@ -11,7 +11,7 @@ This has been broken before by re-rendering the transcript on every call. It is 
 ### Rules
 
 1. **Never render a block in `build()`.** It concatenates: stable head, digest, wire
-   entries after `digest_w`, volatile tail, clock. Nothing else.
+   entries after the digest pointer, volatile tail, clock. Nothing else.
 2. **Every block gets its wire entry through `deliver::commit()`** at completion — user and
    system on append, a text-only assistant at seal, an assistant with tool calls together
    with its tool results in `run_tools`, an abandoned assistant through `finish_abandoned`.
@@ -20,7 +20,7 @@ This has been broken before by re-rendering the transcript on every call. It is 
 4. **`wire_seq` is the Writer's atomic counter.** Transcript `seq` is correlation only.
 5. **Pairing is fixed at write time.** A placeholder tool block is written before any notice,
    in cancel, failure, and bootstrap paths. `build()` never adds messages.
-6. **Budget relief is compaction only.** It moves `digest_w` forward. No elide, no drop, no
+6. **Budget relief is compaction only.** It moves the digest pointer (`digest_upto`) forward. No elide, no drop, no
    squeeze of anything already sent.
 7. **Masked at birth.** The entry is masked when written; `sweep()` is for the chat view.
 8. **Three logged rewrites exist**, and each keeps the prefix it did not touch byte-identical:
