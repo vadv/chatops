@@ -270,10 +270,6 @@ pub(super) async fn build_context(
         .read_chat_meta(&h.chat_id)
         .await
         .map_err(|e| e.message)?;
-    let tools_tokens = crate::context::estimate(
-        &serde_json::to_string(&app.tools.specs_for(&policy(app, &chat.id).await))
-            .unwrap_or_default(),
-    );
     let mut keep = 3usize;
     loop {
         let (system, digest, volatile) = system_prompt(app, &chat, &h.meta()).await;
@@ -289,9 +285,7 @@ pub(super) async fn build_context(
                 digest_w: inner.meta.digest_w,
                 digest,
                 volatile,
-                // The tool definitions travel with every request outside the messages;
-                // they take the same window, so the messages get what is left.
-                budget_tokens: provider.prompt_budget().saturating_sub(tools_tokens),
+                budget_tokens: provider.prompt_budget(),
                 now: ids::now_rfc3339(),
             })
         };
