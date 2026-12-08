@@ -53,6 +53,9 @@ pub(crate) struct Inner {
     /// Set when a completion path failed to sync. Every operation on this handle refuses
     /// until it is evicted at the end of the failing turn.
     pub poisoned: bool,
+    /// `compact_context` asked for a fold. The turn performs it at its next step boundary —
+    /// see `request_compaction` — so a notice never lands between an assistant and its results.
+    pub compact_requested: bool,
 }
 
 /// A resident thread: its transcript, the queue of undelivered messages and the
@@ -69,6 +72,13 @@ pub struct ThreadHandle {
 impl ThreadHandle {
     pub(super) fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Ask the thread to fold its oldest turns into the digest. Nothing is folded here: the
+    /// running turn does it at its next step boundary, where the wire log sits between turns.
+    /// A fold the turn never reached (cancelled, failed) is done by the next turn instead.
+    pub fn request_compaction(&self) {
+        self.lock().compact_requested = true;
     }
 
     /// Live events. Subscribe before taking a [`snapshot`](Self::snapshot) to miss nothing.

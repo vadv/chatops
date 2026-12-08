@@ -97,6 +97,51 @@ pub async fn compact(
     Ok(())
 }
 
+/// Fold the oldest turns into the digest on request: the operator's button and the model's
+/// `compact_context` tool. The same policy as the automatic fold — the newest `COMPACT_KEEP`
+/// turns stay verbatim — the same slices, the same persistence after every slice.
+///
+/// Whether a busy thread may be folded while its turn runs is the caller's decision, not this
+/// function's: a fold writes the wire log too, so a mid-turn caller has to run it at a step
+/// boundary rather than between an assistant and its tool results.
+pub async fn compact_now(
+    app: &Arc<App>,
+    h: &Arc<ThreadHandle>,
+) -> Result<serde_json::Value, AppError> {
+    let provider = match app.resolve(&h.meta().provider).await {
+        Resolved::Found { provider } => provider,
+        Resolved::Unresolved(note) => {
+            return Err(AppError::new(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "no_provider",
+                note,
+            ));
+        }
+    };
+    let before = h.meta().digest_upto;
+    let Some(to) = fold_target(&h.blocks(), before, COMPACT_KEEP) else {
+        return Err(AppError::conflict(
+            "nothing to fold: too few whole turns sit after the digest",
+        ));
+    };
+    let model = app.model(&provider);
+    phase(app, h, "compacting");
+    compact(app, h, model.as_ref(), &provider, before + 1, to)
+        .await
+        .map_err(|e| AppError::new(axum::http::StatusCode::BAD_GATEWAY, "compaction_failed", e))?;
+    let digest = app
+        .store
+        .read_digest(&h.chat_id, &h.id)
+        .await
+        .unwrap_or_default();
+    let meta = h.meta();
+    Ok(serde_json::json!({
+        "folded_upto": meta.digest_upto,
+        "digest_w": meta.digest_w,
+        "digest_tokens": crate::context::estimate(&digest),
+    }))
+}
+
 /// Transcript text for the digest: blocks `from..=to`, cut to roughly `cap` bytes.
 pub fn slice_text(blocks: &[Block], from: u64, to: u64, cap: usize) -> (String, u64) {
     let mut out = String::new();

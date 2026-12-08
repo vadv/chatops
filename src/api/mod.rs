@@ -145,6 +145,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/threads/{id}/stream", get(streams::thread))
         .route("/threads/{id}/digest", get(threads::digest))
         .route("/threads/{id}/context", get(threads::context))
+        .route("/threads/{id}/compact", post(threads::compact))
         .route("/threads/{id}/export", get(threads::export))
         .route("/jobs", get(jobs::list).post(jobs::create))
         .route("/jobs/describe", get(jobs::describe))

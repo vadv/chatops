@@ -182,6 +182,14 @@ async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &Cancellation
         }
         first = false;
 
+        // `compact_context` asked for this. The fold belongs here, at a step boundary: it moves
+        // the digest pointer and writes a notice, and the wire log has to keep each assistant
+        // directly followed by its own tool entries.
+        let fold = std::mem::take(&mut h.lock().compact_requested);
+        if fold && let Err(e) = compact_now(app, h).await {
+            tracing::warn!(thread = %h.id, error = %e.message, "the requested fold did not happen");
+        }
+
         let step = stream_step(app, h, model.as_ref(), &provider, cancel).await;
         let step = match step {
             Ok(step) => step,
@@ -265,7 +273,7 @@ pub(super) async fn build_context(
         .read_chat_meta(&h.chat_id)
         .await
         .map_err(|e| e.message)?;
-    let mut keep = 3usize;
+    let mut keep = COMPACT_KEEP;
     loop {
         let (system, digest, volatile) = system_prompt(app, &chat, &h.meta()).await;
         let built = {
@@ -447,7 +455,7 @@ fn derive_title(inner: &mut Inner) {
 }
 
 pub(super) use calls::{run_tools, sweep};
-pub use compact::human_len;
+pub use compact::{compact_now, human_len};
 pub(super) use deliver::{deliver, notice, phase, take_pending};
 pub(super) use prompt::system_prompt;
 

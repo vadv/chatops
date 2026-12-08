@@ -311,7 +311,7 @@ export function Composer({
                   </span>
                 }
               >
-                <ContextBreakdown report={report} />
+                <ContextBreakdown report={report} thread={thread} />
                 {promptId && onPromptChange && (
                   <>
                     <div className="menu-title">Agent</div>

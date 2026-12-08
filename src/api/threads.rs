@@ -12,10 +12,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    engine::{App, Posted, ThreadHandle, context_report},
-    error::ApiResult,
+    engine::{App, Posted, ThreadHandle, compact_now, context_report},
+    error::{ApiResult, AppError},
     ids,
-    store::ThreadMeta,
+    store::{IDLE, ThreadMeta},
     transcript::{Block, Kind},
 };
 
@@ -201,6 +201,20 @@ pub async fn context(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     Ok(Json(context_report(&app, &id).await?))
+}
+
+/// Fold the oldest turns into the digest now, instead of waiting for the window to run out.
+/// Only while the thread is idle: a fold moves the digest pointer, and a running turn is
+/// reading it — the same reason two turns of one thread never run at once.
+pub async fn compact(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let h = app.thread(&id).await?;
+    if h.status() != IDLE {
+        return Err(AppError::conflict("thread is running; stop it first"));
+    }
+    Ok(Json(compact_now(&app, &h).await?))
 }
 
 /// A clean, human-oriented rendering of the thread.

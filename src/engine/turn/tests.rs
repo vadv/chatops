@@ -1377,3 +1377,101 @@ async fn a_poisoned_handle_is_evicted_at_the_end_of_its_turn() {
     let h2 = app.thread(&h.id).await.unwrap();
     assert!(!h2.lock().poisoned);
 }
+
+/// Both doors into a fold — the operator's button and the model's `compact_context` — land on
+/// `compact_now`. It has to do the one thing that matters: the next prompt gets smaller, with
+/// the transcript on disk left as it was.
+#[tokio::test]
+async fn a_requested_fold_frees_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests(dir.path()).await;
+    let chat = app
+        .store
+        .create_chat_with("Ops", "default", crate::store::MODE_ACT, vec![])
+        .await
+        .unwrap();
+    let h = app.create_thread(&chat.id, None).await.unwrap();
+    for i in 0..5 {
+        app.post_message(&h, format!("Check disk on prod-{i} and say what you saw"))
+            .await
+            .unwrap();
+        assert!(wait_until(Duration::from_secs(30), || answered(&h, i + 1)).await);
+    }
+    let before = context_report(&app, &h.id).await.unwrap();
+    let blocks_before = h.blocks().len();
+    assert_eq!(before["digest_upto"], json!(0), "nothing is folded yet");
+
+    let folded = compact_now(&app, &h).await.unwrap();
+    assert!(
+        folded["folded_upto"].as_u64().unwrap() > 0 && folded["digest_w"].as_u64().unwrap() > 0,
+        "the fold reported nothing: {folded}"
+    );
+
+    let after = context_report(&app, &h.id).await.unwrap();
+    assert!(
+        after["estimated"].as_u64().unwrap() < before["estimated"].as_u64().unwrap(),
+        "the next prompt must be smaller: {before} → {after}"
+    );
+    assert!(after["parts"]["digest"].as_u64().unwrap() > 0, "{after}");
+    assert_eq!(
+        h.blocks().len(),
+        blocks_before + 1,
+        "a fold says what it folded and touches nothing else"
+    );
+}
+
+/// A fold asked for *inside* a turn happens at the step boundary, never between an assistant
+/// and its own tool results: it moves the digest pointer and writes a notice, and that pairing
+/// is the one thing the wire log may not break.
+#[tokio::test]
+async fn the_compact_context_tool_folds_at_the_step_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests(dir.path()).await;
+    let chat = app
+        .store
+        .create_chat_with("Ops", "default", crate::store::MODE_ACT, vec![])
+        .await
+        .unwrap();
+    let h = app.create_thread(&chat.id, None).await.unwrap();
+    // A fold keeps the newest three turns verbatim, so it needs a few more than that behind it.
+    for i in 0..4 {
+        app.post_message(&h, format!("Check disk on prod-{i} and say what you saw"))
+            .await
+            .unwrap();
+        assert!(wait_until(Duration::from_secs(30), || answered(&h, i + 1)).await);
+    }
+    app.post_message(&h, "compact the context, please".into())
+        .await
+        .unwrap();
+    assert!(wait_until(Duration::from_secs(30), || answered(&h, 5)).await);
+
+    let blocks = h.blocks();
+    assert!(
+        blocks.iter().any(|b| {
+            b.kind == Kind::System
+                && b.attrs.get("code").and_then(|v| v.as_str()) == Some("compaction")
+        }),
+        "the asked-for fold never happened: {:?}",
+        blocks
+            .iter()
+            .map(|b| (&b.kind, b.text.as_str()))
+            .collect::<Vec<_>>()
+    );
+    assert!(h.meta().digest_upto > 0, "the digest pointer did not move");
+
+    for (i, b) in blocks.iter().enumerate() {
+        let calls = b.tool_calls().len();
+        if b.kind != Kind::Assistant || calls == 0 {
+            continue;
+        }
+        let results = blocks[i + 1..]
+            .iter()
+            .take_while(|x| x.kind == Kind::Tool)
+            .count();
+        assert_eq!(
+            results, calls,
+            "assistant #{} lost a tool result to the fold",
+            b.seq
+        );
+    }
+}

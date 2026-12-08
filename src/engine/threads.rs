@@ -213,6 +213,7 @@ impl App {
                 artifacts,
                 wire,
                 poisoned: false,
+                compact_requested: false,
             }),
             gate: AsyncMutex::new(()),
             writer: AsyncMutex::new(writer),

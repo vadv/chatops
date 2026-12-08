@@ -73,6 +73,11 @@ impl ChatModel for MockProvider {
                     &args.to_string(),
                 ));
             }
+            0 if question.starts_with("compact the context")
+                && available.contains("compact_context") =>
+            {
+                script.extend(tool_call("call_mock_fold", "compact_context", "{}"));
+            }
             0 if available.contains("memory_list") => {
                 script.extend(speaking(
                     format!(

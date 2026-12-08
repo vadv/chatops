@@ -40,6 +40,7 @@ fn default_registry_is_wired() {
             "thread_list",
             "thread_search",
             "thread_read",
+            "compact_context",
             "wait_for_user",
             "notify",
             "artifact_read",
@@ -126,7 +127,7 @@ fn policy_decides_what_the_model_gets() {
         categories: vec![],
     };
     // plan keeps the read-only tools and drops everything that changes things
-    assert_eq!(names(&act).len(), 39);
+    assert_eq!(names(&act).len(), 40);
     assert_eq!(
         names(&plan),
         vec![
@@ -166,6 +167,7 @@ fn policy_decides_what_the_model_gets() {
             "thread_list",
             "thread_search",
             "thread_read",
+            "compact_context",
             "web_search",
             "web_read",
             "web_research",

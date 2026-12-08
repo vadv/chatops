@@ -1,30 +1,7 @@
 // Thin fetch wrapper: every call carries the access key; a 401 raises a global event
 // so the UI can ask for one.
 
-import type {
-  Delivery,
-  Block,
-  Bootstrap,
-  BrowserPushSubscription,
-  ChatDetail,
-  ChatMeta,
-  ContextReport,
-  DryRun,
-  Job,
-  JobInput,
-  Prompt,
-  PromptMeta,
-  ProviderRow,
-  ScheduleInfo,
-  ProviderConfig,
-  PushConfig,
-  StorageReport,
-  NotificationEventSettings,
-  ThreadMeta,
-  ThreadPage,
-  ToolPolicy,
-  WorkspaceEntry,
-} from './types';
+import type { Block, Bootstrap, BrowserPushSubscription, ChatDetail, ChatMeta, ContextReport, Delivery, DryRun, FoldReport, Job, JobInput, NotificationEventSettings, Prompt, PromptMeta, ProviderConfig, ProviderRow, PushConfig, ScheduleInfo, StorageReport, ThreadMeta, ThreadPage, ToolPolicy, WorkspaceEntry } from './types';
 import type { Container, EngineStatus, SearchResults, SecretKind, SecretMeta, SecretsStatus, ShellInfo } from './types';
 
 const KEY = 'chat.key';
@@ -217,6 +194,8 @@ export const api = {
     call<{ answered: boolean; choice: string }>('POST', `/threads/${id}/answer`, { question, choice }),
   digest: (id: string) => call<{ upto: number; text: string }>('GET', `/threads/${id}/digest`),
   context: (id: string) => call<ContextReport>('GET', `/threads/${id}/context`),
+  /** Move the oldest turns into the digest now. Only while the thread is idle. */
+  fold: (id: string) => call<FoldReport>('POST', `/threads/${id}/compact`),
   /** Shells the service keeps in the chat's containers. */
   shells: (chat: string) => call<{ shells: ShellInfo[] }>('GET', `/chats/${chat}/shells`),
   openShell: (chat: string, name: string) => call<ShellInfo>('POST', `/chats/${chat}/containers/${encodeURIComponent(name)}/shells`),

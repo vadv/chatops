@@ -53,13 +53,17 @@ mod turn;
 
 pub use thread::ThreadHandle;
 pub(super) use thread::{Inner, StopReason, emit, emit_status};
-pub use turn::{context_report, human_len};
+pub use turn::{compact_now, context_report, human_len};
 
 /// Events buffered per subscriber before it is told to resync.
 const EVENT_CAPACITY: usize = 16_384;
 const MAX_MESSAGE: usize = 256 * 1024;
 /// Transcript text handed to the model in one digest update.
 const COMPACT_SLICE: usize = 24_000;
+
+/// Turns a fold leaves verbatim at the tail — the same width for the automatic fold and
+/// for a requested one, so a button press is not a different policy.
+const COMPACT_KEEP: usize = 3;
 
 const FALLBACK_PROMPT: &str = "You are a helpful assistant.";
 
