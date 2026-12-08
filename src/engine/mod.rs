@@ -632,6 +632,64 @@ mod tests {
         assert!(said.contains("small"), "{said}");
     }
 
+    /// What a thread naming its own server is for: when that name stops existing, the turn
+    /// stops. A reply from another configured server would look exactly like a normal answer,
+    /// which is the failure nobody notices.
+    #[tokio::test]
+    async fn a_thread_whose_provider_vanished_refuses_its_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::for_tests(dir.path()).await;
+        let chat = app
+            .store
+            .create_chat_with("Ops", "default", crate::store::MODE_PLAN, vec![])
+            .await
+            .unwrap();
+        let h = app.create_thread(&chat.id, None).await.unwrap();
+        let own = h.meta().provider.clone();
+        assert!(!own.is_empty(), "a new thread carries a choice");
+
+        let mut cleared = app.providers().await;
+        cleared.providers.retain(|p| p.name != own);
+        cleared.default = String::new();
+        app.save_providers(cleared).await.unwrap();
+
+        app.post_message(&h, "hello".into()).await.unwrap();
+        for _ in 0..500 {
+            let said = h.blocks().iter().any(|b| {
+                b.kind == crate::transcript::Kind::System
+                    && b.attrs.get("code").and_then(|v| v.as_str()) == Some("provider")
+            });
+            if said {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        let blocks = h.blocks();
+        assert!(
+            blocks.iter().any(|b| {
+                b.kind == crate::transcript::Kind::System
+                    && b.attrs.get("code").and_then(|v| v.as_str()) == Some("provider")
+                    && b.text.contains(&own)
+            }),
+            "the thread names the provider that is gone: {:?}",
+            blocks
+                .iter()
+                .map(|b| (&b.kind, b.text.as_str()))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            !blocks
+                .iter()
+                .any(|b| b.kind == crate::transcript::Kind::Assistant),
+            "another server did not answer in its place"
+        );
+        assert!(
+            context_report(&app, &h.id).await.is_err(),
+            "and the context readout refuses too, rather than promising another window"
+        );
+    }
+
     /// A message carries what the operator attached — only files that are really under
     /// the chat's attachments/ — and the block keeps them.
     #[tokio::test]
