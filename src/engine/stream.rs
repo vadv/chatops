@@ -283,6 +283,56 @@ pub(super) async fn stream_step(
     if built.over_budget {
         tracing::debug!(thread = %h.id, tokens = built.tokens, window_from = built.window_from, "context over budget, sent as is");
     }
+    // One line per model call: a fingerprint of every section of the prompt. When the usage
+    // says `cached` fell and these hold, the server forgot the prefix. When one of them moves,
+    // this line names the section the service itself changed.
+    {
+        let msgs: Vec<String> = req
+            .messages
+            .iter()
+            .map(|m| m.to_json().to_string())
+            .collect();
+        let refs: Vec<&str> = msgs.iter().map(String::as_str).collect();
+        let tools: Vec<String> = req.tools.iter().map(serde_json::Value::to_string).collect();
+        let tail = refs.len().saturating_sub(2); // the volatile block and the clock move anyway
+        let cut = 2.min(tail);
+        let seen: Vec<Fingerprint> = req
+            .messages
+            .iter()
+            .map(|m| (fnv64(&[&m.to_json().to_string()]), role_of(m)))
+            .collect();
+        let (shared, first_diff) = {
+            let mut table = last_seen().lock().unwrap_or_else(|e| e.into_inner());
+            match table.insert(h.id.clone(), seen.clone()) {
+                Some(prev) => {
+                    let n = common_prefix(&prev, &seen);
+                    let at = if n < prev.len() || n < seen.len() {
+                        let was = prev.get(n).map_or("-", |p| p.1);
+                        let now = seen.get(n).map_or("-", |p| p.1);
+                        format!("{n}: {was} -> {now}")
+                    } else {
+                        "-".into()
+                    };
+                    (n, at)
+                }
+                None => (0, "-".into()),
+            }
+        };
+        tracing::info!(
+            thread = %h.id,
+            model = %req.model,
+            shared_with_last = shared,
+            first_change = %first_diff,
+            msgs = refs.len(),
+            tokens = built.tokens,
+            window_from = built.window_from,
+            tools = %fnv(&tools.iter().map(String::as_str).collect::<Vec<_>>()),
+            head = %fnv(&[refs.first().copied().unwrap_or("")]),
+            digest = %fnv(&[refs.get(1).copied().unwrap_or("")]),
+            wire = %fnv(&refs[cut..tail]),
+            "prompt prefix"
+        );
+    }
     let mut stream = match model.stream(req).await {
         Ok(stream) => stream,
         Err(e) => {
@@ -419,4 +469,74 @@ pub(super) async fn stream_step(
         (false, None) => Stop::Done,
     };
     Ok(StepResult { calls, stop })
+}
+
+/// FNV-1a over a list of parts, as 16 hex digits. Only job: tell whether two consecutive
+/// requests of one thread carry the same section, so a section boundary that moved is visible
+/// in the journal without keeping prompt text in the log.
+fn fnv64(parts: &[&str]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for part in parts {
+        for b in part.as_bytes() {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x100_0000_01b3);
+        }
+        // A separator per part, so "ab" and "a","b" cannot collide.
+        h ^= 0x1f;
+        h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    h
+}
+
+fn fnv(parts: &[&str]) -> String {
+    format!("{:#018x}", fnv64(parts))
+}
+
+fn role_of(m: &Msg) -> &'static str {
+    match m {
+        Msg::System(_) => "system",
+        Msg::User(_) => "user",
+        Msg::Assistant { .. } => "assistant",
+        Msg::Tool { .. } => "tool",
+    }
+}
+
+/// How many leading messages two requests of one thread share. The wire log is append-only, so
+/// this is the messages the server already has tokenized: anything the pair does not share is a
+/// rewrite of something already sent, and a rewrite is where the prefix cache ends.
+fn common_prefix(a: &[Fingerprint], b: &[Fingerprint]) -> usize {
+    a.iter().zip(b).take_while(|(x, y)| x.0 == y.0).count()
+}
+
+/// The last request of each thread, as per-message fingerprints and roles. Diagnostics only:
+/// it exists to answer "did the service resend the same history?" from the journal.
+type Fingerprint = (u64, &'static str);
+
+fn last_seen() -> &'static std::sync::Mutex<std::collections::HashMap<String, Vec<Fingerprint>>> {
+    static TABLE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, Vec<Fingerprint>>>,
+    > = std::sync::OnceLock::new();
+    TABLE.get_or_init(Default::default)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{common_prefix, fnv};
+
+    #[test]
+    fn a_fingerprint_tracks_every_part_and_its_order() {
+        assert_eq!(fnv(&["tools", "prompt"]), fnv(&["tools", "prompt"]));
+        assert_ne!(fnv(&["tools", "prompt"]), fnv(&["tools", "prompU"]));
+        assert_ne!(fnv(&["ab"]), fnv(&["a", "b"]), "parts ran together");
+        assert_ne!(fnv(&["a", "b"]), fnv(&["b", "a"]));
+    }
+
+    #[test]
+    fn the_shared_prefix_stops_at_the_first_message_that_changed() {
+        let a = [(1u64, "system"), (2, "user"), (3, "assistant")];
+        let same = [(1u64, "system"), (2, "user"), (3, "assistant")];
+        assert_eq!(common_prefix(&a, &same), 3);
+        let rewritten = [(1u64, "system"), (9, "user"), (3, "assistant")];
+        assert_eq!(common_prefix(&a, &rewritten), 1);
+    }
 }
