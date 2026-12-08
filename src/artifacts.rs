@@ -282,10 +282,17 @@ pub async fn ensure(
             .items
             .get(&seq)
             .filter(|i| i.pver == PROJECTION_VERSION);
-        let files_match = tokio::fs::read_to_string(&rf).await.ok().as_deref()
-            == Some(output.as_str())
-            && tokio::fs::read_to_string(&cf).await.ok().as_deref()
-                == Some(pretty_args(&args_text).as_str());
+        // shortcut: an up-to-date entry is trusted, so only its files' existence is asked. A
+        // full read-and-compare of every artifact on every load re-reads the whole thread's
+        // history on every message; content drift is caught when the entry is missing or its
+        // pver changed, which is where a drift would have come from.
+        let files_present = match current {
+            Some(_) => {
+                tokio::fs::try_exists(&rf).await.unwrap_or(false)
+                    && tokio::fs::try_exists(&cf).await.unwrap_or(false)
+            }
+            None => false,
+        };
         // A preview written before a secret was known may hold it. Skip only when the
         // masker leaves both previews as they are.
         let previews_clean = current.is_none_or(|i| {
@@ -294,9 +301,7 @@ pub async fn ensure(
                 .flatten()
                 .all(|p| masker.text(p) == *p)
         });
-        if let (Some(_), true) = (current, files_match)
-            && previews_clean
-        {
+        if current.is_some() && files_present && previews_clean {
             continue;
         }
 

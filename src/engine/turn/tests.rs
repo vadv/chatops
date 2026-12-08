@@ -1325,14 +1325,13 @@ async fn finish_abandoned_does_not_deadlock_and_pairs_the_assistant() {
         b.attrs.insert("stop".into(), json!("tool_calls"));
         inner.blocks.push(b);
     }
-    let done = tokio::time::timeout(
+    tokio::time::timeout(
         Duration::from_secs(5),
         calls::finish_abandoned(&app, &h, "test"),
     )
     .await
     .expect("finish_abandoned must not deadlock")
     .unwrap();
-    let _ = done;
     let blocks = h.blocks();
     assert_eq!(blocks.len(), 2, "assistant + one placeholder");
     assert_eq!(blocks[1].kind, Kind::Tool);

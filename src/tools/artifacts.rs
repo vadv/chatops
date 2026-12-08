@@ -232,27 +232,44 @@ async fn artifact_grep(ctx: ToolCtx, args: Value) -> ToolResult {
         Some(format!("{thread_id}/"))
     };
 
-    let lines = crate::search::grep(&root, query, under.as_deref(), 50)?;
+    // Which tool wrote which artifact is the manifest's business, so the tool filter belongs to
+    // the walk. Filtering the returned lines instead answers "no matches" whenever the first
+    // `max` hits happen to belong to other tools.
+    let tool_filter = arg(&args, "tool").map(str::to_string);
+    let manifests = std::cell::RefCell::new(std::collections::HashMap::<String, Manifest>::new());
+    let tool_of = |path: &str| -> Option<String> {
+        let mut parts = path.split('/');
+        let thread = parts.next()?;
+        parts.next()?; // results | calls
+        let seq = parts.next()?.split('.').next()?.parse::<u64>().ok()?;
+        let mut cache = manifests.borrow_mut();
+        let m = cache.entry(thread.to_string()).or_insert_with(|| {
+            Manifest::load(&artifacts::manifest_path(
+                &ctx.app.store.thread_dir_path(&ctx.chat_id, thread),
+            ))
+        });
+        m.lookup(seq).map(|i| i.tool.clone())
+    };
+    let in_tool = |path: &str| match tool_filter.as_deref() {
+        None => true,
+        Some(tf) => tool_of(path).is_some_and(|t| t == tf),
+    };
+    let lines = crate::search::grep(&root, query, under.as_deref(), Some(&in_tool), 200)?;
 
     if lines.is_empty() {
-        return Ok(format!(
-            "No matches for /{query}/ in artifacts of thread {thread_id}."
-        ));
+        let scope = match tool_filter.as_deref() {
+            Some(tf) => format!("of tool `{tf}` in artifacts of thread {thread_id}."),
+            None => format!("in artifacts of thread {thread_id}."),
+        };
+        return Ok(format!("No matches for /{query}/ {scope}"));
     }
 
-    // Filter by tool name if requested.
-    let tool_filter = arg(&args, "tool");
+    // The current thread's manifest labels each hit; another thread's artifact shows "?".
     let manifest = Manifest::load(&artifacts::manifest_path(
         &ctx.app.store.thread_dir_path(&ctx.chat_id, &thread_id),
     ));
-
     let mut out = String::new();
-    let mut shown = 0;
-    for line in &lines {
-        if shown >= 20 {
-            out.push_str(&format!("… {} more matches omitted\n", lines.len() - shown));
-            break;
-        }
+    for line in lines.iter().take(20) {
         // Extract seq from path: .../<thread>/results/00000124.log
         let seq = line
             .path
@@ -265,11 +282,6 @@ async fn artifact_grep(ctx: ToolCtx, args: Value) -> ToolResult {
                 let is_call = line.path.contains("/calls/");
                 let item = manifest.lookup(s);
                 let tool = item.map(|i| i.tool.as_str()).unwrap_or("?");
-                if let Some(tf) = tool_filter
-                    && tool != tf
-                {
-                    continue;
-                }
                 (if is_call { "c" } else { "r" }, tool)
             }
             None => ("?", "?"),
@@ -279,7 +291,9 @@ async fn artifact_grep(ctx: ToolCtx, args: Value) -> ToolResult {
             "{label}{seq_str} · {tool_name} · line {}\n{}\n",
             line.line, line.text
         ));
-        shown += 1;
+    }
+    if lines.len() > 20 {
+        out.push_str(&format!("… {} more matches omitted\n", lines.len() - 20));
     }
     if let Some(first_seq) = lines.iter().find_map(|l| {
         l.path
@@ -303,4 +317,54 @@ async fn artifact_grep(ctx: ToolCtx, args: Value) -> ToolResult {
         out.push_str(suffix);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pointer_a_container_path_and_a_relative_path_reach_the_same_artifact() {
+        assert!(matches!(
+            parse_ref("r124"),
+            Some(Ref::Result {
+                seq: 124,
+                thread: None
+            })
+        ));
+        assert!(matches!(
+            parse_ref("  c12 "),
+            Some(Ref::Call {
+                seq: 12,
+                thread: None
+            })
+        ));
+        assert!(matches!(
+            parse_ref("/chat/artifacts/t-1/results/00000124.log"),
+            Some(Ref::Result {
+                seq: 124,
+                thread: Some(_)
+            })
+        ));
+        assert!(matches!(
+            parse_ref("t-1/calls/00000007.json"),
+            Some(Ref::Call {
+                seq: 7,
+                thread: Some(_)
+            })
+        ));
+        for junk in ["nonsense", "t-1/other/00000007.json", "t-1/results/x.log"] {
+            assert!(parse_ref(junk).is_none(), "{junk} is not a reference");
+        }
+    }
+
+    #[test]
+    fn a_thread_hint_never_walks_out_of_the_artifacts_directory() {
+        // The thread hint arrives from the model, and it is the only thing between this tool
+        // and another chat's files.
+        for bad in ["..", "../t-1", "a/b", "", ".hidden", "a\\b"] {
+            assert!(!is_safe_id(bad), "{bad} must not name a thread");
+        }
+        assert!(is_safe_id("01HZY3K9"));
+    }
 }

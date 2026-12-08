@@ -499,7 +499,6 @@ pub struct Writer {
     wire_file: Option<tokio::fs::File>,
     wire_buf: String,
     /// The last `w` written: the next entry takes `wire_seq + 1`. Loaded from the file.
-    #[allow(dead_code)] // read by `wire()` once commit() lands
     wire_seq: u64,
     /// Set by a failed write. Every method refuses afterwards; the handle is evicted at
     /// the end of the turn so nothing is ever built from a half-written state.
@@ -711,7 +710,6 @@ impl Writer {
 
     /// Append one wire entry. Takes the next `w` from the counter and returns it.
     /// Buffered until the next `sync`, in call order.
-    #[allow(dead_code)] // called by commit() in the next commit
     pub fn wire(&mut self, seq: u64, msg: &crate::llm::Msg) -> Result<u64, io::Error> {
         if self.poisoned {
             return Err(io::Error::other("writer is poisoned"));

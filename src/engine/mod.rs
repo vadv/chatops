@@ -346,6 +346,10 @@ impl App {
             keys: None,
             docker_host: None,
             secrets_key: key,
+            #[cfg(debug_assertions)]
+            dev_check: false,
+            #[cfg(debug_assertions)]
+            dev_check_provider: None,
         };
         let mut providers = ProviderStore::new(cfg.providers_path(), cfg.secrets_path())
             .load()
@@ -436,10 +440,7 @@ impl App {
     /// has to use the server the turn itself is talking to: an image handed to another provider
     /// is a credential sent to a host nobody asked for it to go to.
     pub async fn resolve_thread(&self, id: &str) -> Resolved {
-        let wanted = self
-            .peek(id)
-            .map(|h| h.meta().provider)
-            .unwrap_or_default();
+        let wanted = self.peek(id).map(|h| h.meta().provider).unwrap_or_default();
         self.resolve(&wanted).await
     }
 
@@ -593,11 +594,10 @@ mod tests {
         small.max_output_tokens = 1_024;
         providers.providers.push(small);
         app.save_providers(providers).await.unwrap();
-        let default_model = app
-            .providers()
-            .await
-            .default_provider()
-            .unwrap()
+        let stored = app.providers().await;
+        let default_model = stored
+            .find(&stored.default)
+            .expect("the test config preselects a provider")
             .model
             .clone();
 

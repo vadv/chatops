@@ -252,7 +252,7 @@ mod tests {
 
     #[test]
     fn over_budget_counts_every_message_including_the_tail() {
-        let wire = [entry(1, 1, Msg::User("x".repeat(600).into()))];
+        let wire = [entry(1, 1, Msg::User("x".repeat(600)))];
         // The entry alone is ~208 tokens; tail + clock add more.
         let tight = build(&ctx(&wire, 0, 230));
         assert!(tight.over_budget, "tail must be counted");

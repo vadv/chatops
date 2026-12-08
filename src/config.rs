@@ -34,6 +34,18 @@ pub struct Config {
     /// `<data>/secrets.key` unless named, so the data directory carries everything.
     #[arg(long, env = "CHAT_SECRETS_KEY")]
     pub secrets_key: Option<PathBuf>,
+
+    /// Debug builds only: instead of serving, run one throwaway chat and thread through the
+    /// provider the thread carries, print what happened, and exit. A distribution binary does
+    /// not contain the code at all.
+    #[cfg(debug_assertions)]
+    #[arg(long)]
+    pub dev_check: bool,
+
+    /// With `--dev-check`: switch the thread to this provider before running its turn.
+    #[cfg(debug_assertions)]
+    #[arg(long, requires = "dev_check")]
+    pub dev_check_provider: Option<String>,
 }
 
 impl Config {

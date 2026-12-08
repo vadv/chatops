@@ -66,11 +66,15 @@ impl App {
                 pending = Some(cut);
             }
         }
+        // A sealed assistant at the tail whose calls have no result. The recorded stop reason is
+        // deliberately not part of the test: a provider that finished with `stop` or `length`
+        // after emitting tool calls leaves exactly the same unpaired transcript, and the wire
+        // log would render an assistant with calls nobody answered — which the provider then
+        // refuses. The missing result is the problem, whatever caused it.
         if pending.is_none()
             && let Some(last) = blocks.last()
             && last.kind == Kind::Assistant
             && !last.tool_calls().is_empty()
-            && last.attrs.get("stop").and_then(Value::as_str) == Some("tool_calls")
         {
             pending = Some(blocks.len() - 1);
         }

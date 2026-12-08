@@ -120,20 +120,35 @@ pub fn tool(block: &Block, masker: &Masker, ctx: &WireCtx) -> Msg {
 fn render_call_dispatch(item: &artifacts::Item, seq: u64, thread: &str, args: &str) -> String {
     match item.pver {
         1 => artifacts::render_call(item, seq, thread, args),
-        _ => unreachable!(
-            "manifest item pver {} has no renderer in wire v{WIRE_VERSION}",
-            item.pver
-        ),
+        other => {
+            // A manifest written by another build — a newer deploy, or a rollback to an older
+            // binary. This runs on the load path, so panicking here would leave the thread
+            // unopenable; the call renders as its raw arguments, which is what a thread looked
+            // like before projections existed. Cost: one step's cache miss. Say it loudly.
+            tracing::error!(
+                seq,
+                thread,
+                pver = other,
+                "manifest item has no renderer in wire v{WIRE_VERSION}; rendering its call raw"
+            );
+            args.to_string()
+        }
     }
 }
 
 fn render_result_dispatch(item: &artifacts::Item, seq: u64, thread: &str, content: &str) -> String {
     match item.pver {
         1 => artifacts::render_result(item, seq, thread, content),
-        _ => unreachable!(
-            "manifest item pver {} has no renderer in wire v{WIRE_VERSION}",
-            item.pver
-        ),
+        other => {
+            tracing::error!(
+                seq,
+                thread,
+                pver = other,
+                "manifest item has no renderer in wire v{WIRE_VERSION}; projecting its result the \
+                 legacy way"
+            );
+            legacy_project(content, seq, MAX_TOOL_RESULT)
+        }
     }
 }
 
@@ -560,6 +575,9 @@ where
     // cannot happen: the bootstrap repair writes placeholders before `ensure` runs.
     let unpaired = find_unpaired(blocks);
     let repaired_blocks: Vec<Block>;
+    // Each placeholder is built from a call and records the assistant that call belongs to, so
+    // the wire placement below keys on that identity, not on the order the tail is in.
+    let mut follow: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     let blocks: &[Block] = if unpaired.is_empty() {
         blocks
     } else {
@@ -567,17 +585,18 @@ where
         let mut seq = blocks.last().map_or(1, |b| b.seq + 1);
         let mut extra = blocks.to_vec();
         for u in &unpaired {
+            let Some(assistant) = blocks.iter().find(|b| b.seq == u.assistant_seq) else {
+                continue;
+            };
             for id in &u.call_ids {
-                let call = blocks
-                    .iter()
-                    .find(|b| b.seq == u.assistant_seq)
-                    .and_then(|b| {
-                        b.tool_calls()
-                            .into_iter()
-                            .find(|(c, _)| &c.id == id)
-                            .map(|(c, _)| c)
-                    });
-                let Some(call) = call else { continue };
+                let Some(call) = assistant
+                    .tool_calls()
+                    .into_iter()
+                    .find(|(c, _)| &c.id == id)
+                    .map(|(c, _)| c)
+                else {
+                    continue;
+                };
                 let mut ph = Block::tool(seq, &now, call);
                 ph.output =
                     "The tool did not run: the turn ended before its result was written.".into();
@@ -586,6 +605,7 @@ where
                 ph.attrs.insert("ms".into(), serde_json::json!(0));
                 ph.attrs
                     .insert("code".into(), serde_json::json!("repaired"));
+                follow.entry(u.assistant_seq).or_default().push(seq);
                 extra.push(ph);
                 seq += 1;
             }
@@ -593,20 +613,9 @@ where
         repaired_blocks = extra;
         &repaired_blocks
     };
-    // Which placeholder seqs answer which assistant.
-    let after_assistant: BTreeMap<u64, Vec<u64>> = {
-        let n_placeholders: usize = unpaired.iter().map(|u| u.call_ids.len()).sum();
-        let tail = &blocks[blocks.len() - n_placeholders..];
-        let mut map = BTreeMap::new();
-        let mut it = tail.iter();
-        for u in &unpaired {
-            map.insert(
-                u.assistant_seq,
-                (&mut it).take(u.call_ids.len()).map(|b| b.seq).collect(),
-            );
-        }
-        map
-    };
+    // Which placeholder answers which assistant — recorded while they were made, not counted
+    // back out of the tail afterwards.
+    let after_assistant: BTreeMap<u64, Vec<u64>> = follow;
     let placeholder_seqs: std::collections::HashSet<u64> =
         after_assistant.values().flatten().copied().collect();
 
@@ -627,7 +636,20 @@ where
     // A whole-file render for a version change, or for a legacy repair (the file is
     // being made anyway; the placeholders must be placed, not appended).
     let versioned = existing.iter().any(|l| l.v != WIRE_VERSION);
-    if versioned || !unpaired.is_empty() {
+    // A block whose entry is missing while a LATER block already has one is a mid-log hole:
+    // appending it now would place the message after entries the model has already been sent,
+    // which breaks assistant/tool pairing. The file is rendered anew instead — the third
+    // logged whole-file rewrite, after a version migration and the legacy unpaired repair.
+    let seen: std::collections::HashSet<u64> = existing.iter().map(|l| l.seq).collect();
+    let mid_log_hole = blocks
+        .iter()
+        .rposition(|b| seen.contains(&b.seq))
+        .is_some_and(|last| {
+            blocks[..last]
+                .iter()
+                .any(|b| rendered.contains_key(&b.seq) && !seen.contains(&b.seq))
+        });
+    if versioned || !unpaired.is_empty() || mid_log_hole {
         // The one whole-file rewrite. Every block is rendered in block order with fresh `w`s.
         let old = existing.first().map(|l| l.v).unwrap_or(0);
         // Placeholder tool blocks (a legacy repair) follow their assistant in the wire,
@@ -802,7 +824,7 @@ mod ensure_tests {
     use serde_json::json;
 
     fn user(seq: u64) -> Block {
-        Block::user(seq, "2026-01-01T00:00:00Z", &format!("u{seq}"))
+        Block::user(seq, "2026-01-01T00:00:00Z", format!("u{seq}"))
     }
 
     fn assistant(seq: u64, calls: &[(&str, &str)]) -> Block {
@@ -970,10 +992,75 @@ mod ensure_tests {
         assert!(ensure(&p, &blocks, render).await.is_ok());
     }
 
+    #[tokio::test]
+    async fn a_hole_in_the_middle_renders_the_file_anew_in_block_order() {
+        // A lost entry in the middle must not be appended at the end: the model would read the
+        // answer before the question, and an assistant would sit next to the wrong tool result.
+        let (_d, p) = tmp().await;
+        let blocks = vec![
+            user(1),
+            assistant(2, &[("c1", "{}")]),
+            tool(3, "c1"),
+            user(4),
+        ];
+        let mut text = String::new();
+        for (w, seq) in [(1u64, 1u64), (2u64, 3u64)] {
+            let b = if seq == 1 { user(1) } else { tool(3, "c1") };
+            let line = serde_json::json!({
+                "w": w, "seq": seq, "v": WIRE_VERSION, "msg": render(&b).unwrap().to_json()
+            });
+            text.push_str(&line.to_string());
+            text.push('\n');
+        }
+        tokio::fs::write(&p, text).await.unwrap();
+
+        let (entries, report) = ensure(&p, &blocks, render).await.unwrap();
+        let seqs: Vec<u64> = entries.iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, vec![1, 2, 3, 4], "block order, not append order");
+        let ws: Vec<u64> = entries.iter().map(|e| e.w).collect();
+        assert_eq!(ws, vec![1, 2, 3, 4], "fresh wire numbers");
+        assert!(
+            report.migrated.is_some(),
+            "a hole is a logged whole-file render"
+        );
+    }
+
+    #[test]
+    fn a_manifest_item_from_another_build_renders_instead_of_panicking() {
+        // `pver` comes from a file another build wrote. The load path must not panic over it.
+        let mut item = artifacts::Item {
+            tool: "container_exec".into(),
+            call_id: "c1".into(),
+            call: artifacts::PartInfo {
+                bytes: 900,
+                inline: false,
+                preview: Some("some args".into()),
+            },
+            result: artifacts::ResultInfo {
+                bytes: 900,
+                inline: false,
+                ok: true,
+                ms: 12,
+                preview: Some("some output".into()),
+            },
+            pver: 99,
+        };
+        let call = render_call_dispatch(&item, 7, "t1", "{\"cmd\":\"ls\"}");
+        assert_eq!(
+            call, "{\"cmd\":\"ls\"}",
+            "the raw arguments, as before projections"
+        );
+        let result = render_result_dispatch(&item, 7, "t1", "plain output");
+        assert!(result.contains("plain output"), "{result}");
+        item.pver = 1;
+        assert!(
+            render_result_dispatch(&item, 7, "t1", "plain output").contains("r7 · "),
+            "v1 still renders the stub"
+        );
+    }
+
     #[test]
     fn a_secret_in_a_preview_is_detected() {
-        let mut masker = Masker::default();
-        let _ = &mut masker;
         let m = Masker::new(&[crate::secrets::Secret {
             meta: crate::secrets::Meta {
                 name: "t".into(),

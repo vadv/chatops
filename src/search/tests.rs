@@ -605,20 +605,40 @@ fn grep_finds_what_words_lose() {
     )
     .unwrap();
     std::fs::write(root.join("notes.md"), "not a host\n").unwrap();
-    let hits = grep(&root, r"10\.0\.0\.\d+", None, 10).unwrap();
+    let hits = grep(&root, r"10\.0\.0\.\d+", None, None, 10).unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!((hits[0].path.as_str(), hits[0].line), ("hosts/prod.md", 3));
     assert!(hits[0].text.contains("10.0.0.12"));
     assert!(
-        grep(&root, r"10\.0\.0\.\d+", Some("notes.md"), 10)
+        grep(&root, r"10\.0\.0\.\d+", Some("notes.md"), None, 10)
             .unwrap()
             .is_empty()
     );
     assert!(
-        grep(&root, "NODE", None, 10).unwrap().len() == 1,
+        grep(&root, "NODE", None, None, 10).unwrap().len() == 1,
         "case-insensitive"
     );
-    assert!(grep(&root, "(unclosed", None, 10).is_err());
+    assert!(grep(&root, "(unclosed", None, None, 10).is_err());
+}
+
+#[test]
+fn a_path_filter_runs_during_the_walk_not_after_the_cap() {
+    // artifact_grep filters by the tool that wrote each artifact. Filtering the returned lines
+    // instead reports "no matches" as soon as the cap fills with other files' hits.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("workspace");
+    std::fs::create_dir_all(root.join("t1/results")).unwrap();
+    let noise: String = (0..30).map(|i| format!("noise {i}\n")).collect();
+    std::fs::write(root.join("t1/results/00000001.log"), noise).unwrap();
+    std::fs::write(root.join("t1/results/00000002.log"), "the needle here\n").unwrap();
+
+    let capped = grep(&root, "needle|noise", None, None, 10).unwrap();
+    assert_eq!(capped.len(), 10, "the cap is the cap");
+
+    let keep_second = |p: &str| p.ends_with("00000002.log");
+    let kept = grep(&root, "needle|noise", None, Some(&keep_second), 10).unwrap();
+    assert_eq!(kept.len(), 1, "only the kept file was opened");
+    assert!(kept[0].text.contains("needle"));
 }
 
 #[test]

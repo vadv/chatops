@@ -195,13 +195,9 @@ impl ProviderConfig {
         self.providers.iter().find(|p| p.base_url == base_url)
     }
 
-
-    /// The provider the new-thread form preselects, or `None` when nothing is preselected.
-    /// Read when a thread is created — never while one runs.
-    #[must_use]
-    pub fn default_provider(&self) -> Option<&Provider> {
-        self.find(&self.default)
-    }
+    // There is no `default_provider()` any more: nothing in the execution path asks the config's
+    // preference, and a method that only the new-thread form could use invites someone to call
+    // it from a turn. `ProviderConfig::default` is read once, at creation.
 
     /// Which provider answers a thread: exactly the one its `ThreadMeta.provider` names.
     /// No default, no fallback. A name that is gone is an error the operator fixes; asking
@@ -218,8 +214,7 @@ impl ProviderConfig {
                 "No provider is configured. Add one under Admin → Model before running a turn."
                     .to_string()
             } else {
-                "This thread has no provider chosen. Pick one for it in the composer."
-                    .to_string()
+                "This thread has no provider chosen. Pick one for it in the composer.".to_string()
             });
         }
         Resolved::Unresolved(format!(
@@ -428,7 +423,7 @@ mod tests {
     fn the_form_default_answers_no_thread() {
         let mut c = config();
         c.default = String::new();
-        assert!(c.default_provider().is_none(), "nothing is preselected");
+        assert!(c.default.is_empty(), "nothing is preselected");
         let Resolved::Unresolved(why) = c.resolve("") else {
             panic!("nothing is chosen, so nothing answers");
         };
