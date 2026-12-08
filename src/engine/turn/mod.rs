@@ -162,13 +162,8 @@ async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &Cancellation
     // The thread decides which server answers it, so the whole turn — endpoint, key, model,
     // context budget, sampling — follows that choice rather than whatever the service defaults
     // to now.
-    let provider = match app.resolve(h.meta().provider.as_deref()).await {
-        Resolved::Found { provider, note } => {
-            if let Some(note) = note {
-                notice(app, h, "provider", &note).await.ok();
-            }
-            provider
-        }
+    let provider = match app.resolve(&h.meta().provider).await {
+        Resolved::Found { provider } => provider,
         Resolved::Unresolved(note) => {
             notice(app, h, "provider", &note).await.ok();
             return Outcome::Failed(note);
@@ -360,10 +355,9 @@ pub async fn context_report(app: &App, id: &str) -> Result<serde_json::Value, Ap
     let chat = app.store.read_chat_meta(&h.chat_id).await?;
     let meta = h.meta();
     // The readout has to describe the server this thread will actually ask, not whichever one
-    // The readout has to describe the server this thread will actually ask, not whichever one
     // the service uses elsewhere: the ctx chip is a promise about a specific window. With no
     // server to promise about it says so, rather than reporting a window of zero.
-    let provider = match app.resolve(meta.provider.as_deref()).await {
+    let provider = match app.resolve(&meta.provider).await {
         Resolved::Found { provider, .. } => provider,
         Resolved::Unresolved(note) => {
             return Err(AppError::new(

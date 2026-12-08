@@ -107,16 +107,18 @@ export function Composer({
   // Images stay for the thread, like a draft, until they are sent or removed.
   useEffect(() => setAttached([]), [thread]);
 
-  // Which server this thread asks. Seeded from the thread's own record, so a reload shows
-  // what is really set rather than the service default.
-  const [providerChoice, setProviderChoice] = useState<string | null>(provider ?? null);
-  useEffect(() => setProviderChoice(provider ?? null), [thread, provider]);
+  // Which server this thread asks: its own, and the only one. Seeded from the thread's record,
+  // so a reload shows what is really set. An empty name means nobody chose yet — the thread
+  // then refuses to run and says so; nothing here picks a server on its behalf.
+  const [providerChoice, setProviderChoice] = useState<string | null>(provider || null);
+  useEffect(() => setProviderChoice(provider || null), [thread, provider]);
 
   const providers = state.providers?.providers ?? [];
   const chosen = providers.find((p) => p.name === providerChoice);
   const report = useContextReport(thread, running, contextStamp);
-  // Following the service means asking its default. The chip says which server that is,
-  // because "the service" is not a thing an operator can check.
+  // The config's preselected server: the value the new-thread form starts with. It answers no
+  // thread; it is named here only so the image hint has something to say when this thread's own
+  // server has gone and the real one is unknown.
   const fallback = providers.find((p) => p.name === state.providers?.default);
   // Which model would look at an attached image: this thread's own server if it has eyes of
   // its own, otherwise the service's fallback. Saying "DeepSeek" when the server itself has
@@ -332,17 +334,13 @@ export function Composer({
                 {onProviderChange && providers.length > 0 && (
                   <>
                     <div className="menu-title">Model</div>
-                    <button
-                      type="button"
-                      className={cx('menu-item', !chosen && 'current')}
-                      onClick={() => pick(null, onProviderChange, providerChoice, setProviderChoice)}
-                    >
-                      <span className="opt-mark">{!chosen && <Check size={12} />}</span>
-                      <span className="opt-text">
-                        <span className="opt-title">Follow the service</span>
-                        <span className="opt-sub">{fallback ? `${fallback.name} · ${fallback.model}` : 'no default is set'}</span>
-                      </span>
-                    </button>
+                    {!chosen && (
+                      <div className="menu-title">
+                        {provider
+                          ? `${provider} is gone — choose a server below`
+                          : 'choose a server below — this thread refuses until it has one'}
+                      </div>
+                    )}
                     {providers.map((p) => (
                       <button
                         key={p.name}

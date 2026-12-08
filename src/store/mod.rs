@@ -162,10 +162,12 @@ pub struct ThreadMeta {
     /// the next turn starts, so it cannot survive the operator's answer into a later turn.
     #[serde(default)]
     pub waiting_for_user: Option<PendingQuestion>,
-    /// Which named provider this thread talks to; None follows the service default. It lives
-    /// with the thread so the next turn, and the next restart, ask the same server.
+    /// Which named provider this thread talks to — the only one its turns ask. Empty means
+    /// "nobody chose yet", which refuses a turn instead of asking the service default. A state
+    /// file written before this was a plain string reads as empty; the thread then says so on
+    /// its first turn, and nothing rewrites it behind the operator's back.
     #[serde(default)]
-    pub provider: Option<String>,
+    pub provider: String,
 }
 
 impl ThreadMeta {
@@ -701,7 +703,7 @@ mod tests {
             digest_w: 0,
             last_error: None,
             waiting_for_user: None,
-            provider: None,
+            provider: String::new(),
         };
         store.create_thread(&meta, "NONCE12345").await.unwrap();
 
@@ -857,7 +859,7 @@ mod tests {
             digest_w: 0,
             last_error: None,
             waiting_for_user: None,
-            provider: None,
+            provider: String::new(),
         };
         store.create_thread(&meta, "nonce").await.unwrap();
         let listed = store.list_threads(&chat.id).await;
@@ -1002,7 +1004,7 @@ port 7878
             digest_w: 0,
             last_error: None,
             waiting_for_user: None,
-            provider: None,
+            provider: String::new(),
         };
         store.create_thread(&meta, "NONCE12345").await.unwrap();
 

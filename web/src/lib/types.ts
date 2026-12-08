@@ -38,8 +38,9 @@ export interface ProviderRow {
 }
 
 export interface ProviderConfig {
-  /** The provider a thread with no choice of its own asks; null when there is none. */
-  default: string | null;
+  /** The server the new-thread form preselects; "" when nothing is preselected. It answers no
+   *  thread on its own — every thread carries its own `provider`. */
+  default: string;
   providers: Provider[];
 }
 
@@ -188,8 +189,9 @@ export interface ThreadMeta {
   chat: string;
   title: string;
   status: ThreadStatus;
-  /** The named server this thread asks; nothing means the service's own endpoint. */
-  provider?: string | null;
+  /** The named server this thread asks, and the only one it can ask. "" means nobody chose:
+   *  the thread refuses to run rather than asking whatever the service prefers. */
+  provider?: string;
   /** What the running turn is busy with; absent when idle. */
   phase?: string | null;
   created: string;

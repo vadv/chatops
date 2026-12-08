@@ -354,7 +354,7 @@ impl App {
         if providers.providers.is_empty() {
             // A test directory with nothing in it still has to answer. A test that wants a
             // server of its own writes one into the store before it opens the app.
-            providers.default = Some("mock".into());
+            providers.default = "mock".into();
             providers.providers.push(mock_provider());
         }
         let app = App::new(cfg, store, keys, providers);
@@ -436,14 +436,16 @@ impl App {
     /// has to use the server the turn itself is talking to: an image handed to another provider
     /// is a credential sent to a host nobody asked for it to go to.
     pub async fn resolve_thread(&self, id: &str) -> Resolved {
-        let wanted = self.peek(id).and_then(|h| h.meta().provider);
-        self.resolve(wanted.as_deref()).await
+        let wanted = self
+            .peek(id)
+            .map(|h| h.meta().provider)
+            .unwrap_or_default();
+        self.resolve(&wanted).await
     }
 
-    /// Which model answers a thread naming `provider`, and what the operator has to be told
-    /// about it: a thread naming a server that has gone answers from the default and says so;
-    /// with nothing to answer from, the refusal names the file to fix.
-    pub async fn resolve(&self, provider: Option<&str>) -> Resolved {
+    /// Which model answers a thread: the provider it names, and only that. A name that is
+    /// gone, or no name at all, is a refusal whose text says what the operator has to pick.
+    pub async fn resolve(&self, provider: &str) -> Resolved {
         self.providers.read().await.resolve(provider)
     }
 
@@ -542,7 +544,7 @@ mod tests {
             app.patch_thread(&h, None, None, Some("second".into()))
                 .await
                 .unwrap();
-            assert_eq!(h.meta().provider.as_deref(), Some("second"));
+            assert_eq!(h.meta().provider, "second");
             assert!(
                 app.patch_thread(&h, None, None, Some("ghost".into()))
                     .await
@@ -550,11 +552,14 @@ mod tests {
                 "an unknown provider must be refused, not stored"
             );
 
-            // Back to the service default.
-            app.patch_thread(&h, None, None, Some("".into()))
-                .await
-                .unwrap();
-            assert_eq!(h.meta().provider, None);
+            // Un-choosing is not a thing: a thread that names nothing has no server to ask,
+            // so an empty patch is refused instead of being stored as "follow the default".
+            assert!(
+                app.patch_thread(&h, None, None, Some("".into()))
+                    .await
+                    .is_err(),
+                "a thread must name exactly one provider"
+            );
             app.patch_thread(&h, None, None, Some("second".into()))
                 .await
                 .unwrap();
@@ -564,8 +569,8 @@ mod tests {
         let app = App::for_tests(dir.path()).await;
         let h = app.thread(&thread_id).await.unwrap();
         assert_eq!(
-            h.meta().provider.as_deref(),
-            Some("second"),
+            h.meta().provider,
+            "second",
             "the choice survives the restart"
         );
     }
@@ -597,24 +602,18 @@ mod tests {
             .clone();
 
         let h = app.create_thread(&chat.id, None).await.unwrap();
-        let Resolved::Found {
-            provider: follow,
-            note,
-        } = app.resolve(None).await
-        else {
-            panic!("the default provider must answer");
+        // Creation copies the form's preselection into the thread, and from then on that name
+        // is the only thing that can answer it.
+        assert_eq!(h.meta().provider, "mock", "a new thread carries a choice");
+        let Resolved::Found { provider: own } = app.resolve(&h.meta().provider).await else {
+            panic!("the thread's own provider must answer");
         };
-        assert_eq!(follow.model, default_model, "no choice means the default");
-        assert!(note.is_none());
+        assert_eq!(own.model, default_model, "and it answers the thread");
 
         app.patch_thread(&h, None, None, Some("small".into()))
             .await
             .unwrap();
-        let Resolved::Found {
-            provider: own,
-            note,
-        } = app.resolve(h.meta().provider.as_deref()).await
-        else {
+        let Resolved::Found { provider: own } = app.resolve(&h.meta().provider).await else {
             panic!("a configured provider must answer");
         };
         assert_eq!(own.model, "tiny", "the thread asks its own server");
@@ -622,25 +621,15 @@ mod tests {
         assert_eq!(own.context_window, 8_192, "with that server's window");
         assert_eq!(own.max_output_tokens, 1_024);
         assert_eq!(own.prompt_budget(), 8_192 - 1_024 - 512);
-        assert!(note.is_none());
 
-        // The server is removed from under the thread.
+        // The server is removed from under the thread: it refuses, and nothing else answers.
         let mut cleared = app.providers().await;
         cleared.providers.retain(|p| p.name != "small");
         app.save_providers(cleared).await.unwrap();
-        let Resolved::Found {
-            provider: back,
-            note,
-        } = app.resolve(Some("small")).await
-        else {
-            panic!("the default must take over");
+        let Resolved::Unresolved(said) = app.resolve(&h.meta().provider).await else {
+            panic!("a vanished provider must not be swapped for another");
         };
-        let said = note.expect("a vanished provider must be reported, not swapped silently");
         assert!(said.contains("small"), "{said}");
-        assert_eq!(
-            back.model, default_model,
-            "and it falls back to the default"
-        );
     }
 
     /// A message carries what the operator attached — only files that are really under

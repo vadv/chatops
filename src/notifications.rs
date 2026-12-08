@@ -604,7 +604,7 @@ mod tests {
             digest_w: 0,
             last_error: None,
             waiting_for_user: None,
-            provider: None,
+            provider: String::new(),
         }
     }
 

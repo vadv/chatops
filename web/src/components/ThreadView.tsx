@@ -620,7 +620,7 @@ export function ThreadView({ id }: { id: string }) {
                 // Rethrown so the composer can put its chip back: a chip left showing a server
                 // the service refused would be a lie until the page was reloaded.
                 try {
-                  await api.patchThread(id, { provider: name ?? '' });
+                  if (!name) return; // A thread always names one server; there is nothing to clear.
                 } catch (err) {
                   toast(messageOf(err), 'error');
                   throw err;

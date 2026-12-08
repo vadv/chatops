@@ -262,7 +262,7 @@ export function Model() {
     const isDefault = name !== '' && name === defaultName;
     const question = isDefault
       ? `Remove ${name}? It is the default, so new threads would have no server.`
-      : `Remove ${name || 'this provider'}? Threads naming it fall back to the default.`;
+      : `Remove ${name || 'this provider'}? Threads naming it stop until you choose another.`;
     if (!(await confirm(question, 'Remove'))) return;
     setForm((f) => ({
       cards: f.cards.filter((x) => x.id !== c.id),

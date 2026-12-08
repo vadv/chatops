@@ -242,7 +242,9 @@ impl App {
             digest_w: 0,
             last_error: None,
             waiting_for_user: None,
-            provider: None,
+            // What the new-thread form had preselected becomes this thread's own choice right
+            // here: from now on only `meta.provider` decides where its turns go.
+            provider: self.providers.read().await.default.clone(),
         };
         self.store.create_thread(&meta, &ids::nonce()).await?;
         let h = self.load_thread(chat_id, &meta.id).await?;
@@ -579,16 +581,20 @@ impl App {
         }
         if let Some(provider) = provider {
             let wanted = provider.trim();
-            // An empty name means "follow the service default again", and that is stored as
-            // nothing, never as an empty string a later reader would have to guess about.
-            let wanted = (!wanted.is_empty()).then(|| wanted.to_string());
-            if let Some(name) = &wanted
-                && !self.providers().await.names().contains(name)
-            {
-                return Err(AppError::bad_request(format!("no such provider: {name}")));
+            // A thread always names exactly one provider. An empty patch used to mean "follow
+            // the service default again"; nothing follows a default any more, so it is refused.
+            if wanted.is_empty() {
+                return Err(AppError::bad_request(
+                    "a thread must name one provider; pick one for it in the composer",
+                ));
+            }
+            if !self.providers().await.names().iter().any(|n| n == wanted) {
+                return Err(AppError::bad_request(format!(
+                    "provider `{wanted}` no longer exists; choose another"
+                )));
             }
             let mut inner = h.lock();
-            inner.meta.provider = wanted;
+            inner.meta.provider = wanted.to_string();
             inner.meta.updated = ids::now_rfc3339();
             emit_status(&mut inner);
         }
