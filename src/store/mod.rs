@@ -166,8 +166,18 @@ pub struct ThreadMeta {
     /// "nobody chose yet", which refuses a turn instead of asking the service default. A state
     /// file written before this was a plain string reads as empty; the thread then says so on
     /// its first turn, and nothing rewrites it behind the operator's back.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "stored_provider")]
     pub provider: String,
+}
+
+/// A state file written while `provider` was an `Option` holds `"provider": null`. That reads as
+/// "nobody chose yet" — the thread refuses its first turn and says why — instead of failing the
+/// load, which would lock the operator out of a thread they were using yesterday.
+fn stored_provider<'de, D>(d: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
 }
 
 impl ThreadMeta {
@@ -788,6 +798,34 @@ mod tests {
                 .is_err(),
             "the prefix is stripped, the rest is still confined"
         );
+    }
+
+    /// Threads written before the field existed, and threads written while it was an `Option`,
+    /// both have to open. The refusal belongs to the turn, not to reading the thread.
+    #[test]
+    fn a_state_file_that_names_no_provider_reads_as_empty() {
+        let base = || {
+            json!({
+                "id": "T",
+                "chat": "C",
+                "title": "",
+                "status": "idle",
+                "created": "2026-01-01T00:00:00Z",
+                "updated": "2026-01-01T00:00:00Z"
+            })
+        };
+        let absent = base();
+        let mut null = base();
+        null["provider"] = json!(null);
+        let mut named = base();
+        named["provider"] = json!("ollama");
+
+        for raw in [absent, null] {
+            let meta: ThreadMeta = serde_json::from_value(raw).unwrap();
+            assert!(meta.provider.is_empty(), "an unchosen provider is empty");
+        }
+        let meta: ThreadMeta = serde_json::from_value(named).unwrap();
+        assert_eq!(meta.provider, "ollama", "a named one is kept");
     }
 
     #[test]
