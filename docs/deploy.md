@@ -4,6 +4,9 @@ Nothing here is automated: there is no CI, no deploy script and no timer. A depl
 commands someone types. This page is where those commands live, because the machine they run on
 holds no copy of them.
 
+Run `make check` locally first: the deploy build runs the same gate (`npm run build` is
+`tsc --noEmit -p . && vite build`), and it fails faster and cheaper here than on the host.
+
 ## What is where
 
 | | |
@@ -33,7 +36,16 @@ ssh fedora 'sudo install -m 0755 ~/chatops-src/target/release/chat /usr/local/bi
             && sudo systemctl restart chatops'
 ```
 
-Then check, rather than hope:
+Then check that the binary actually changed, before installing it. `npm run build` typechecks every
+file in `web/src`, tests included, and there is no `@types/node` - so one test reaching for node APIs
+aborts `make build` in the vite step, cargo never runs, and the install copies yesterday's binary
+while the shell still looks green:
+
+```sh
+ssh fedora 'sha256sum ~/chatops-src/target/release/chat /usr/local/bin/chatops'
+```
+
+Two different hashes is what "built" means. Then check the service:
 
 ```sh
 ssh fedora 'systemctl is-active chatops && journalctl -u chatops -n 30 --no-pager'
