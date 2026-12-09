@@ -369,9 +369,6 @@ impl App {
         Ok(())
     }
 
-    /// Resolve one explicit question and put its answer into the normal message queue. The gate
-    /// makes two devices racing an Approve harmless: the second sees no pending question. The UI
-    /// route is access-key authenticated; the push route additionally requires the one-time token.
     /// Expire one pending question even if nobody clicks it. Restart schedules the same deadline
     /// again; a question answered meanwhile fails the id check and leaves no trace.
     pub(crate) fn schedule_question_expiry(
@@ -422,6 +419,9 @@ impl App {
         });
     }
 
+    /// Resolve one explicit question and put its answer into the normal message queue. The gate
+    /// makes two devices racing an Approve harmless: the second sees no pending question. The UI
+    /// route is access-key authenticated; the push route additionally requires the one-time token.
     pub async fn answer_question(
         self: &Arc<Self>,
         h: Arc<ThreadHandle>,
