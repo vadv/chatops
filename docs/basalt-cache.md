@@ -75,6 +75,44 @@ input tokens re-reads all of it on every step, because that is what this engine 
 `digest_w` at 172 while the digest covered blocks to 289, so every request carried 187 kB of summarised
 history on top of the window. That half was ours. The rest is the engine's.
 
+## The fresh thread: a provider whose hit rate is not ours
+
+`01M9CFM7`, a new thread on `glm-5.4`, three steps, four seconds apart at the end:
+
+```
+04:05:27  input= 8741  cached=    0   0.0%   the cold step
+04:05:40  input= 8768  cached= 8576  97.8%   gap 13 s
+04:05:44  input= 9018  cached=    0   0.0%   gap 4 s
+```
+
+The application's own trace of those steps says the prefix did not change:
+
+```
+shared_with_last=3  first_change=3: system -> assistant   cached=8576
+shared_with_last=5  first_change=5: system -> assistant   cached=0
+```
+
+`tools`, `head` and `digest` are the same fingerprints in both, and the messages that differ are the ones
+appended. Same provider, same session, 97.8 % then 0 % in four seconds: the hit rate is the provider's to
+decide, and a thread that shows it falling is not evidence about the service.
+
+Over every thread of the service, one step's reuse against the pause before it (a step with `cached = 0` is
+excluded, because the cold step is free of information):
+
+| pause | `glm-5.4` | `kimi-3.1` | `qwen38` |
+| --- | --- | --- | --- |
+| under 5 s | 99 % of 233 | 100 % of 43 | 84 % of 19 |
+| 5-30 s | 85 % of 796 | 99 % of 284 | 81 % of 139 |
+| 30-120 s | 85 % of 319 | 86 % of 96 | 61 % of 66 |
+
+The local engine is the one that misses often, but `glm` and `kimi` miss on a two-second pause too. That is
+a provider's cache, not this service's prefix.
+
+The same holds for the size of the fall. Across 246 falling steps of `01M98F9Z`, the part that was not
+reused is far bigger than what the prompt grew: median growth 1 549 tokens against 503 756 to 618 702
+rewritten, and in 119 of 119 of the largest of them the growth is smaller than the rewritten part. A
+service that resent a changed history would show the growth equal to the rewrite. It does not.
+
 ## Two things to know before reading the engine again
 
 - The engine's API key is 49 bytes: 48 characters and a newline (`/qwen3.8-flash-next/secrets/api-key`).
