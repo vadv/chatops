@@ -128,13 +128,14 @@ export function ContextBreakdown({ report, thread }: { report: ContextReport | n
           {folding ? 'Folding…' : 'Fold now'}
         </button>
         <span className="ctx-fold-note">
-          {folded || 'Move the oldest turns into the digest now. The newest three turns stay verbatim.'}
+          {/* What the button does is in the button; what it does not do — take the last three
+              turns — is the only part worth a sentence. */}
+          {folded || 'The newest three turns stay verbatim.'}
         </span>
       </div>
       <p className="ctx-foot">
-        An estimate of the next prompt; {compact(report.reply)} tokens are kept free for the reply
-        {report.reported != null && `; the last one was ${compact(report.reported)} as the model server counted them`}. As the window fills
-        up, older turns fold into the digest.
+        An estimate of the next prompt. {compact(report.reply)} kept free for the reply
+        {report.reported != null && ` · last counted ${compact(report.reported)}`}.
       </p>
     </>
   );

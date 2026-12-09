@@ -171,6 +171,9 @@ class Store {
         threadStores.delete(id);
         const seen = { ...s.seen };
         delete seen[id];
+        // `setSeen` writes only `seen`, so the threads it just lost would stay on screen until
+        // the next full read: the panel that lists them keeps showing a thread that is gone.
+        this.set({ threads });
         this.setSeen(seen);
         break;
       }
