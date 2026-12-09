@@ -2,7 +2,7 @@
 // the window are split. Both are the numbers an operator acts on, so both are pinned.
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
-import { cacheHealth, contextParts, modelState, StatusLine } from './StatusLine';
+import { cacheShare, contextParts, modelState, StatusLine } from './StatusLine';
 
 afterEach(cleanup);
 
@@ -51,11 +51,20 @@ describe('contextParts', () => {
   });
 });
 
-describe('cacheHealth', () => {
-  it('is lost when the cache did not grow with the prompt, and quiet before the first reply', () => {
-    expect(cacheHealth(null)).toBeNull();
-    expect(cacheHealth({ cached: 9000, input: 10000 })).toBe('ok');
-    expect(cacheHealth({ cached: 8000, input: 10000 })).toBe('lost');
+describe('cacheShare', () => {
+  const a = (cached: number | null, input: number | null) => ({ kind: 'assistant', usage: { input, cached } });
+  it('is null before the first reply has a reading', () => {
+    expect(cacheShare([])).toBeNull();
+    expect(cacheShare([{ kind: 'user' }, a(null, null)])).toBeNull();
+  });
+  it('averages cached over input across the assistant turns, not just the last', () => {
+    expect(cacheShare([a(0, 10000), a(9000, 10000)])).toEqual({ cached: 9000, input: 20000 });
+  });
+  it('skips turns without a reading and non-assistant blocks', () => {
+    expect(cacheShare([{ kind: 'user', usage: { input: 5, cached: 5 } } as never, a(null, 100), a(8000, 10000)])).toEqual({
+      cached: 8000,
+      input: 10000,
+    });
   });
 });
 

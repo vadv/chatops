@@ -57,20 +57,21 @@ export function contextParts(report: ContextReport | null, blocks: { kind: strin
   ];
 }
 
-/** What the last model call was served from the prefix cache, or null before the first reply. */
-function cacheShare(blocks: { kind: string; usage?: { input: number | null; cached?: number | null } }[]) {
-  for (let i = blocks.length - 1; i >= 0; i--) {
-    const b = blocks[i];
-    const { input, cached } = b.kind === 'assistant' ? (b.usage ?? {}) : {};
-    if (cached != null && input != null && input > 0) return { cached, input };
+/** The average share of the thread's prompts served from the prefix cache: total cached over total
+ *  input across the assistant turns, or null before the first reply. A cloud router caches
+ *  best-effort, so this reads as a calm average rather than a pass/fail on the last call. */
+export function cacheShare(blocks: { kind: string; usage?: { input: number | null; cached?: number | null } }[]) {
+  let cached = 0;
+  let input = 0;
+  for (const b of blocks) {
+    if (b.kind !== 'assistant') continue;
+    const u = b.usage;
+    if (u && u.cached != null && u.input != null && u.input > 0) {
+      cached += u.cached;
+      input += u.input;
+    }
   }
-  return null;
-}
-
-/** How the cache is doing. The same rule `StepMeta` uses on the block it belongs to. */
-export function cacheHealth(c: { cached: number; input: number } | null): 'ok' | 'lost' | null {
-  if (!c) return null;
-  return c.cached < c.input * 0.9 ? 'lost' : 'ok';
+  return input > 0 ? { cached, input } : null;
 }
 
 export function StatusLine({
@@ -109,7 +110,6 @@ export function StatusLine({
   const health = providerHealth(Object.values(state.threads), model.kind === 'none' ? undefined : model.name);
   const parts = contextParts(report, blocks);
   const cache = cacheShare(blocks);
-  const cacheIs = cacheHealth(cache);
   const share = report && report.window > 0 ? Math.min(1, report.estimated / report.window) : 0;
   // Past four fifths the window is the thing to watch; past 95% it has to be folded now.
   const level = share > 0.95 ? 'full' : share > 0.8 ? 'high' : 'ok';
@@ -175,16 +175,9 @@ export function StatusLine({
         </Menu>
       )}
 
-      {cacheIs && (
-        <span
-          className={cx('sl-seg num', cacheIs === 'lost' && 'bad')}
-          data-tip={
-            cacheIs === 'lost'
-              ? 'The prefix cache did not grow with the prompt — the last call re-read it'
-              : 'How much of the last prompt the server served from its prefix cache'
-          }
-        >
-          {cacheIs === 'lost' ? 'cache lost' : `cache ${Math.round((cache!.cached / cache!.input) * 100)}%`}
+      {cache && (
+        <span className="sl-seg num" data-tip="Average share of this thread's prompts the server served from its prefix cache">
+          cache {Math.round((cache.cached / cache.input) * 100)}%
         </span>
       )}
 
