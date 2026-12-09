@@ -93,6 +93,18 @@ export async function retryThread(id: string) {
   }
 }
 
+/** Point a thread at another server. A thread keeps exactly one, so an empty choice is
+ *  refused; a refusal is reported and rethrown so the composer can put its chip back. */
+export async function pointThreadAt(id: string, name: string | null): Promise<void> {
+  if (!name) return;
+  try {
+    await api.patchThread(id, { provider: name });
+  } catch (err) {
+    report(err);
+    throw err;
+  }
+}
+
 /** The export needs the key header, so it is fetched and saved rather than linked. */
 export async function exportThread(id: string, title: string) {
   try {

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const confirm = vi.hoisted(() => vi.fn());
 vi.mock('./confirm', () => ({ confirm }));
 
-const { deleteChat, deleteThread, toggleChatMode, copyLink } = await import('./actions');
+const { deleteChat, deleteThread, toggleChatMode, copyLink, pointThreadAt } = await import('./actions');
 import type { ChatMeta, ThreadMeta } from './types';
 
 const chat: ChatMeta = {
@@ -103,6 +103,30 @@ it('toggles plan and act through the service', async () => {
   expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toEqual({ mode: 'plan' });
   await toggleChatMode({ ...chat, mode: 'plan' });
   expect(JSON.parse(String(fetcher.mock.calls[1][1]?.body))).toEqual({ mode: 'act' });
+});
+
+describe('pointing a thread at a server', () => {
+  it('sends the thread the server the operator picked', async () => {
+    const fetcher = service(['PATCH', '/threads/t1']);
+    await pointThreadAt('t1', 'qwen4');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher.mock.calls[0][0]).toBe('/api/threads/t1');
+    expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toEqual({ provider: 'qwen4' });
+  });
+
+  it('refuses to clear a thread down to no server', async () => {
+    const fetcher = service();
+    await pointThreadAt('t1', null);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('rethrows a refusal so the composer puts its chip back', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ error: { message: 'no such provider' } }), { status: 400 })),
+    );
+    await expect(pointThreadAt('t1', 'ghost')).rejects.toThrow();
+  });
 });
 
 // Renaming is inline now (ui/InlineRename.test.tsx covers the field's contract);

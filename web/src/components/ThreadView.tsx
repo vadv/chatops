@@ -25,7 +25,7 @@ import {
   ZapOff,
 } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { copyLink, deleteThread, exportThread, retryThread, startThread, toggleThreadClosed } from '../lib/actions';
+import { copyLink, deleteThread, exportThread, pointThreadAt, retryThread, startThread, toggleThreadClosed } from '../lib/actions';
 import { api, messageOf } from '../lib/api';
 import { cx } from '../lib/cx';
 import { isTyping } from '../lib/dom';
@@ -616,16 +616,7 @@ export function ThreadView({ id }: { id: string }) {
               onPromptChange={chat && ((prompt) => api.patchChat(chat.id, { prompt }).catch((err) => toast(messageOf(err), 'error')))}
               provider={state.meta?.provider}
               contextStamp={state.blocks.at(-1)?.seq ?? 0}
-              onProviderChange={async (name) => {
-                // Rethrown so the composer can put its chip back: a chip left showing a server
-                // the service refused would be a lie until the page was reloaded.
-                try {
-                  if (!name) return; // A thread always names one server; there is nothing to clear.
-                } catch (err) {
-                  toast(messageOf(err), 'error');
-                  throw err;
-                }
-              }}
+              onProviderChange={(name) => pointThreadAt(id, name)}
               canSchedule
               onSent={toBottom}
             />
