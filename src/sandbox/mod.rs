@@ -1,5 +1,4 @@
-//! Code mode: the agent writes a Lua script, and every tool of the chat is a function in
-//! it. The research and the decisions are in `docs/embedded-language.md`.
+//! Code mode: the agent writes a Lua script, and every tool of the chat is a function in it.
 //!
 //! A script runs on a thread of its own, in a Lua state made for that one call, under limits a
 //! hook enforces (instructions, time, memory) plus its own on tool calls and output. A tool from

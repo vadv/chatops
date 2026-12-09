@@ -46,7 +46,7 @@ pub(crate) struct Inner {
     /// Immutable tool-artifact projection manifest for this thread.
     pub artifacts: crate::artifacts::Manifest,
     /// The model's view, one entry per renderable block, in wire order. Append-only;
-    /// `context::build` only reads it. See `docs/wire-log.md`.
+    /// `context::build` only reads it.
     pub wire: Vec<crate::wire::WireEntry>,
     /// Set when a completion path failed to sync. Every operation on this handle refuses
     /// until it is evicted at the end of the failing turn.

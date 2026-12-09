@@ -1,5 +1,4 @@
-//! The web for the agent, through DeepSeek alone — the decisions and the facts about the
-//! APIs are in `docs/web-search.md`. Two roads: the service calls DeepSeek's Search and
+//! The web for the agent, through DeepSeek alone. Two roads: the service calls DeepSeek's Search and
 //! Fetch APIs itself, and `web_research` lets DeepSeek's own model search and read with
 //! its server-side tools. Vision is DeepSeek's too: the agent has no eyes of its own.
 //!

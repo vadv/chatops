@@ -2,9 +2,6 @@
 //! cache beside the folder (truth is the files), refreshed by mtime on each search.
 //! Documents are passages — a Markdown section, a window of lines — so a hit comes with
 //! a line range, and the model reads on from there.
-//!
-//! The design, the measurements behind it and the open questions: `docs/workspace-search.md`.
-
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
