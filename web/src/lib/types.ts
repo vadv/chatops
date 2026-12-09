@@ -294,7 +294,6 @@ export interface ShellInfo {
   exited: boolean;
 }
 
-/** What the next prompt of a thread will hold: the composer's context readout. Tokens are the builder's estimate. */
 /** What a requested fold did: where the digest now reaches, and its size. */
 export interface FoldReport {
   folded_upto: number;
@@ -302,6 +301,7 @@ export interface FoldReport {
   digest_tokens: number;
 }
 
+/** What the next prompt of a thread will hold: the composer's context readout. Tokens are the builder's estimate. */
 export interface ContextReport {
   /** The model's context window, as configured. */
   window: number;
