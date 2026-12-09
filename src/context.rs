@@ -70,26 +70,6 @@ pub fn estimate(text: &str) -> usize {
 
 const PER_MESSAGE: usize = 8;
 
-fn msg_tokens(m: &Msg) -> usize {
-    match m {
-        Msg::System(t) | Msg::User(t) => estimate(t) + PER_MESSAGE,
-        Msg::Assistant {
-            content,
-            reasoning,
-            tool_calls,
-        } => {
-            estimate(content)
-                + reasoning.as_deref().map_or(0, estimate)
-                + tool_calls
-                    .iter()
-                    .map(|c| estimate(&c.args) + 12)
-                    .sum::<usize>()
-                + PER_MESSAGE
-        }
-        Msg::Tool { content, .. } => estimate(content) + PER_MESSAGE,
-    }
-}
-
 fn tally_of(messages: &[Msg]) -> Tally {
     let mut t = Tally::default();
     for m in messages {
@@ -131,8 +111,11 @@ pub fn build(ctx: &Ctx) -> Built {
     if !ctx.now.is_empty() {
         messages.push(Msg::System(format!("[service] Now: {} (UTC).", ctx.now)));
     }
+    // The tally and the total are one number, not two: the whole prompt is what the six parts
+    // carry, so a message is counted once.
     let tally = tally_of(&messages);
-    let tokens = messages.iter().map(msg_tokens).sum();
+    let tokens =
+        tally.system + tally.user + tally.assistant + tally.reasoning + tally.calls + tally.results;
     Built {
         messages,
         tokens,
@@ -284,6 +267,43 @@ mod tests {
         assert!(!roomy.over_budget);
     }
 
+    /// The tally is the whole prompt: the six parts add up to `tokens`, so nothing is counted
+    /// twice. An assistant message with text, reasoning and a call is the case that used to be
+    /// counted by both `msg_tokens` and `tally_of`.
+    #[test]
+    fn the_tally_adds_up_to_the_whole_prompt() {
+        let wire = [
+            entry(1, 1, Msg::User("one".into())),
+            entry(
+                2,
+                2,
+                Msg::Assistant {
+                    content: "a".repeat(300),
+                    reasoning: Some("b".repeat(300)),
+                    tool_calls: vec![crate::llm::ToolCall {
+                        id: "c1".into(),
+                        name: "n".into(),
+                        args: "{}".into(),
+                    }],
+                },
+            ),
+            entry(
+                3,
+                3,
+                Msg::Tool {
+                    call_id: "c1".into(),
+                    content: "d".repeat(300),
+                },
+            ),
+        ];
+        let b = build(&ctx(&wire, 0, 10_000));
+        let t = b.tally;
+        assert!(t.reasoning > 0);
+        assert_eq!(
+            t.system + t.user + t.assistant + t.reasoning + t.calls + t.results,
+            b.tokens
+        );
+    }
     #[test]
     fn tally_splits_the_assistant_message() {
         let wire = [entry(
