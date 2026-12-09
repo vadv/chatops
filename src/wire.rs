@@ -561,8 +561,8 @@ pub fn find_unpaired(blocks: &[Block]) -> Vec<Unpaired> {
 ///    from the file's last.
 ///
 /// A wire line whose block is gone stays as it is: the chat may have deleted the block, the
-/// model has seen the entry, and neither is rewritten. `build` skips entries past
-/// `digest_w` by `w`, so an orphan costs nothing.
+/// model has seen the entry, and neither is rewritten. `build` sends it until a fold covers
+/// its seq; dropping one entry of a pair would break pairing.
 ///
 /// Idempotent: a second run over an up-to-date file writes nothing.
 pub async fn ensure<F>(
