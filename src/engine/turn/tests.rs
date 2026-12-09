@@ -1820,10 +1820,7 @@ async fn a_crash_between_two_tool_results_is_repaired_on_load() {
         w.simple(&Block::user(1, &ts, "one"));
         w.begin(&a);
         for id in ["c1", "c2"] {
-            w.part_begin(
-                "call",
-                Some(&json!({ "id": id, "name": "memory_list" })),
-            );
+            w.part_begin("call", Some(&json!({ "id": id, "name": "memory_list" })));
             w.push("{}");
             w.part_end("call", None);
         }

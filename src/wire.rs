@@ -559,11 +559,10 @@ pub fn find_unpaired(blocks: &[Block]) -> Vec<Unpaired> {
 ///
 /// `None` when the tail is paired, or when the gap sits in the middle of the log: there a newer
 /// message has already been appended over it and no append can close it. That one is `ensure`'s
-/// to report, and the logged rewrite in `load_thread` is the only thing that can repair it.
+/// to report — repairing it would mean renumbering every later `seq`, which the artifact manifest,
+/// the artifact file names and the prompt text itself all key on (see AGENTS.md rule 8).
 pub fn trailing_gap(blocks: &[Block]) -> Option<(usize, Vec<String>)> {
-    let at = blocks
-        .iter()
-        .rposition(|b| !matches!(b.kind, Kind::Tool))?;
+    let at = blocks.iter().rposition(|b| !matches!(b.kind, Kind::Tool))?;
     if blocks[at].kind != Kind::Assistant {
         return None;
     }
