@@ -195,11 +195,7 @@ async fn artifact_read(ctx: ToolCtx, args: Value) -> ToolResult {
 
     let mut out = format!(
         "{label}{seq} · lines {}–{} of {}\n{}\n\n{}\n",
-        view.from,
-        view.to,
-        view.total_lines,
-        shown,
-        view.text,
+        view.from, view.to, view.total_lines, shown, view.text,
     );
     if view.to < view.total_lines {
         out.push_str(&format!("(next: offset={})\n", view.to + 1));
@@ -381,7 +377,6 @@ mod tests {
             assert!(!is_safe_id(bad), "{bad} must not name a thread");
         }
         assert!(is_safe_id("01HZY3K9"));
-        assert!(is_safe_id("01HZY3K9"));
     }
 
     #[tokio::test]
@@ -412,9 +407,6 @@ mod tests {
             .await
             .unwrap();
         assert!(out.contains(&artifacts::call_path(&thread, 12)), "{out}");
-        assert!(
-            !out.contains(&artifacts::result_path(&thread, 12)),
-            "{out}"
-        );
+        assert!(!out.contains(&artifacts::result_path(&thread, 12)), "{out}");
     }
 }

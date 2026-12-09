@@ -304,6 +304,7 @@ mod tests {
             b.tokens
         );
     }
+
     #[test]
     fn tally_splits_the_assistant_message() {
         let wire = [entry(

@@ -44,8 +44,7 @@ pub(super) struct StreamState<'a> {
 fn call_id_taken(inner: &Inner, id: &str, skip_block: usize, skip_part: usize) -> bool {
     inner.blocks.iter().enumerate().any(|(bi, b)| {
         b.parts.iter().enumerate().any(|(pi, p)| {
-            !(bi == skip_block && pi == skip_part)
-                && p.call.as_ref().is_some_and(|c| c.id == id)
+            !(bi == skip_block && pi == skip_part) && p.call.as_ref().is_some_and(|c| c.id == id)
         })
     })
 }

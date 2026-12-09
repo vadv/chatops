@@ -277,7 +277,12 @@ mod tests {
 
     #[test]
     fn golden_system_notice() {
-        let b = Block::system(14, "2026-01-01T00:00:00Z", "interrupted", "the service stopped");
+        let b = Block::system(
+            14,
+            "2026-01-01T00:00:00Z",
+            "interrupted",
+            "the service stopped",
+        );
         let m = user(&b, &masker());
         assert_eq!(
             serde_json::to_string(&m.to_json()).unwrap(),
