@@ -314,7 +314,13 @@ pub(super) async fn stream_step(
             .collect();
         let refs: Vec<&str> = serialised.iter().map(String::as_str).collect();
         let tools: Vec<String> = req.tools.iter().map(serde_json::Value::to_string).collect();
-        let tail = refs.len().saturating_sub(2); // the volatile block and the clock move anyway
+        // The volatile block and the clock trail only on a prefix-cache provider; a frozen head
+        // trails nothing, so the whole tail is wire.
+        let tail = if provider.volatile_tail {
+            refs.len().saturating_sub(2)
+        } else {
+            refs.len()
+        };
         let cut = 2.min(tail);
         let seen: Vec<Fingerprint> = refs
             .iter()
@@ -604,6 +610,7 @@ mod tests {
             wire: vec![],
             poisoned: false,
             compact_requested: false,
+            frozen_head: None,
         };
 
         // part 1 of the last block is a different call: `call_0` is already spoken for.

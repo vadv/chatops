@@ -184,6 +184,7 @@ impl App {
                 wire,
                 poisoned: false,
                 compact_requested: false,
+                frozen_head: None,
             }),
             gate: AsyncMutex::new(()),
             writer: AsyncMutex::new(writer),

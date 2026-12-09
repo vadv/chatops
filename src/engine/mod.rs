@@ -176,6 +176,7 @@ fn mock_provider() -> Provider {
         temperature: 0.6,
         extra_body: Default::default(),
         images: false,
+        volatile_tail: true,
         mock: true,
     }
 }
@@ -497,6 +498,7 @@ mod tests {
             temperature: 1.0,
             extra_body: Default::default(),
             images: false,
+            volatile_tail: true,
             mock: base_url == "mock",
         }
     }

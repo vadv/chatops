@@ -28,6 +28,7 @@ interface Card {
   /** The extra request fields, kept as the text the operator edits: no invented schema. */
   extra_body: string;
   images: boolean;
+  volatile_tail: boolean;
   mock: boolean;
   key: string;
   dropKey: boolean;
@@ -50,6 +51,7 @@ const toCard = (p: Provider): Card => ({
   temperature: p.temperature,
   extra_body: JSON.stringify(p.extra_body ?? {}),
   images: p.images,
+  volatile_tail: p.volatile_tail ?? true,
   mock: p.mock,
   key: '',
   dropKey: false,
@@ -69,6 +71,7 @@ const blank = (): Card => ({
   temperature: 1,
   extra_body: '{}',
   images: false,
+  volatile_tail: true,
   mock: false,
   key: '',
   dropKey: false,
@@ -129,6 +132,7 @@ function toRow(c: Card): ProviderRow {
     temperature: c.temperature,
     extra_body: bodyOf(c.extra_body).value,
     images: c.images,
+    volatile_tail: c.volatile_tail,
     mock: c.mock,
   };
   if (c.key.trim()) row.key = c.key.trim();
@@ -150,6 +154,7 @@ const signature = (cards: Card[], def: string | null) =>
       c.temperature,
       JSON.stringify(bodyOf(c.extra_body).value),
       c.images,
+      c.volatile_tail,
       c.mock,
       c.key.trim(),
       c.dropKey,
@@ -421,6 +426,13 @@ export function Model() {
                     <label className="check-line tight">
                       <input type="checkbox" checked={c.images} onChange={(e) => patch(c.id, { images: e.target.checked })} />
                       This model looks at images itself
+                    </label>
+                    <label
+                      className="check-line tight"
+                      data-tip="On for cloud / llama.cpp / vLLM (prefix cache). Off for basalt (continuation cache): the volatile tail and clock fold into a head frozen for the turn, so the server reuses the conversation."
+                    >
+                      <input type="checkbox" checked={c.volatile_tail} onChange={(e) => patch(c.id, { volatile_tail: e.target.checked })} />
+                      Volatile tail (prefix-cache servers)
                     </label>
                     <label className="check-line tight" data-tip="No server, no key, no network.">
                       <input type="checkbox" checked={c.mock} onChange={(e) => patch(c.id, { mock: e.target.checked })} />

@@ -170,6 +170,16 @@ async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &Cancellation
         }
     };
     let model = app.model(&provider);
+    // A continuation-cache provider (basalt) reuses nothing past a changing trailing turn, so the
+    // volatile tail and the clock fold into a head frozen once for this turn instead of trailing
+    // every step. Frozen here, at the turn's start; `build_context` reads it on each step.
+    if !provider.volatile_tail
+        && let Ok(chat) = app.store.read_chat_meta(&h.chat_id).await
+    {
+        let (stable, _, volatile) = system_prompt(app, &chat, &h.meta()).await;
+        let head = context::frozen_head(&stable, &volatile, &ids::now_rfc3339());
+        h.lock().frozen_head = Some(head);
+    }
     let mut first = true;
     loop {
         if !first {
@@ -281,14 +291,25 @@ pub(super) async fn build_context(
             if inner.poisoned {
                 return Err("thread handle is poisoned; it reloads after this turn".into());
             }
+            // A continuation-cache provider gets the head frozen for the turn (volatile + clock
+            // already inside it) and trails nothing; a prefix-cache provider gets them last.
+            let (system, volatile, now) = if provider.volatile_tail {
+                (system, volatile, ids::now_rfc3339())
+            } else {
+                let head = inner.frozen_head.clone().unwrap_or_else(|| {
+                    context::frozen_head(&system, &volatile, &ids::now_rfc3339())
+                });
+                (head, String::new(), String::new())
+            };
             context::build(&context::Ctx {
                 system,
                 wire: &inner.wire,
                 digest_upto: inner.meta.digest_upto,
                 digest,
                 volatile,
+                now,
+                volatile_tail: provider.volatile_tail,
                 budget_tokens: provider.prompt_budget(),
-                now: ids::now_rfc3339(),
             })
         };
         if !built.over_budget {
@@ -436,14 +457,24 @@ pub async fn context_report(app: &App, id: &str) -> Result<serde_json::Value, Ap
     let (built, reported) = {
         // The same view a turn would build, under the same lock.
         let inner = h.lock();
+        let (system, volatile, now) = if provider.volatile_tail {
+            (system, volatile, ids::now_rfc3339())
+        } else {
+            let head = inner
+                .frozen_head
+                .clone()
+                .unwrap_or_else(|| context::frozen_head(&system, &volatile, &ids::now_rfc3339()));
+            (head, String::new(), String::new())
+        };
         let built = context::build(&context::Ctx {
             system,
             wire: &inner.wire,
             digest_upto: inner.meta.digest_upto,
             digest: digest.clone(),
             volatile,
+            now,
+            volatile_tail: provider.volatile_tail,
             budget_tokens: provider.prompt_budget(),
-            now: ids::now_rfc3339(),
         });
         // The input count of the newest model call, as the model server reported it.
         let reported = inner.blocks.iter().rev().find_map(|b| {

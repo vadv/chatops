@@ -54,6 +54,10 @@ pub(crate) struct Inner {
     /// `compact_context` asked for a fold. The turn performs it at its next step boundary —
     /// see `request_compaction` — so a notice never lands between an assistant and its results.
     pub compact_requested: bool,
+    /// The head frozen for the running turn on a continuation-cache provider (`volatile_tail=false`):
+    /// stable prompt + volatile + clock, joined once at the turn's start so no changing turn trails the
+    /// conversation. `None` on a prefix-cache provider, and before the turn freezes it.
+    pub(super) frozen_head: Option<String>,
 }
 
 /// A resident thread: its transcript, the queue of undelivered messages and the

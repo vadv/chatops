@@ -25,6 +25,10 @@ fn default_temperature() -> f32 {
     0.6
 }
 
+pub(crate) fn default_true() -> bool {
+    true
+}
+
 /// One model server, addressed concretely: an OpenAI-compatible endpoint, one model on it, and
 /// the limits that server actually honours. The window belongs here, not to the service: a
 /// thread pointed at a 262k box must not be told it has a million.
@@ -50,6 +54,12 @@ pub struct Provider {
     /// This model has eyes: attached images go to it rather than to the web vision service.
     #[serde(default)]
     pub images: bool,
+    /// Send the volatile tail and the clock as trailing system turns: right for a server that
+    /// caches an arbitrary token prefix (cloud, llama.cpp, vLLM). `false` folds them into a head
+    /// frozen for the turn instead, for a server that caches by continuation (basalt), where a
+    /// changing trailing turn breaks the reuse of everything before it.
+    #[serde(default = "default_true")]
+    pub volatile_tail: bool,
     /// The built-in demo provider: no endpoint, no key, no model name needed. Tests and a
     /// machine with nothing configured use it, and it cannot collide with a real URL.
     #[serde(default)]
@@ -134,6 +144,7 @@ impl Provider {
             "temperature": crate::config::round2(self.temperature),
             "extra_body": self.extra_body,
             "images": self.images,
+            "volatile_tail": self.volatile_tail,
             "mock": self.mock,
             "key_hint": self.key_hint(),
         })
@@ -373,6 +384,7 @@ mod tests {
             temperature: 0.6,
             extra_body: BTreeMap::new(),
             images: true,
+            volatile_tail: true,
             mock: false,
         }
     }

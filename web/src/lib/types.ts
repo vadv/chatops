@@ -17,6 +17,9 @@ export interface Provider {
   extra_body: Record<string, unknown>;
   /** This model looks at images itself. */
   images: boolean;
+  /** Trailing volatile tail + clock: right for a prefix-cache server. Off folds them into a
+   *  per-turn head for a continuation-cache server (basalt). Absent reads as on. */
+  volatile_tail?: boolean;
   /** The built-in model: no server, no key, no network. */
   mock: boolean;
   /** The last characters of the stored key; null when there is none. */
@@ -34,6 +37,7 @@ export interface ProviderRow {
   temperature?: number;
   extra_body?: Record<string, unknown>;
   images: boolean;
+  volatile_tail: boolean;
   mock: boolean;
 }
 

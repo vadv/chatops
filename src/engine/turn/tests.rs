@@ -1984,3 +1984,143 @@ async fn a_turn_too_big_on_its_own_folds_its_earlier_steps() {
     .expect("the second build returns")
     .unwrap();
 }
+
+/// The text of a system message, for asserting on the head (the `Role` helper lives in context's tests).
+fn sys_text(m: &Msg) -> &str {
+    match m {
+        Msg::System(s) => s,
+        _ => panic!("expected a system message"),
+    }
+}
+
+/// On a continuation-cache provider (basalt) the volatile tail and the clock fold into a head frozen
+/// for the turn, and no service turn trails the conversation: a memory write mid-turn does not move
+/// the head, and the prompt ends with the wire so the server reuses the growing prefix by continuation.
+#[tokio::test]
+async fn basalt_freezes_the_head_for_the_turn_and_trails_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests(dir.path()).await;
+    let chat = app
+        .store
+        .create_chat_with("Basalt", "default", crate::store::MODE_ACT, vec![])
+        .await
+        .unwrap();
+    let h = app.create_thread(&chat.id, None).await.unwrap();
+    let mut provider = app
+        .providers()
+        .await
+        .providers
+        .into_iter()
+        .find(|p| p.mock)
+        .expect("the mock provider");
+    provider.context_window = 262_144;
+    provider.max_output_tokens = 8_192;
+    provider.volatile_tail = false;
+    let model = app.model(&provider);
+
+    // Freeze the head as `turn_steps` does at the turn's start.
+    let (stable, _, volatile) = system_prompt(&app, &chat, &h.meta()).await;
+    let frozen = crate::context::frozen_head(&stable, &volatile, &ids::now_rfc3339());
+    h.lock().frozen_head = Some(frozen.clone());
+    {
+        let mut inner = h.lock();
+        inner.blocks = vec![Block::user(1, ids::now_rfc3339(), "hello")];
+        inner.wire = vec![crate::wire::WireEntry {
+            w: 1,
+            seq: 1,
+            msg: Msg::User("hello".into()),
+        }];
+    }
+
+    let built = build_context(&app, &h, model.as_ref(), &provider)
+        .await
+        .unwrap();
+    assert_eq!(
+        sys_text(&built.messages[0]),
+        frozen.as_str(),
+        "the head is the frozen one"
+    );
+    assert!(
+        built
+            .messages
+            .iter()
+            .skip(2)
+            .all(|m| !matches!(m, Msg::System(_))),
+        "a service turn trails the conversation"
+    );
+    assert!(matches!(built.messages.last().unwrap(), Msg::User(_)));
+
+    // A memory write mid-turn does not move the frozen head.
+    app.store
+        .write_memory(&chat.id, "hosts.md", "# Hosts\n\n- prod-1: 10.0.0.11\n")
+        .await
+        .unwrap();
+    let built2 = build_context(&app, &h, model.as_ref(), &provider)
+        .await
+        .unwrap();
+    assert_eq!(
+        sys_text(&built2.messages[0]),
+        frozen,
+        "a memory write moved the frozen head mid-turn"
+    );
+
+    // A new turn refreshes the head: the fresh memory index is in it.
+    let (stable2, _, volatile2) = system_prompt(&app, &chat, &h.meta()).await;
+    let frozen2 = crate::context::frozen_head(&stable2, &volatile2, &ids::now_rfc3339());
+    h.lock().frozen_head = Some(frozen2.clone());
+    let built3 = build_context(&app, &h, model.as_ref(), &provider)
+        .await
+        .unwrap();
+    assert_eq!(sys_text(&built3.messages[0]), frozen2.as_str());
+    assert!(
+        sys_text(&built3.messages[0]).contains("memory/hosts.md"),
+        "the refreshed head carries the new memory index"
+    );
+}
+
+/// Out of a turn (or before it freezes) a basalt build still produces a valid merged head with no
+/// trailing turns, rather than failing: the fallback merges the live parts.
+#[tokio::test]
+async fn basalt_build_falls_back_to_a_fresh_head_when_none_is_frozen() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests(dir.path()).await;
+    let chat = app
+        .store
+        .create_chat_with("Basalt", "default", crate::store::MODE_ACT, vec![])
+        .await
+        .unwrap();
+    let h = app.create_thread(&chat.id, None).await.unwrap();
+    let mut provider = app
+        .providers()
+        .await
+        .providers
+        .into_iter()
+        .find(|p| p.mock)
+        .expect("the mock provider");
+    provider.context_window = 262_144;
+    provider.max_output_tokens = 8_192;
+    provider.volatile_tail = false;
+    let model = app.model(&provider);
+    {
+        let mut inner = h.lock();
+        inner.blocks = vec![Block::user(1, ids::now_rfc3339(), "hello")];
+        inner.wire = vec![crate::wire::WireEntry {
+            w: 1,
+            seq: 1,
+            msg: Msg::User("hello".into()),
+        }];
+    }
+    assert!(h.lock().frozen_head.is_none());
+    let built = build_context(&app, &h, model.as_ref(), &provider)
+        .await
+        .unwrap();
+    assert!(sys_text(&built.messages[0]).contains("[service] Now:"));
+    assert!(
+        built
+            .messages
+            .iter()
+            .skip(2)
+            .all(|m| !matches!(m, Msg::System(_))),
+        "a service turn trails the conversation"
+    );
+}

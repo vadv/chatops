@@ -71,6 +71,9 @@ pub struct ProviderPatch {
     /// This model looks at images itself.
     #[serde(default)]
     pub images: bool,
+    /// Trailing volatile tail + clock (prefix-cache servers). Off folds them into a per-turn head.
+    #[serde(default = "crate::providers::default_true")]
+    pub volatile_tail: bool,
     /// The built-in model that answers without a server.
     #[serde(default)]
     pub mock: bool,
@@ -110,6 +113,7 @@ impl ProviderPatch {
             temperature: self.temperature.unwrap_or(1.0),
             extra_body: self.extra_body.unwrap_or_default(),
             images: self.images,
+            volatile_tail: self.volatile_tail,
             mock: self.mock,
         }
     }
@@ -175,6 +179,7 @@ mod tests {
             temperature: None,
             extra_body: None,
             images: false,
+            volatile_tail: true,
             mock: false,
         }
     }
@@ -190,6 +195,7 @@ mod tests {
             temperature: 1.0,
             extra_body: BTreeMap::new(),
             images: false,
+            volatile_tail: true,
             mock: false,
         }
     }

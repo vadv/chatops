@@ -32,6 +32,9 @@ pub struct Ctx<'a> {
     pub volatile: String,
     /// Wall clock. Last, so a changed second costs nothing before it.
     pub now: String,
+    /// Send `volatile` and `now` as trailing system turns. `false` (a continuation-cache server
+    /// like basalt) expects them already folded into `system` by `frozen_head`, and trails nothing.
+    pub volatile_tail: bool,
     pub budget_tokens: usize,
 }
 
@@ -97,6 +100,17 @@ fn tally_of(messages: &[Msg]) -> Tally {
     t
 }
 
+/// The head for a continuation-cache server (basalt): the stable prompt, the volatile tail and the
+/// clock joined into one system turn, frozen for the turn so no changing turn trails the conversation
+/// and breaks the reuse of everything before it.
+pub fn frozen_head(stable: &str, volatile: &str, now: &str) -> String {
+    if now.is_empty() {
+        format!("{stable}\n\n{volatile}")
+    } else {
+        format!("{stable}\n\n{volatile}\n\n[service] Now: {now} (UTC).")
+    }
+}
+
 /// Build the prompt: head, digest, every wire entry after the digest, tail, clock.
 pub fn build(ctx: &Ctx) -> Built {
     // Inclusive: `digest_upto` is the last block folded, so the log starts after its entry.
@@ -115,9 +129,11 @@ pub fn build(ctx: &Ctx) -> Built {
     messages.push(Msg::System(ctx.system.clone()));
     messages.push(Msg::System(format!("## Thread digest\n\n{}", ctx.digest)));
     messages.extend(ctx.wire[from..].iter().map(|e| e.msg.clone()));
-    messages.push(Msg::System(ctx.volatile.clone()));
-    if !ctx.now.is_empty() {
-        messages.push(Msg::System(format!("[service] Now: {} (UTC).", ctx.now)));
+    if ctx.volatile_tail {
+        messages.push(Msg::System(ctx.volatile.clone()));
+        if !ctx.now.is_empty() {
+            messages.push(Msg::System(format!("[service] Now: {} (UTC).", ctx.now)));
+        }
     }
     // The tally and the total are one number, not two: the whole prompt is what the six parts
     // carry, so a message is counted once.
@@ -170,6 +186,7 @@ mod tests {
             digest: "_(nothing folded)_".into(),
             volatile: "[service] Thread T".into(),
             now: "2026-01-01T00:00:00Z".into(),
+            volatile_tail: true,
             budget_tokens: budget,
         }
     }
@@ -197,6 +214,92 @@ mod tests {
         assert!(b.messages[1].content().contains("nothing folded"));
         assert!(b.messages[4].content().contains("Thread T"));
         assert!(b.messages[5].content().starts_with("[service] Now:"));
+    }
+
+    /// A continuation-cache provider (basalt) gets the volatile tail and the clock folded into the
+    /// head by `frozen_head`, and nothing trails the conversation: the last message is a wire entry,
+    /// so the server reuses the whole growing prefix by continuation instead of stopping at the head.
+    fn ctx_frozen<'a>(wire: &'a [WireEntry], digest_upto: u64, budget: usize) -> Ctx<'a> {
+        Ctx {
+            system: frozen_head("sys", "[service] Thread T", "2026-01-01T00:00:00Z"),
+            wire,
+            digest_upto,
+            digest: "_(nothing folded)_".into(),
+            volatile: String::new(),
+            now: String::new(),
+            volatile_tail: false,
+            budget_tokens: budget,
+        }
+    }
+
+    #[test]
+    fn basalt_shape_folds_the_tail_into_the_head_and_trails_nothing() {
+        let wire = [
+            entry(1, 1, Msg::User("one".into())),
+            entry(
+                2,
+                2,
+                Msg::Assistant {
+                    content: "two".into(),
+                    reasoning: None,
+                    tool_calls: vec![],
+                },
+            ),
+        ];
+        let b = build(&ctx_frozen(&wire, 0, 1_000));
+        let roles: Vec<&str> = b.messages.iter().map(|m| m.role()).collect();
+        assert_eq!(roles, ["system", "system", "user", "assistant"]);
+        assert!(
+            b.messages[0].content().contains("Thread T"),
+            "head carries the volatile tail"
+        );
+        assert!(
+            b.messages[0].content().contains("[service] Now:"),
+            "head carries the clock"
+        );
+        assert!(b.messages[1].content().contains("nothing folded"));
+        assert!(
+            matches!(b.messages.last().unwrap(), Msg::Assistant { .. }),
+            "the conversation, not a service turn, is last"
+        );
+    }
+
+    #[test]
+    fn basalt_longer_log_keeps_the_shorter_logs_prefix() {
+        let base = [
+            entry(1, 1, Msg::User("one".into())),
+            entry(
+                2,
+                2,
+                Msg::Assistant {
+                    content: "two".into(),
+                    reasoning: None,
+                    tool_calls: vec![],
+                },
+            ),
+        ];
+        let mut longer = base.to_vec();
+        longer.push(entry(3, 3, Msg::User("three".into())));
+        let a = build(&ctx_frozen(&base, 0, 1_000));
+        let b = build(&ctx_frozen(&longer, 0, 1_000));
+        // No trailing turns to exclude: the whole shorter prompt is a prefix of the longer one.
+        for i in 0..a.messages.len() {
+            assert_eq!(
+                format!("{:?}", a.messages[i]),
+                format!("{:?}", b.messages[i]),
+                "message {i} changed"
+            );
+        }
+        assert_eq!(b.messages.len(), a.messages.len() + 1);
+    }
+
+    #[test]
+    fn frozen_head_joins_the_parts_and_omits_an_empty_clock() {
+        assert_eq!(
+            frozen_head("sys", "vol", "2026-01-01T00:00:00Z"),
+            "sys\n\nvol\n\n[service] Now: 2026-01-01T00:00:00Z (UTC)."
+        );
+        assert_eq!(frozen_head("sys", "vol", ""), "sys\n\nvol");
     }
 
     /// One legacy repair answered an assistant out of the tail of the transcript, so the entry
