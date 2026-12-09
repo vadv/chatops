@@ -135,6 +135,13 @@ export class ThreadStore {
     this.close = null;
   }
 
+  /** The service gave a reason and the stream stopped; the operator asks again. */
+  retry() {
+    this.disconnect();
+    this.set({ connection: 'connecting', error: null });
+    this.connect();
+  }
+
   apply(event: Event) {
     switch (event.type) {
       case 'snapshot': {

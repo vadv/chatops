@@ -8,6 +8,7 @@ import { cx } from '../../lib/cx';
 import { age, stopwatch } from '../../lib/format';
 import { phaseLabel } from '../../lib/phases';
 import { navigate } from '../../lib/router';
+import { staleFailure } from '../../lib/signals';
 import type { State } from '../../lib/store';
 import type { ThreadMeta } from '../../lib/types';
 import { useNow } from '../ui';
@@ -75,7 +76,12 @@ function Section({ label, count, rows }: { label: string; count: number; rows: R
 export function Attention({ state }: { state: State }) {
   const titles = new Map(state.chats.map((c) => [c.id, c.title]));
   const all = Object.values(state.threads);
-  const needs = all.filter((t) => t.status !== 'closed' && (t.waiting_for_user || (t.status !== 'running' && t.last_error)));
+  // A failure older than a day is a memory, not something waiting — the rule `providerHealth`
+  // keeps. Without it every abandoned failed thread piles up at the top of the rail.
+  const now = useNow(60_000, all.length > 0);
+  const needs = all.filter(
+    (t) => t.status !== 'closed' && (t.waiting_for_user || (t.status !== 'running' && t.last_error && !staleFailure(t, now))),
+  );
   const running = all.filter((t) => t.status === 'running');
 
   // Both sections empty is the usual case: drawing two grey headings would be a wall of nothing.

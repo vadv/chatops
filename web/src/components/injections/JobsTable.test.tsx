@@ -57,13 +57,13 @@ describe('the schedule table', () => {
     expect(head[0]).toBe('');
   });
 
-  it('shows where the job goes as chat › thread, and the cron after the words', () => {
+  it('shows where the job goes as chat › thread, and the schedule in words', () => {
     render(<JobsTable jobs={[job()]} onEdit={() => {}} />);
     expect(document.querySelector('.jobs-where')?.textContent).toContain('Main › probe one');
-    // The words are what is read; the expression is what is checked, so it follows them.
+    // The words are what is read; the expression is what is checked, and it is the hover.
     const schedule = document.querySelector('.jobs-schedule');
     expect(schedule?.textContent).toContain('every day at 06:00');
-    expect(schedule?.querySelector('.jobs-cron')?.textContent).toBe('0 6 * * *');
+    expect(schedule?.getAttribute('data-tip')).toBe('0 6 * * *');
   });
 
   it('marks the last run, and says so when there was none', () => {

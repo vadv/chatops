@@ -136,7 +136,7 @@ export function Home() {
             autoFocus
             value={text}
             spellCheck
-            placeholder={`New task in ${chatTitle(state.chats[0]?.id ?? '')}…`}
+            placeholder="New task…"
             aria-label="New task"
             onChange={(e) => setText(e.target.value)}
             onKeyDown={keydown}

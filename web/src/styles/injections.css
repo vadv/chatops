@@ -312,7 +312,12 @@
 /* ---- the page with every injection -------------------------------------------------- */
 
 .jobs-page {
-  max-width: 900px;
+  max-width: 1100px;
+}
+
+/* The table has a floor; under it the card scrolls the table rather than the page scrolling the card. */
+.jobs-page > .panel {
+  overflow-x: auto;
 }
 
 .jobs-list {
@@ -631,6 +636,7 @@
    what the percentages say and the long ones ellipsize. */
 .jobs-table {
   width: 100%;
+  min-width: 960px;
   table-layout: fixed;
   border-collapse: collapse;
   font-size: var(--fs-3);
@@ -705,28 +711,44 @@
   white-space: nowrap;
 }
 
-/* The columns that may give: `Where` and `Schedule`. The rest is a name, a moment and a mark. */
-.jobs-table col.where,
+/* Every column is named. `Where` and `Schedule` may give; the rest is a mark, a moment, a name and
+   three actions, each the width of what it holds — an unnamed column got what was left, equally,
+   and `Last` at 52px wrapped `10h ago` onto two lines while the actions spilled past the card. */
+.jobs-table col.toggle,
+.jobs-table col.light {
+  width: 28px;
+}
+
+.jobs-table col.next {
+  width: 124px;
+}
+
+.jobs-table col.last {
+  width: 88px;
+}
+
+.jobs-table col.kind {
+  width: 72px;
+}
+
+.jobs-table col.act {
+  width: 176px;
+}
+
+.jobs-table col.name,
+.jobs-table col.where {
+  width: 15%;
+}
+
 .jobs-table col.schedule {
-  width: 22%;
-}
-
-.jobs-schedule {
-  /* A table cell gives an ellipsis no width of its own, so the column is told to stay small. */
-  max-width: 1px;
-}
-
-/* The words are what is read; the expression is what is checked, so it sits after them in grey. */
-.jobs-cron {
-  margin-left: var(--sp-2);
-  color: var(--fg-4);
-  font-size: var(--fs-2);
+  width: 17%;
 }
 
 .jobs-last {
   display: inline-flex;
   align-items: center;
   gap: var(--sp-1);
+  white-space: nowrap;
   color: var(--mint);
 }
 
@@ -760,13 +782,4 @@
 .jobs-detail > td {
   padding: var(--sp-2);
   border-bottom: 1px solid var(--line-1);
-}
-
-/* A table cannot be a phone: the columns that matter are the first three and the next run, and
-   the rest scrolls out of reach rather than wrapping into a second line per row. */
-@media (max-width: 700px) {
-  .jobs-table {
-    display: block;
-    overflow-x: auto;
-  }
 }

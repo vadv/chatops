@@ -18,6 +18,9 @@ const TROUBLE = ['failed', 'thread closed', 'thread gone', 'timeout'];
 // Nine cells and nine headings: a row with one more cell than the header grows a column the
 // header does not name.
 const COLS = ['', '', 'Name', 'Where', 'Schedule', 'Next', 'Last', 'Kind', ''] as const;
+/** One per heading, in order: `fixed` gives an unnamed column what is left, equally — and that was
+ *  52px for `Last` and 68px for three actions. */
+const COL_CLASSES = ['toggle', 'light', 'name', 'where', 'schedule', 'next', 'last', 'kind', 'act'] as const;
 
 /** The last run as a mark and a moment: ✓ or ✕, then when. */
 function Last({ job, now }: { job: Job; now: number }) {
@@ -50,7 +53,8 @@ export function JobRow({ job, onEdit }: { job: Job; onEdit: (job: Job) => void }
     }
   }
 
-  const next = !job.enabled ? 'paused' : job.next_run ? `${countdown(job.next_run, now)} · ${timeOfDay(job.next_run)}` : '—';
+  // The countdown is what is scanned for; the clock time is a hover away, and did not fit the column.
+  const next = !job.enabled ? 'paused' : job.next_run ? countdown(job.next_run, now) : '—';
 
   return (
     <>
@@ -88,10 +92,10 @@ export function JobRow({ job, onEdit }: { job: Job; onEdit: (job: Job) => void }
         </td>
         <td className="jobs-schedule ellipsis" data-tip={job.schedule}>
           {job.schedule_text}
-          {/* The cron itself, in grey: the words are what is read, the expression is what is checked. */}
-          {job.schedule !== job.schedule_text && <span className="jobs-cron mono">{job.schedule}</span>}
         </td>
-        <td className={cx('num jobs-next', !job.enabled && 'paused')}>{next}</td>
+        <td className={cx('num jobs-next', !job.enabled && 'paused')} data-tip={job.next_run ? timeOfDay(job.next_run) : undefined}>
+          {next}
+        </td>
         <td>
           <Last job={job} now={now} />
         </td>
@@ -134,11 +138,10 @@ export function JobRow({ job, onEdit }: { job: Job; onEdit: (job: Job) => void }
 export function JobsTable({ jobs, onEdit }: { jobs: Job[]; onEdit: (job: Job) => void }) {
   return (
     <table className="jobs-table">
-      {/* One <col> per heading, so `table-layout: fixed` has something to size against. The two
-          columns that may give are named; the rest take what they need. */}
+      {/* One <col> per heading, each named, so `table-layout: fixed` has a width to size against. */}
       <colgroup>
-        {COLS.map((c, i) => (
-          <col key={i} className={c === 'Where' ? 'where' : c === 'Schedule' ? 'schedule' : undefined} />
+        {COL_CLASSES.map((c, i) => (
+          <col key={i} className={c} />
         ))}
       </colgroup>
       <thead>

@@ -11,7 +11,7 @@
 
 /** Settings, by what an operator would call them. */
 export const SETTINGS_WORDS: Record<string, string> = {
-  'set-model': 'модель моделька серверllm provider endpoint контекст context моделька',
+  'set-model': 'модель моделька сервер llm provider endpoint контекст context',
   'set-prompts': 'промпт промпты система system prompt библиотека',
   'set-keys': 'ключ ключи доступ access token security',
   'set-secrets': 'секрет секреты credentials env переменные',

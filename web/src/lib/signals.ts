@@ -58,6 +58,13 @@ export type ProviderHealth = { kind: 'ok' | 'refused' | 'failed'; code?: string;
 
 const REFUSED = /\b(401|403)\b/;
 
+/** Older than a day is a memory, not a reading: the operator has moved on since. A thread with no
+ *  readable timestamp cannot be dated, so it is kept rather than thrown away. */
+export function staleFailure(t: ThreadMeta, now: number): boolean {
+  const age = now - Date.parse(t.updated);
+  return Number.isFinite(age) && age > 86_400_000;
+}
+
 export function providerHealth(threads: ThreadMeta[], provider: string | undefined, now = Date.now()): ProviderHealth {
   if (!provider) return null;
   let last: ProviderHealth = null;
@@ -67,10 +74,7 @@ export function providerHealth(threads: ThreadMeta[], provider: string | undefin
     if ((t.provider ?? '') && t.provider !== provider) continue;
     const error = t.last_error;
     if (t.status === 'running' || !error) continue;
-    const age = now - Date.parse(t.updated);
-    // Older than a day is a memory, not a reading: the operator has moved on since. A thread
-    // with no readable timestamp cannot be dated, so it is kept rather than thrown away.
-    if (Number.isFinite(age) && age > 86_400_000) continue;
+    if (staleFailure(t, now)) continue;
     const refused = REFUSED.test(error);
     last = refused ? { kind: 'refused', code: error.match(REFUSED)?.[0], at: t.updated } : (last ?? { kind: 'failed', at: t.updated });
     if (refused) break;

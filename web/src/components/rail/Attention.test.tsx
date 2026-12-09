@@ -72,3 +72,14 @@ it('leaves a closed thread with an old error out of it', () => {
   const { container } = render(<Attention state={state([thread('t', { status: 'closed', last_error: '401' })])} />);
   expect(container.innerHTML).toBe('');
 });
+
+it('leaves a failure older than a day out of it, as providerHealth does', () => {
+  const { container } = render(
+    <Attention
+      state={state([
+        thread('old', { last_error: 'model server answered 401', updated: new Date(Date.now() - 2 * 86_400_000).toISOString() }),
+      ])}
+    />,
+  );
+  expect(container.innerHTML).toBe('');
+});

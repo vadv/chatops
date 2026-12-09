@@ -22,8 +22,31 @@
 
 .home-grid > .composer-box {
   grid-column: 1 / -1;
+  /* Auto margins in a grid cell shrink the box to its content — the thread's composer is a block
+     child, this one is a grid item — and a 270px box wrapped its controls into two rows. */
+  justify-self: center;
+  width: 100%;
+  max-width: 760px;
+  margin: 0;
 }
 
+/* The controls get a row of their own under the text: the policy and the agent at the left, the
+   hint and the send at the right. In a thread they share the text's row, 44px. */
+.composer-box.hero .composer-bar {
+  flex: 1 1 100%;
+  justify-content: space-between;
+  padding: 0 var(--sp-2) var(--sp-2) var(--sp-3);
+  padding: 0 var(--sp-2) var(--sp-2) var(--sp-3);
+}
+
+/* Each side is a row of its own: the menu is a block, the send a grid, and unstopped both took
+   a line each — two chips on the left stacked, the hint over the button on the right. */
+.composer-box.hero .composer-left,
+.composer-box.hero .composer-right {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
 /* ---- a section of the duty screen --------------------------------------------------- */
 
 .now-sec {
@@ -133,7 +156,7 @@
 
 .composer-box.hero textarea {
   min-height: 104px;
-  font-size: var(--fs-4);
+  font-size: var(--fs-5);
 }
 
 .chip-select select {

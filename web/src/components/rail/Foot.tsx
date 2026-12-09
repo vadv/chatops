@@ -11,6 +11,7 @@ import type { State } from '../../lib/store';
 import type { Job } from '../../lib/types';
 import { countdown } from '../../lib/format';
 import { FreshnessChip } from '../FreshnessChip';
+import { useNow } from '../ui';
 
 /** Is the model the service turns to answering? A refusal is red and one click from being fixed. */
 export function Health({ state, provider }: { state: State; provider?: string }) {
@@ -55,11 +56,13 @@ export function NextRun({ jobs }: { jobs: Record<string, Job> }) {
   const soonest = Object.values(jobs)
     .filter((j) => j.enabled && j.next_run)
     .sort((a, b) => (a.next_run ?? '').localeCompare(b.next_run ?? ''))[0];
+  // Ticking, like the table: a countdown that only moved on a store event sat still for minutes.
+  const now = useNow(15_000, Boolean(soonest));
   if (!soonest) return null;
   return (
     <button type="button" className="foot-run" onClick={() => navigate('/jobs')} data-tip={`${soonest.name} · ${soonest.schedule_text}`}>
       <CalendarClock size={13} />
-      <span className="num">{countdown(soonest.next_run as string)}</span>
+      <span className="num">{countdown(soonest.next_run as string, now)}</span>
     </button>
   );
 }

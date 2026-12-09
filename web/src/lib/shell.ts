@@ -2,6 +2,7 @@
 // screen the sidebar is a drawer instead (see shell.css) and none of this applies.
 
 import { useSyncExternalStore } from 'react';
+import { AXIS } from './axes';
 
 export const SIDEBAR_DEFAULT = 292;
 export const SIDEBAR_MIN = 200;
@@ -11,10 +12,6 @@ const COLLAPSE_BELOW = 150;
 
 const OPEN = 'chat.sidebarOpen';
 const WIDTH = 'chat.sidebarWidth';
-// The drawer starts where the stylesheet takes the rail off-canvas. They are one decision seen
-// from two sides, and a `narrow()` that disagreed with the CSS left the rail drawn as a drawer
-// while `toggleSidebar` collapsed the desktop one instead.
-const NARROW = '(max-width: 1100px)';
 
 const clamp = (px: number) => Math.min(Math.max(px, SIDEBAR_MIN), SIDEBAR_MAX);
 
@@ -41,8 +38,9 @@ export function startSidebar() {
   apply();
 }
 
+/** The drawer starts where the stylesheet takes the rail off-canvas: one decision, read from one place. */
 export function narrow(): boolean {
-  return window.matchMedia(NARROW).matches;
+  return !window.matchMedia(AXIS.wide).matches;
 }
 
 export function sidebarWidthNow(): number {

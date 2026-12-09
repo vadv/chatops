@@ -432,7 +432,7 @@ function buildSettings(state: State, path: string): Item[] {
         label: 'Addition to the prompt',
         hint: `${chat.title || 'Chat'} › Agent`,
         icon: <Sparkles size={15} />,
-        run: () => navigate(`/c/${chat.id}?settings`),
+        run: () => navigate(`/c/${chat.id}/settings`),
       },
       {
         id: 'set-mode',
@@ -442,7 +442,7 @@ function buildSettings(state: State, path: string): Item[] {
         label: 'Mode and tools',
         hint: `${chat.title || 'Chat'} › Mode and tools`,
         icon: <Cpu size={15} />,
-        run: () => navigate(`/c/${chat.id}?settings`),
+        run: () => navigate(`/c/${chat.id}/settings`),
       },
     );
   }

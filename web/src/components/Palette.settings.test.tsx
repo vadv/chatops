@@ -61,4 +61,16 @@ describe('the settings the palette finds', () => {
     // An id with no table entry keeps whatever English words it was given.
     expect(wordsOf('no-such', 'keys access')).toBe('keys access');
   });
+
+  it('opens the chat settings, not its last thread', () => {
+    store.state.ready = true;
+    store.state.chats = [{ id: 'c1', title: 'Main', prompt: '' }] as never;
+    navigate('/c/c1');
+    palette.show();
+    render(<Palette />);
+    // `/c/:id?settings` is an old address the redirect sends to the last thread; the sheet is a route.
+    fireEvent.change(screen.getByPlaceholderText(/Jump to/), { target: { value: 'режим' } });
+    fireEvent.click(screen.getByRole('option', { name: /Mode and tools/ }));
+    expect(location.pathname).toBe('/c/c1/settings');
+  });
 });

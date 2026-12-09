@@ -16,7 +16,7 @@ import { navigate } from '../../lib/router';
 import { openDock, showLogs } from '../../lib/terminals';
 import type { State } from '../../lib/store';
 import type { ChatMeta, Container, Job, ShellInfo, ThreadMeta } from '../../lib/types';
-import { IconButton, RelTime } from '../ui';
+import { IconButton, RelTime, useNow } from '../ui';
 import { WorkspaceTree } from '../hands/WorkspaceTree';
 import { FileWindow } from '../hands/FileWindow';
 import { SecretValue } from './SecretValue';
@@ -121,13 +121,15 @@ function containerState(c: Container): ReactNode {
 }
 
 function Jobs({ jobs }: { jobs: Job[] }) {
+  // Ticking: a countdown that only moved on a store event said `in 5m` for five minutes.
+  const now = useNow(15_000, jobs.length > 0);
   if (jobs.length === 0) return <Nothing text="Nothing scheduled." />;
   return (
     <>
       {jobs.map((j) => (
         <Item
           key={j.id}
-          mark={j.enabled ? <CalendarClock size={12} /> : <CalendarClock size={12} />}
+          mark={<CalendarClock size={12} />}
           tone={j.failures > 0 ? 'is-failed' : !j.enabled ? 'is-quiet' : undefined}
           name={j.name}
           tip={`${j.schedule_text} · ${j.prompt.slice(0, 80)}`}
@@ -137,7 +139,7 @@ function Jobs({ jobs }: { jobs: Job[] }) {
             ) : !j.enabled ? (
               <span>paused</span>
             ) : j.next_run ? (
-              <span className="num">{countdown(j.next_run)}</span>
+              <span className="num">{countdown(j.next_run, now)}</span>
             ) : (
               <span>—</span>
             )

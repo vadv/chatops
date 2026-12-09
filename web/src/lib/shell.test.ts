@@ -16,8 +16,9 @@ import {
   useSidebar,
 } from './shell';
 
+/** The stylesheet pins the rail at `(min-width: 1100px)`: narrow is that query not matching. */
 const narrow = (yes: boolean) => {
-  window.matchMedia = mockMedia((query) => yes && query.includes('max-width')) as unknown as typeof window.matchMedia;
+  window.matchMedia = mockMedia((query) => (query.includes('min-width') ? !yes : yes)) as unknown as typeof window.matchMedia;
 };
 
 afterEach(() => {
@@ -97,16 +98,19 @@ describe('the sidebar', () => {
     expect(drawerOpen()).toBe(false);
   });
   it('draws the drawer where the stylesheet does, and not somewhere else', () => {
-    // `.sidebar` goes off-canvas at 1100. If `narrow()` disagreed, a rail the CSS was already
-    // hiding as a drawer would be toggled as the desktop column instead — and nothing would move.
+    // `.sidebar` goes off-canvas below 1100, where the stylesheet's `(min-width: 1100px)` stops
+    // matching. If `narrow()` disagreed, a rail the CSS was already hiding as a drawer would be
+    // toggled as the desktop column instead — and nothing would move.
     const seen: string[] = [];
     window.matchMedia = mockMedia((q) => {
       seen.push(q);
-      return q.includes('1100px');
+      return !q.includes('min-width: 1100px');
     }) as unknown as typeof window.matchMedia;
     startSidebar();
     toggleSidebar();
     expect(document.documentElement.classList.contains('sidebar-open')).toBe(true);
     expect(localStorage.getItem('chat.sidebarOpen')).toBeNull();
+    // The same words as the stylesheet, read from the one place that holds them.
+    expect(seen).toEqual(['(min-width: 1100px)']);
   });
 });

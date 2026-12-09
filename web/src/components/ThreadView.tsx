@@ -136,11 +136,6 @@ const stepsOf = (folds: Array<{ fold?: number; into?: number[] }>, layout: Layou
 const thousands = (n: number): string => (n < 1000 ? String(n) : `${(n / 1000).toFixed(n < 100_000 ? 1 : 0)}k`);
 
 /**
- * What a finished turn's steps add up to (§8.7): how many, how many calls they made, how long the
- * turn took, and what it cost. The steps themselves are one screenful of the same three shapes;
- * this row is the part an operator scans a long thread by.
- */
-/**
  * A notice of the run (§8.8). What the service wrote is what the model server sent; what the
  * operator acts on is the headline, and the server's own words are behind a disclosure. A refusal
  * has two things at hand: the provider, where the key is, and the turn again.
@@ -199,6 +194,11 @@ function Notice({
   );
 }
 
+/**
+ * What a finished turn's steps add up to (§8.7): how many, how many calls they made, how long the
+ * turn took, and what it cost. The steps themselves are one screenful of the same three shapes;
+ * this row is the part an operator scans a long thread by.
+ */
 function TurnSummary({
   steps,
   time,
@@ -413,7 +413,6 @@ export function ThreadView({ id }: { id: string }) {
     () => foldTurns(state.blocks, running || keepOpen ? turnStart : Number.POSITIVE_INFINITY),
     [state.blocks, running, keepOpen, turnStart],
   );
-  // Content that changes size after it is drawn (fonts swapping in, code block headers,
   // Content that changes size after it is drawn (fonts, code block headers, lazy chunks landing)
   // must not shove the view around: the bottom stays the bottom while the reader follows.
   useEffect(() => {
@@ -436,7 +435,6 @@ export function ThreadView({ id }: { id: string }) {
     return () => observer.disconnect();
   }, [bare, follow, rememberAnchor]);
 
-  // Let go at the first sign of the reader leaving — a wheel tick up, a finger dragging
   // Let go at the first sign of the reader leaving — a wheel tick, a drag, a key, a hand on the
   // scrollbar — before the next piece of the stream pulls the view back. A scroll event cannot
   // tell: a trackpad moves the view in steps far smaller than any distance worth a threshold.
@@ -664,6 +662,14 @@ export function ThreadView({ id }: { id: string }) {
               <Spinner /> Connection lost — reconnecting…
             </div>
           )}
+          {state.connection === 'failed' && !empty && (
+            <div className="banner" role="alert">
+              <TriangleAlert size={15} /> <span className="ellipsis">{state.error}</span>
+              <Button size="s" icon={<RotateCcw size={13} />} onClick={() => threadStore(id).retry()}>
+                Try again
+              </Button>
+            </div>
+          )}
 
           <div className="scroller" ref={scroller} onScroll={onScroll}>
             <div className="tl-wrap">
@@ -671,6 +677,9 @@ export function ThreadView({ id }: { id: string }) {
               {empty && state.connection === 'failed' ? (
                 <div className="thread-wait failed" role="alert">
                   <TriangleAlert size={15} /> <span>{state.error ?? 'This thread could not be opened.'}</span>
+                  <Button size="s" icon={<RotateCcw size={13} />} onClick={() => threadStore(id).retry()}>
+                    Try again
+                  </Button>
                 </div>
               ) : empty && state.connection !== 'live' ? (
                 <div className="thread-wait" role="status">
@@ -693,11 +702,12 @@ export function ThreadView({ id }: { id: string }) {
                     // The steps a finished turn folded (§8.7): one row stands in for the first of
                     // them, and the rest — with their dividers — are not drawn at all.
                     const fold = folds[i]?.fold;
-                    if (fold !== undefined) {
-                      if (i !== fold) return rows;
-                      return [<TurnSummary key={`steps-${b.seq}`} steps={stepsOf(folds, layout, i)} time={time} step={stepRow} />];
-                    }
+                    if (fold !== undefined && i !== fold) return rows;
+                    // The divider belongs to the first row of the turn, folded or not: a retry hours
+                    // later would otherwise lose the `4 h of nothing` above it.
                     if (what) rows.push(<Divider key={`gap-${b.seq}`} what={what} />);
+                    if (fold !== undefined)
+                      return [<TurnSummary key={`steps-${b.seq}`} steps={stepsOf(folds, layout, i)} time={time} step={stepRow} />];
                     // A `tool` block is shown inside the card of the call it answers, never on
                     // its own line — so it is the one kind that adds no row.
                     if (b.kind === 'user' && b.job) {
