@@ -374,7 +374,7 @@ pub fn build() -> Registry {
             read_only: false,
             always: false,
             timeout: None,
-            description: "Fold this thread's oldest turns into its digest now. Its context                           window is about to run out and the fold is what frees room: the                           oldest whole turns are replaced by a summary the thread keeps                           reading, the newest three turns stay verbatim. Nothing is deleted                           from the transcript. Use it when you can tell the old part of the                           conversation is no longer needed verbatim — not on every step: a                           fold costs a model call and loses detail.",
+            description: "Fold this thread's oldest turns into its digest now. Its context window is about to run out and the fold is what frees room: the oldest whole turns are replaced by a summary the thread keeps reading, the newest three turns stay verbatim. Nothing is deleted from the transcript. Use it when you can tell the old part of the conversation is no longer needed verbatim — not on every step: a fold costs a model call and loses detail.",
             parameters: obj(&[], &[]),
         },
         |ctx, _args| async move { compact_context(ctx).await },
