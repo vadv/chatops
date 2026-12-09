@@ -927,21 +927,21 @@
   font-size: var(--fs-3);
 }
 
-/* A row of no height between the transcript and what follows it: the button hangs off its
-   bottom edge, above the composer however tall the composer has grown. */
-/* The pill takes its own room above the composer instead of floating over the last row (§8.9):
-   `↓ 3 new messages` is worth reading, and a pill over the text it counts is worth nothing. */
+/* The slot has no height, ever: the pill hangs off its bottom edge, above the composer however
+   tall the composer has grown.
+
+   Giving the pill its own room (§8.9) meant the slot grew to 40px — and the slot is a sibling of
+   the scroller in a flex column, so the scroller shrank by 40px. The scroller is what the reader
+   is scrolling: resizing it from the reader's own stick state makes the thread jump 40px up when
+   the pill appears and 40px down when it leaves, and near the bottom the state flips on alternating
+   wheel ticks. So the pill floats over the last row instead. A pill over the text it counts is
+   worth little; a thread that shakes under the reader's hand is worth less. */
 .jump-slot {
   position: relative;
   height: 0;
   z-index: 2;
   pointer-events: none;
 }
-
-.jump-slot:has(.jump) {
-  height: 40px;
-}
-
 .jump {
   position: absolute;
   pointer-events: auto;
