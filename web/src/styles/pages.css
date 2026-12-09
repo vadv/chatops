@@ -36,7 +36,6 @@
   flex: 1 1 100%;
   justify-content: space-between;
   padding: 0 var(--sp-2) var(--sp-2) var(--sp-3);
-  padding: 0 var(--sp-2) var(--sp-2) var(--sp-3);
 }
 
 /* Each side is a row of its own: the menu is a block, the send a grid, and unstopped both took

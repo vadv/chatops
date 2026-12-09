@@ -145,7 +145,7 @@ export function CacheBreakdown({ blocks }: { blocks: { seq: number; kind: string
         <span>
           <i className="fresh" /> re-read
         </span>
-        <span className="cache-legend-note">one tick per call</span>
+        <span className="cache-legend-note">per call</span>
       </div>
       <p className="ctx-foot">First tick is always cold. A later dip means the prefix changed or the cache dropped it.</p>
     </>
