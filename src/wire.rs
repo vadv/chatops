@@ -57,6 +57,11 @@ pub fn user(block: &Block, masker: &Masker) -> Msg {
         let names: Vec<&str> = files.iter().filter_map(serde_json::Value::as_str).collect();
         text.push_str(&format!("\n\n[attached: {}]", names.join(", ")));
     }
+    let text = if block.kind == Kind::System {
+        format!("[system] {text}")
+    } else {
+        text
+    };
     Msg::User(masker.text(&text))
 }
 
@@ -267,6 +272,16 @@ mod tests {
         assert_eq!(
             v["content"],
             "[a scheduled injection called \"Nightly\", not typed by the user] run check\n\n[attached: attachments/a.png, attachments/b.txt]"
+        );
+    }
+
+    #[test]
+    fn golden_system_notice() {
+        let b = Block::system(14, "2026-01-01T00:00:00Z", "interrupted", "the service stopped");
+        let m = user(&b, &masker());
+        assert_eq!(
+            serde_json::to_string(&m.to_json()).unwrap(),
+            r#"{"role":"user","content":"[system] the service stopped"}"#
         );
     }
 
