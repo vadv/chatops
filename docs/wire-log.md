@@ -9,7 +9,7 @@ Supersedes v1–v3. This edition is the implementation contract; no further spec
 
 `wire_seq: AtomicU64` lives on `Writer` (single owner; loaded from the file's last `w` at open, else 0). `Writer::wire(seq, &Msg)` does `fetch_add(1)` and appends. Strictly increasing, append-only by construction. Transcript `seq` is correlation only.
 
-Three logged whole-file renders: a version migration (§6.2), a legacy unpaired assistant whose placeholders are being written (§6.3), and a mid-log hole — a block with no entry while a later block has one (§6.3.1). Each keeps the prefix it did not touch byte-identical; none reorders an existing line in steady state.
+Two logged whole-file renders: a version migration (§6.2), and a mid-log hole — a block with no entry while a later block has one (§6.3.1). Each keeps the prefix it did not touch byte-identical; none reorders an existing line in steady state.
 
 ---
 
@@ -172,9 +172,9 @@ After the bootstrap repair (6.5) and `artifacts::ensure` (6.6), before `Writer::
 
 If any line has `v != WIRE_VERSION`: render every transcript block **in block order** into a temp file, fsync, atomic rename, log once. Recompute and persist the `digest_w` mirror. Then 6.1.
 
-### 6.3 Legacy unpaired repair — placeholders, then a whole-file render
+### 6.3 Legacy unpaired assistant — the load refuses
 
-A pre-PR transcript may hold `assistant(calls) → user/notice` with no tool blocks. Append cannot fix that pairing, so `find_unpaired` finds every such assistant, `wire::ensure` writes a placeholder tool block per open call — placed **after its own assistant** in the render, mapped by `call.id`, never counted out of the tail — and the file is rendered anew in block order. The state that is *not* tolerated is a mid-log hole in a log that already has entries after it: §6.3.1.
+A pre-PR transcript may hold `assistant(calls) → user/notice` with no tool blocks. No append can place the missing tool entries next to the assistant they answer, and a whole-file render would move entries the model has already been sent, so `find_unpaired` is the one state `wire::ensure` refuses: the load fails with a diagnostic naming the block seq and the call ids, and nothing is written. The state that is *not* tolerated in a log that already has entries after it is a mid-log hole: §6.3.1.
 
 A tail assistant sealed with open calls and no result is repaired by `load_thread` whatever its `stop_reason` says: the seal is the fact, the reason field is a hint.
 
@@ -237,7 +237,7 @@ Takes the masker. Manifest items and artifact files are built from **masked** ar
 | 14 | Version migration: whole file, atomic rename, the `digest_w` mirror recomputed, one warn. | `threads.rs` |
 | 15 | pver dispatch: exhaustive `match`, compile-time. | `wire.rs` |
 | 16 | **Poison, concurrent**: sync error → `Inner.poisoned`; a `post_message` during the same turn's cleanup queues and does not start; after cleanup the handle is evicted; next access reloads through `ensure()`. | `turn/tests.rs` |
-| 17 | **Legacy mid-log fail-closed**: transcript `assistant(calls) → user` with no tools → `load_thread` returns an error naming thread and seq. | `threads.rs` |
+| 17 | **Legacy mid-log fail-closed**: transcript `assistant(calls) → user` with no tools → `load_thread` returns an error naming thread and block seq, and writes nothing. | `turn/tests.rs`, `wire.rs` |
 
 ---
 

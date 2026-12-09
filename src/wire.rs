@@ -454,14 +454,10 @@ pub struct EnsureReport {
     pub migrated: Option<(u32, u32)>,
     /// A trailing partial line was dropped.
     pub dropped_partial: bool,
-    /// A legacy assistant without results was given placeholder tool blocks.
-    pub repaired_unpaired: bool,
-    /// Those placeholder blocks, for the caller to write to the transcript.
-    pub repair_blocks: Vec<crate::transcript::Block>,
 }
 
 /// An assistant with tool calls that is followed by a user message and no tool results.
-/// Only a pre-wire transcript can hold one; `ensure` repairs it during migration.
+/// Only a pre-wire transcript can hold one; `ensure` refuses to migrate it.
 #[derive(Debug)]
 pub struct Unpaired {
     pub assistant_seq: u64,
@@ -551,18 +547,23 @@ pub fn find_unpaired(blocks: &[Block]) -> Vec<Unpaired> {
     found
 }
 
-/// Bring the wire file in line with the transcript. Three things, in order:
+/// Bring the wire file in line with the transcript. Two things, in order:
 ///
 /// 1. A partial trailing line (a crash mid-write) is physically truncated to the end of
 ///    the last complete line. Nothing else is touched.
 /// 2. When any line carries another `WIRE_VERSION`, the whole file is rendered anew, once,
 ///    with fresh `w`s. This is the only rewrite.
-/// 3. Every renderable block with no line gets one, appended in block order, `w` continuing
-///    from the file's last.
+///
+/// Every renderable block with no line then gets one, appended in block order, `w` continuing
+/// from the file's last.
 ///
 /// A wire line whose block is gone stays as it is: the chat may have deleted the block, the
 /// model has seen the entry, and neither is rewritten. `build` sends it until a fold covers
 /// its seq; dropping one entry of a pair would break pairing.
+///
+/// An assistant with tool calls and no result before the next message refuses the load: it can
+/// only come from a transcript that predates the wire log, and no append can place its entries
+/// where they belong without breaking the pairing rule.
 ///
 /// Idempotent: a second run over an up-to-date file writes nothing.
 pub async fn ensure<F>(
@@ -582,56 +583,15 @@ where
         ..EnsureReport::default()
     };
 
-    // A transcript from before the wire log may hold an assistant whose tool results were
-    // lost to a cancel or a crash: the model's request would be invalid. The file is being
-    // made anew anyway (a pre-wire thread has no wire log), so the missing results are
-    // written now — as placeholder tool blocks at the tail of the transcript, with their
-    // wire entries placed right after the assistant they answer. In steady state this
-    // cannot happen: the bootstrap repair writes placeholders before `ensure` runs.
-    let unpaired = find_unpaired(blocks);
-    let repaired_blocks: Vec<Block>;
-    // Each placeholder is built from a call and records the assistant that call belongs to, so
-    // the wire placement below keys on that identity, not on the order the tail is in.
-    let mut follow: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
-    let blocks: &[Block] = if unpaired.is_empty() {
-        blocks
-    } else {
-        let now = crate::ids::now_rfc3339();
-        let mut seq = blocks.last().map_or(1, |b| b.seq + 1);
-        let mut extra = blocks.to_vec();
-        for u in &unpaired {
-            let Some(assistant) = blocks.iter().find(|b| b.seq == u.assistant_seq) else {
-                continue;
-            };
-            for id in &u.call_ids {
-                let Some(call) = assistant
-                    .tool_calls()
-                    .into_iter()
-                    .find(|(c, _)| &c.id == id)
-                    .map(|(c, _)| c)
-                else {
-                    continue;
-                };
-                let mut ph = Block::tool(seq, &now, call);
-                ph.output =
-                    "The tool did not run: the turn ended before its result was written.".into();
-                ph.complete = true;
-                ph.attrs.insert("ok".into(), serde_json::json!(false));
-                ph.attrs.insert("ms".into(), serde_json::json!(0));
-                ph.attrs
-                    .insert("code".into(), serde_json::json!("repaired"));
-                follow.entry(u.assistant_seq).or_default().push(seq);
-                extra.push(ph);
-                seq += 1;
-            }
-        }
-        repaired_blocks = extra;
-        &repaired_blocks
-    };
-    // Each placeholder answers a named assistant, by call id — never by tail position.
-    let after_assistant: BTreeMap<u64, Vec<u64>> = follow;
-    let placeholder_seqs: std::collections::HashSet<u64> =
-        after_assistant.values().flatten().copied().collect();
+    // A transcript from before the wire log may hold an assistant whose tool results were lost
+    // to a cancel or a crash. Its entries would have to be placed after the assistant they
+    // answer, which no append can do and no rewrite may pretend to: the load fails instead.
+    if let Some(u) = find_unpaired(blocks).first() {
+        return Err(EnsureError::Unpaired {
+            assistant_seq: u.assistant_seq,
+            call_ids: u.call_ids.clone(),
+        });
+    }
 
     // Render every block once; `None` blocks have no line.
     let mut rendered: BTreeMap<u64, Msg> = BTreeMap::new();
@@ -647,8 +607,7 @@ where
             .map_err(|e| EnsureError::Io(e.to_string()))?;
     }
 
-    // A whole-file render for a version change, or for a legacy repair (the file is
-    // being made anyway; the placeholders must be placed, not appended).
+    // A whole-file render for a version change.
     let versioned = existing.iter().any(|l| l.v != WIRE_VERSION);
     // A missing entry with a later one present is a mid-log hole: appending it now would put a
     // message after entries already sent, so the file is rendered anew in block order instead.
@@ -672,11 +631,10 @@ where
         );
     }
 
-    if versioned || !unpaired.is_empty() || mid_log_hole {
+    if versioned || mid_log_hole {
         // The one whole-file rewrite. Every block is rendered in block order with fresh `w`s.
         let old = existing.first().map(|l| l.v).unwrap_or(0);
-        // Placeholder tool blocks (a legacy repair) follow their assistant in the wire,
-        // wherever they sit in the transcript.
+        // Every block is emitted in block order, so the entries stay sorted by seq.
         let mut text = String::new();
         let mut entries = Vec::new();
         let mut w = 0u64;
@@ -694,17 +652,7 @@ where
             }
         };
         for b in blocks {
-            if placeholder_seqs.contains(&b.seq) {
-                continue;
-            }
             emit(b, &mut w, &mut text, &mut entries);
-            if let Some(follow) = after_assistant.get(&b.seq) {
-                for seq in follow {
-                    if let Some(pb) = blocks.iter().find(|x| x.seq == *seq) {
-                        emit(pb, &mut w, &mut text, &mut entries);
-                    }
-                }
-            }
         }
         let tmp = path.with_extension("jsonl.tmp");
         crate::store::atomic_write(&tmp, text.as_bytes())
@@ -714,10 +662,6 @@ where
             .await
             .map_err(|e| EnsureError::Io(e.to_string()))?;
         report.migrated = Some((old, WIRE_VERSION));
-        if !unpaired.is_empty() {
-            report.repaired_unpaired = true;
-            report.repair_blocks = blocks[blocks.len() - placeholder_seqs.len()..].to_vec();
-        }
         return Ok((entries, report));
     }
 
@@ -796,12 +740,25 @@ async fn truncate_partial_tail(path: &Path) -> io::Result<()> {
 #[derive(Debug)]
 pub enum EnsureError {
     Io(String),
+    /// A pre-wire transcript holds an assistant whose tool calls have no result.
+    Unpaired {
+        assistant_seq: u64,
+        call_ids: Vec<String>,
+    },
 }
-
 impl std::fmt::Display for EnsureError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             EnsureError::Io(s) => write!(f, "wire log: {s}"),
+            EnsureError::Unpaired {
+                assistant_seq,
+                call_ids,
+            } => write!(
+                f,
+                "block #{assistant_seq}: an assistant with tool calls ({}) has no result before \
+                 the next message; this transcript predates the wire log and cannot be migrated",
+                call_ids.join(", ")
+            ),
         }
     }
 }
@@ -961,31 +918,16 @@ mod ensure_tests {
     }
 
     #[tokio::test]
-    async fn a_legacy_unpaired_assistant_is_repaired_during_migration() {
+    async fn a_legacy_unpaired_assistant_in_the_middle_refuses_the_load() {
         let (_d, p) = tmp().await;
         // Pre-wire: no file at all. The transcript lost the result of c1.
         let blocks = vec![user(1), assistant(2, &[("c1", "{}")]), user(3)];
-        let (entries, report) = ensure(&p, &blocks, render).await.unwrap();
-        assert!(report.repaired_unpaired);
-        assert_eq!(report.repair_blocks.len(), 1);
-        assert_eq!(report.repair_blocks[0].call.as_ref().unwrap().id, "c1");
-        assert_eq!(
-            report.repair_blocks[0].seq, 4,
-            "placeholder goes to the tail of the transcript"
-        );
-        // In the wire, the placeholder sits right after its assistant, before user(3).
-        let seqs: Vec<u64> = entries.iter().map(|e| e.seq).collect();
-        assert_eq!(seqs, [1, 2, 4, 3]);
-        let ws: Vec<u64> = entries.iter().map(|e| e.w).collect();
-        assert_eq!(
-            ws,
-            [1, 2, 3, 4],
-            "w follows wire order, not transcript order"
-        );
-        // On disk too.
-        let (lines, _) = read(&p).await.unwrap().unwrap();
-        let on_disk: Vec<u64> = lines.iter().map(|l| l.seq).collect();
-        assert_eq!(on_disk, [1, 2, 4, 3]);
+        let e = ensure(&p, &blocks, render).await.unwrap_err();
+        let m = e.to_string();
+        assert!(m.contains("block #2"), "{m}");
+        assert!(m.contains("c1"), "{m}");
+        // Nothing was written: the refusal comes before the first write.
+        assert!(!p.exists());
     }
 
     #[tokio::test]
@@ -997,9 +939,13 @@ mod ensure_tests {
             tool(3, "c1"),
             user(4),
         ];
-        let (_, report) = ensure(&p, &blocks, render).await.unwrap();
-        assert!(!report.repaired_unpaired);
-        assert!(report.repair_blocks.is_empty());
+        let (entries, report) = ensure(&p, &blocks, render).await.unwrap();
+        assert_eq!(report.appended, 4);
+        assert_eq!(report.migrated, None);
+        assert_eq!(
+            entries.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            [1, 2, 3, 4]
+        );
     }
 
     #[tokio::test]
@@ -1234,10 +1180,9 @@ mod prod_transcript_check {
         .await
         .unwrap();
         eprintln!(
-            "entries={} migrated={:?} repaired={} appended={}",
+            "entries={} migrated={:?} appended={}",
             entries.len(),
             report.migrated,
-            report.repaired_unpaired,
             report.appended
         );
         // Every assistant with calls is followed by one tool entry per call before any user entry.

@@ -1667,3 +1667,71 @@ async fn the_window_follows_the_digest_pointer_and_not_the_wire_mirror() {
         "a stale wire mirror widened the request"
     );
 }
+
+/// A transcript from before the wire log can hold an assistant whose tool results were lost: the
+/// placeholder the repair used to write went to the transcript tail while the wire entry had to
+/// sit next to its assistant, so the two files disagreed and the pairing rule broke. The load
+/// now refuses instead, naming the block.
+#[tokio::test]
+async fn a_legacy_transcript_with_an_unpaired_assistant_in_the_middle_does_not_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests(dir.path()).await;
+    let chat = app
+        .store
+        .create_chat_with("Legacy", "default", crate::store::MODE_PLAN, vec![])
+        .await
+        .unwrap();
+    // Written by hand rather than through `app.thread`: a resident handle would cache whatever
+    // the repair did, and the point is what `load_thread` does with the files on disk.
+    let meta = crate::store::ThreadMeta {
+        id: ids::ulid(),
+        chat: chat.id.clone(),
+        title: "Legacy".into(),
+        status: IDLE.into(),
+        created: ids::now_rfc3339(),
+        updated: ids::now_rfc3339(),
+        digest_upto: 0,
+        digest_w: 0,
+        last_error: None,
+        waiting_for_user: None,
+        provider: "mock".into(),
+    };
+    let nonce = ids::nonce();
+    app.store.create_thread(&meta, &nonce).await.unwrap();
+
+    let ts = ids::now_rfc3339();
+    {
+        let mut w = transcript::Writer::open(&app.store.thread_file(&chat.id, &meta.id), &nonce)
+            .await
+            .unwrap();
+        w.simple(&Block::user(1, &ts, "one"));
+        // The assistant the service lost the result of: a call, sealed, and nothing after it
+        // that answers it before the next user message.
+        let mut a = Block::assistant(2, &ts, "mock");
+        a.complete = true;
+        a.parts.push(transcript::Part {
+            kind: transcript::PartKind::Tool,
+            text: "{}".into(),
+            call: Some(transcript::Call {
+                id: "c1".into(),
+                name: "memory_list".into(),
+            }),
+            ms: None,
+        });
+        a.attrs.insert("stop".into(), json!("tool_calls"));
+        w.begin(&a);
+        w.part_begin("call", Some(&json!({ "id": "c1", "name": "memory_list" })));
+        w.push("{}");
+        w.part_end("call", None);
+        w.end(Some(&json!({ "stop": "tool_calls" })));
+        w.simple(&Block::user(3, &ts, "two"));
+        w.sync().await.unwrap();
+    }
+
+    let e = match app.load_thread(&chat.id, &meta.id).await {
+        Ok(_) => panic!("the thread opened with an unpaired assistant"),
+        Err(e) => e,
+    };
+    assert!(e.message.contains(&meta.id), "{}", e.message);
+    assert!(e.message.contains("block #2"), "{}", e.message);
+}
