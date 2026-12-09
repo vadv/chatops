@@ -172,21 +172,28 @@ function Args({ name, input, raw }: { name: string; input: Record<string, unknow
   return (
     <>
       {script && <Fold title="input" meta={plural(script.split('\n').length, 'line')} lines={script.split('\n')} lang={lang} />}
-      {table.length > 0 && (
-        <table className="args">
-          <tbody>
-            {table.map(([key, value]) => (
-              <tr key={key}>
-                <th>{key}</th>
-                <td>{value === null || typeof value === 'object' ? JSON.stringify(value) : String(value)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      {/* The table and the switch below it are one block, not two rows of the card's 12px grid:
+          «as it was sent» describes these rows, and a grid gap between them left it alone in a
+          band of empty card. */}
+      {(table.length > 0 || script) && (
+        <div className="args-block">
+          {table.length > 0 && (
+            <table className="args">
+              <tbody>
+                {table.map(([key, value]) => (
+                  <tr key={key}>
+                    <th>{key}</th>
+                    <td>{value === null || typeof value === 'object' ? JSON.stringify(value) : String(value)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          <button type="button" className="fold-more" onClick={() => setAsIs(true)}>
+            as it was sent
+          </button>
+        </div>
       )}
-      <button type="button" className="fold-more" onClick={() => setAsIs(true)}>
-        as it was sent
-      </button>
     </>
   );
 }

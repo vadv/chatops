@@ -819,7 +819,13 @@
   color: var(--acc);
 }
 
-/* The arguments that are not a script: one row each, so `path` is scannable down the column. */
+/* The table and the switch under it, one grid item of the card rather than two: the switch belongs
+   to the rows it talks about. */
+.args-block {
+  display: grid;
+  gap: var(--sp-1);
+}
+
 .args {
   width: 100%;
   border-collapse: collapse;
@@ -828,7 +834,9 @@
 }
 
 .args th {
-  width: 30%;
+  /* As wide as the longest key, not a third of the card: on a wide window 30% put the value a
+     third of the screen away from `timeout_s`, and the space between them was all empty. */
+  width: 1%;
   padding: var(--sp-1) var(--sp-2) var(--sp-1) 0;
   color: var(--fg-4);
   font-weight: 400;
