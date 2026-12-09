@@ -3,7 +3,18 @@
 import { renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { mockMedia } from '../test/media';
-import { SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, dragSidebar, sidebarWidthNow, startSidebar, toggleSidebar, useSidebar } from './shell';
+import {
+  SIDEBAR_DEFAULT,
+  SIDEBAR_MAX,
+  SIDEBAR_MIN,
+  closeDrawer,
+  dragSidebar,
+  drawerOpen,
+  sidebarWidthNow,
+  startSidebar,
+  toggleSidebar,
+  useSidebar,
+} from './shell';
 
 const narrow = (yes: boolean) => {
   window.matchMedia = mockMedia((query) => yes && query.includes('max-width')) as unknown as typeof window.matchMedia;
@@ -11,7 +22,9 @@ const narrow = (yes: boolean) => {
 
 afterEach(() => {
   localStorage.clear();
-  document.documentElement.classList.remove('sidebar-open');
+  // The store is module-level, so a drawer left open by one test would be the next one's
+  // starting point — and `toggleSidebar` would close it instead of opening it.
+  closeDrawer();
   narrow(false);
 });
 
@@ -69,6 +82,31 @@ describe('the sidebar', () => {
   it('reads the same through the hook', () => {
     startSidebar();
     const { result } = renderHook(() => useSidebar());
-    expect(result.current).toEqual({ open: true, width: sidebarWidthNow() });
+    expect(result.current).toEqual({ open: true, width: sidebarWidthNow(), drawer: false });
+  });
+  it('keeps the drawer out of the desktop state, and says when it is showing', () => {
+    narrow(true);
+    startSidebar();
+    expect(drawerOpen()).toBe(false);
+    toggleSidebar();
+    expect(drawerOpen()).toBe(true);
+    closeDrawer();
+    expect(drawerOpen()).toBe(false);
+    // A wide screen never has a drawer, whatever the flag says.
+    narrow(false);
+    expect(drawerOpen()).toBe(false);
+  });
+  it('draws the drawer where the stylesheet does, and not somewhere else', () => {
+    // `.sidebar` goes off-canvas at 1100. If `narrow()` disagreed, a rail the CSS was already
+    // hiding as a drawer would be toggled as the desktop column instead — and nothing would move.
+    const seen: string[] = [];
+    window.matchMedia = mockMedia((q) => {
+      seen.push(q);
+      return q.includes('1100px');
+    }) as unknown as typeof window.matchMedia;
+    startSidebar();
+    toggleSidebar();
+    expect(document.documentElement.classList.contains('sidebar-open')).toBe(true);
+    expect(localStorage.getItem('chat.sidebarOpen')).toBeNull();
   });
 });

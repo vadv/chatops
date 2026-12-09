@@ -48,8 +48,9 @@ function apply() {
   scheme = choice === 'system' ? (systemDark().matches ? 'dark' : 'light') : choice;
   document.documentElement.dataset.theme = scheme;
   document.documentElement.dataset.palette = palette;
+  // §11: the colour the browser chrome meets is the top bar's, not the page's.
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-  if (meta) meta.content = getComputedStyle(document.documentElement).getPropertyValue('--bg-0').trim();
+  if (meta) meta.content = getComputedStyle(document.documentElement).getPropertyValue('--bg-1').trim();
   snapshot = { choice, palette, scheme };
   emit();
 }

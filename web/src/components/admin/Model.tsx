@@ -3,11 +3,12 @@
 // A key goes in and never comes out. The form never pretends to hold one: it shows the hint the
 // service offers, and an edit that leaves the field empty keeps what is saved.
 
-import { Copy, Plus, RefreshCw, Save, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, Copy, Plus, RefreshCw, Save, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api, messageOf } from '../../lib/api';
 import { confirm } from '../../lib/confirm';
 import { cx } from '../../lib/cx';
+import { providerHealth } from '../../lib/signals';
 import { store, useStoreState } from '../../lib/store';
 import { toast } from '../../lib/toasts';
 import type { Provider, ProviderRow } from '../../lib/types';
@@ -167,6 +168,9 @@ export function Model() {
   // the service instead of being refused as an edit in progress.
   const [applied, setApplied] = useState(() => signature([], null));
   const [saving, setSaving] = useState(false);
+  // §9.3: a provider is a row until it is opened. Editing all of them at once put four fields per
+  // server on one screen and made the list of servers unreadable.
+  const [opened, setOpened] = useState<string[]>([]);
 
   const cards = form.cards;
   const defaultName = form.default;
@@ -287,6 +291,8 @@ export function Model() {
       <ul className="provider-rows">
         {cards.map((c) => {
           const isDefault = c.name.trim() !== '' && c.name.trim() === defaultName;
+          const open = opened.includes(c.id);
+          const health = providerHealth(Object.values(state.threads), c.name.trim());
           // A row at a URL the service already holds a key for needs none typed: the credential
           // belongs to the server, not the label, so a clone arrives with it. Say so, or the
           // operator pastes the same key into one more field. Never the row's own saved self, and
@@ -296,161 +302,187 @@ export function Model() {
               ? saved?.providers.find((p) => p.name !== c.name.trim() && p.base_url === c.base_url.trim() && p.key_hint)
               : undefined;
           return (
-            <li key={c.id} className={cx('provider-row', isDefault && 'active')}>
-              <div className="provider-row-main">
-                <input
-                  className="input provider-name"
-                  value={c.name}
-                  placeholder="name"
-                  aria-label="Provider name"
-                  spellCheck={false}
-                  onChange={(e) => patch(c.id, { name: e.target.value })}
-                />
-                {isDefault && <span className="badge">default</span>}
-                {c.mock && <span className="badge">mock</span>}
-                {!isDefault && c.name.trim() !== '' && (
-                  <Button size="s" variant="ghost" onClick={() => setForm((f) => ({ ...f, default: c.name.trim() }))}>
-                    Make default
-                  </Button>
-                )}
-                <IconButton label="Copy this provider" size="s" icon={<Copy size={13} />} onClick={() => clone(c.id)} />
-                <IconButton
-                  label="Test this provider"
-                  size="s"
-                  icon={c.testing ? <Spinner size={13} /> : <RefreshCw size={13} />}
-                  disabled={c.testing}
-                  onClick={() => void test(c)}
-                />
-                <IconButton label="Remove this provider" size="s" danger icon={<Trash2 size={13} />} onClick={() => void remove(c)} />
+            <li key={c.id} className={cx('provider-row', isDefault && 'active', open && 'open')}>
+              <div className="provider-sum">
+                <button
+                  type="button"
+                  className="provider-sum-btn"
+                  aria-expanded={open}
+                  onClick={() => setOpened((o) => (o.includes(c.id) ? o.filter((x) => x !== c.id) : [...o, c.id]))}
+                >
+                  <span className="provider-star">{isDefault ? '★' : '·'}</span>
+                  <span className="provider-sum-name ellipsis">{c.name || 'unnamed'}</span>
+                  <span className="provider-sum-cell mono ellipsis">{c.base_url || '—'}</span>
+                  <span className="provider-sum-cell ellipsis">{c.model || '—'}</span>
+                  <span className="provider-sum-cell num">{c.context_window ? `${Math.round(c.context_window / 1000)}k` : '—'}</span>
+                  <span className="provider-sum-cell mono">{c.keyHint ? `…${c.keyHint.slice(-4)}` : c.key ? 'typed' : '—'}</span>
+                  <span
+                    className={cx('provider-sum-health', health?.kind ?? 'unknown')}
+                    data-tip={health?.code ?? health?.kind ?? 'never asked'}
+                  />
+                  {open ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                </button>
               </div>
-
-              <div className="provider-row-grid">
-                <Field label="Base URL" hint={c.mock ? 'the built-in mock reaches no server' : 'OpenAI-compatible, ending in /v1'}>
-                  <input
-                    className="input code"
-                    value={c.base_url}
-                    disabled={c.mock}
-                    spellCheck={false}
-                    placeholder="https://host/v1"
-                    onChange={(e) => patch(c.id, { base_url: e.target.value })}
-                  />
-                </Field>
-                <Field label="Model" hint={c.models && c.models.length > 0 ? `${c.models.length} offered` : undefined}>
-                  <input
-                    className="input code"
-                    value={c.model}
-                    spellCheck={false}
-                    placeholder="glm-5.3"
-                    onChange={(e) => patch(c.id, { model: e.target.value })}
-                  />
-                </Field>
-              </div>
-
-              <div className="provider-row-grid thirds">
-                <Field label="Context window">
-                  <input
-                    className="input num"
-                    type="number"
-                    min={2048}
-                    step={1024}
-                    value={c.context_window}
-                    onChange={(e) => patch(c.id, { context_window: Number(e.target.value) })}
-                  />
-                </Field>
-                <Field label="Max reply tokens">
-                  <input
-                    className="input num"
-                    type="number"
-                    min={64}
-                    step={256}
-                    value={c.max_output_tokens}
-                    onChange={(e) => patch(c.id, { max_output_tokens: Number(e.target.value) })}
-                  />
-                </Field>
-                <Field label="Temperature" hint="0…2">
-                  <input
-                    className="input num"
-                    type="number"
-                    min={0}
-                    max={2}
-                    step={0.05}
-                    value={c.temperature}
-                    onChange={(e) => patch(c.id, { temperature: Number(e.target.value) })}
-                  />
-                </Field>
-              </div>
-
-              <Field label="Extra request fields" hint='a JSON object, like {"top_p": 0.95}'>
-                <input
-                  className="input code"
-                  value={c.extra_body}
-                  spellCheck={false}
-                  onChange={(e) => patch(c.id, { extra_body: e.target.value })}
-                />
-              </Field>
-
-              <div className="provider-row-flags">
-                <label className="check-line tight">
-                  <input type="checkbox" checked={c.images} onChange={(e) => patch(c.id, { images: e.target.checked })} />
-                  This model looks at images itself
-                </label>
-                <label className="check-line tight" data-tip="No server, no key, no network.">
-                  <input type="checkbox" checked={c.mock} onChange={(e) => patch(c.id, { mock: e.target.checked })} />
-                  Built-in mock model
-                </label>
-              </div>
-
-              <Field
-                label="API key"
-                as="div"
-                hint={c.keyHint ? `saved · ${c.keyHint}` : keyFrom ? `same server as ${keyFrom.name} — its key is reused` : 'none saved'}
-              >
-                <div className="row-actions">
-                  <input
-                    className="input code"
-                    type="password"
-                    autoComplete="off"
-                    spellCheck={false}
-                    placeholder={c.key ? '' : c.keyHint ? 'unchanged' : 'sk-…'}
-                    value={c.key}
-                    onChange={(e) => patch(c.id, { key: e.target.value, dropKey: false })}
-                  />
-                  {c.dropKey ? (
-                    <span className="badge dirty">will be removed</span>
-                  ) : (
-                    (c.keyHint || c.key) && (
-                      <Button size="s" variant="ghost" onClick={() => patch(c.id, { key: '', dropKey: true })}>
-                        Remove key
+              {open && (
+                <>
+                  <div className="provider-row-main">
+                    <input
+                      className="input provider-name"
+                      value={c.name}
+                      placeholder="name"
+                      aria-label="Provider name"
+                      spellCheck={false}
+                      onChange={(e) => patch(c.id, { name: e.target.value })}
+                    />
+                    {isDefault && <span className="badge">default</span>}
+                    {c.mock && <span className="badge">mock</span>}
+                    {!isDefault && c.name.trim() !== '' && (
+                      <Button size="s" variant="ghost" onClick={() => setForm((f) => ({ ...f, default: c.name.trim() }))}>
+                        Make default
                       </Button>
-                    )
-                  )}
-                </div>
-              </Field>
+                    )}
+                    <IconButton label="Copy this provider" size="s" icon={<Copy size={13} />} onClick={() => clone(c.id)} />
+                    <IconButton
+                      label="Test this provider"
+                      size="s"
+                      icon={c.testing ? <Spinner size={13} /> : <RefreshCw size={13} />}
+                      disabled={c.testing}
+                      onClick={() => void test(c)}
+                    />
+                    <IconButton label="Remove this provider" size="s" danger icon={<Trash2 size={13} />} onClick={() => void remove(c)} />
+                  </div>
 
-              {(c.error || c.models) && (
-                <div className="provider-test">
-                  {c.error && <p className="inline-error">{c.error}</p>}
-                  {c.models && c.models.length === 0 && <p className="panel-note">The server named no models.</p>}
-                  {c.models && c.models.length > 0 && (
-                    <>
-                      <p className="panel-note">
-                        {c.models.length} model{c.models.length === 1 ? '' : 's'} on this server. Click one to use it.
-                      </p>
-                      <div className="chips">
-                        {c.models.map((m) => (
-                          <button
-                            key={m}
-                            type="button"
-                            className={cx('chip', m === c.model && 'active')}
-                            onClick={() => patch(c.id, { model: m })}
-                          >
-                            {m}
-                          </button>
-                        ))}
-                      </div>
-                    </>
+                  <div className="provider-row-grid">
+                    <Field label="Base URL" hint={c.mock ? 'the built-in mock reaches no server' : 'OpenAI-compatible, ending in /v1'}>
+                      <input
+                        className="input code"
+                        value={c.base_url}
+                        disabled={c.mock}
+                        spellCheck={false}
+                        placeholder="https://host/v1"
+                        onChange={(e) => patch(c.id, { base_url: e.target.value })}
+                      />
+                    </Field>
+                    <Field label="Model" hint={c.models && c.models.length > 0 ? `${c.models.length} offered` : undefined}>
+                      <input
+                        className="input code"
+                        value={c.model}
+                        spellCheck={false}
+                        placeholder="glm-5.3"
+                        onChange={(e) => patch(c.id, { model: e.target.value })}
+                      />
+                    </Field>
+                  </div>
+
+                  <div className="provider-row-grid thirds">
+                    <Field label="Context window">
+                      <input
+                        className="input num"
+                        type="number"
+                        min={2048}
+                        step={1024}
+                        value={c.context_window}
+                        onChange={(e) => patch(c.id, { context_window: Number(e.target.value) })}
+                      />
+                    </Field>
+                    <Field label="Max reply tokens">
+                      <input
+                        className="input num"
+                        type="number"
+                        min={64}
+                        step={256}
+                        value={c.max_output_tokens}
+                        onChange={(e) => patch(c.id, { max_output_tokens: Number(e.target.value) })}
+                      />
+                    </Field>
+                    <Field label="Temperature" hint="0…2">
+                      <input
+                        className="input num"
+                        type="number"
+                        min={0}
+                        max={2}
+                        step={0.05}
+                        value={c.temperature}
+                        onChange={(e) => patch(c.id, { temperature: Number(e.target.value) })}
+                      />
+                    </Field>
+                  </div>
+
+                  <Field label="Extra request fields" hint='a JSON object, like {"top_p": 0.95}'>
+                    <input
+                      className="input code"
+                      value={c.extra_body}
+                      spellCheck={false}
+                      onChange={(e) => patch(c.id, { extra_body: e.target.value })}
+                    />
+                  </Field>
+
+                  <div className="provider-row-flags">
+                    <label className="check-line tight">
+                      <input type="checkbox" checked={c.images} onChange={(e) => patch(c.id, { images: e.target.checked })} />
+                      This model looks at images itself
+                    </label>
+                    <label className="check-line tight" data-tip="No server, no key, no network.">
+                      <input type="checkbox" checked={c.mock} onChange={(e) => patch(c.id, { mock: e.target.checked })} />
+                      Built-in mock model
+                    </label>
+                  </div>
+
+                  <Field
+                    label="API key"
+                    as="div"
+                    hint={
+                      c.keyHint ? `saved · ${c.keyHint}` : keyFrom ? `same server as ${keyFrom.name} — its key is reused` : 'none saved'
+                    }
+                  >
+                    <div className="row-actions">
+                      <input
+                        className="input code"
+                        type="password"
+                        autoComplete="off"
+                        spellCheck={false}
+                        placeholder={c.key ? '' : c.keyHint ? 'unchanged' : 'sk-…'}
+                        value={c.key}
+                        onChange={(e) => patch(c.id, { key: e.target.value, dropKey: false })}
+                      />
+                      {c.dropKey ? (
+                        <span className="badge dirty">will be removed</span>
+                      ) : (
+                        (c.keyHint || c.key) && (
+                          <Button size="s" variant="ghost" onClick={() => patch(c.id, { key: '', dropKey: true })}>
+                            Remove key
+                          </Button>
+                        )
+                      )}
+                    </div>
+                  </Field>
+
+                  {(c.error || c.models) && (
+                    <div className="provider-test">
+                      {c.error && <p className="inline-error">{c.error}</p>}
+                      {c.models && c.models.length === 0 && <p className="panel-note">The server named no models.</p>}
+                      {c.models && c.models.length > 0 && (
+                        <>
+                          <p className="panel-note">
+                            {c.models.length} model{c.models.length === 1 ? '' : 's'} on this server. Click one to use it.
+                          </p>
+                          <div className="chips">
+                            {c.models.map((m) => (
+                              <button
+                                key={m}
+                                type="button"
+                                className={cx('chip', m === c.model && 'active')}
+                                onClick={() => patch(c.id, { model: m })}
+                              >
+                                {m}
+                              </button>
+                            ))}
+                          </div>
+                        </>
+                      )}
+                    </div>
                   )}
-                </div>
+                </>
               )}
             </li>
           );

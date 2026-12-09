@@ -6,7 +6,8 @@ import { Hamburger } from '../ui';
 import { allThreads, jobsByNext, useStoreState } from '../../lib/store';
 import type { Job } from '../../lib/types';
 import { InjectionForm } from './InjectionForm';
-import { EmptyJobs, JobCard } from './JobCard';
+import { EmptyJobs } from './JobCard';
+import { JobsTable } from './JobsTable';
 
 export function JobsPage() {
   const state = useStoreState();
@@ -99,20 +100,14 @@ export function JobsPage() {
                 <CalendarClock size={14} /> All injections <span className="panel-count num">{jobs.length}</span>
               </h2>
             </div>
-            <div className="jobs-list">
-              {jobs.map((job) => (
-                <JobCard
-                  key={job.id}
-                  job={job}
-                  showThread
-                  onEdit={() => {
-                    setTarget(job.thread);
-                    setEditing(job);
-                    setCreating(true);
-                  }}
-                />
-              ))}
-            </div>
+            <JobsTable
+              jobs={jobs}
+              onEdit={(job) => {
+                setTarget(job.thread);
+                setEditing(job);
+                setCreating(true);
+              }}
+            />
           </section>
         ) : (
           !creating && (

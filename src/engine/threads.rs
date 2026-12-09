@@ -560,7 +560,7 @@ impl App {
             // can make by clearing the field.
             if wanted.is_empty() {
                 return Err(AppError::bad_request(
-                    "a thread must name one provider; pick one for it in the composer",
+                    "a thread must name one provider; pick one for it under the composer",
                 ));
             }
             if !self.providers().await.names().iter().any(|n| n == wanted) {

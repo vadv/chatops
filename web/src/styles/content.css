@@ -1,7 +1,7 @@
 /* Model output as Markdown. */
 
 .md {
-  font-size: 15px;
+  font-size: var(--fs-4);
   line-height: 1.7;
   overflow-wrap: anywhere;
 }
@@ -29,18 +29,29 @@
   letter-spacing: -0.01em;
 }
 
+/* Headings are absolute steps of the scale, not multiples of the prose: on a coarse
+   pointer the prose itself steps up to --fs-5, so h2 and h3 step with it below. */
 .md h1 {
-  font-size: 1.4em;
+  font-size: var(--fs-6);
 }
 
 .md h2 {
-  font-size: 1.22em;
+  font-size: var(--fs-5);
 }
 
 .md h3 {
-  font-size: 1.08em;
+  font-size: var(--fs-4);
 }
 
+@media (pointer: coarse) {
+  .md h2 {
+    font-size: var(--fs-6);
+  }
+
+  .md h3 {
+    font-size: var(--fs-5);
+  }
+}
 .md ul,
 .md ol {
   margin: 0 0 0.75em;
@@ -66,7 +77,7 @@
 
 .md input[type='checkbox'] {
   accent-color: var(--acc);
-  margin-right: 6px;
+  margin-right: var(--sp-1);
 }
 
 .md a {
@@ -87,12 +98,12 @@
 
 .md code {
   font-family: var(--mono);
-  font-size: 0.86em;
+  font-size: var(--fs-2);
 }
 
 .md :not(pre) > code {
-  padding: 1px 5px;
-  border-radius: 5px;
+  padding: var(--sp-0) var(--sp-1);
+  border-radius: var(--r-6);
   background: var(--bg-3);
   border: 1px solid var(--line-2);
   color: var(--fg-0);
@@ -116,7 +127,7 @@
   align-items: center;
   justify-content: space-between;
   height: 30px;
-  padding: 0 6px 0 12px;
+  padding: 0 var(--sp-1) 0 var(--sp-3);
   border-bottom: 1px solid var(--line-1);
 }
 
@@ -128,10 +139,10 @@
 
 .codeblock-copy {
   height: 20px;
-  padding: 0 8px;
-  border-radius: 5px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-6);
   color: var(--fg-2);
-  font-size: 11px;
+  font-size: var(--fs-1);
   transition:
     background var(--t-1) var(--ease),
     color var(--t-1) var(--ease);
@@ -144,7 +155,7 @@
 
 .codeblock pre {
   margin: 0;
-  padding: 12px 14px;
+  padding: var(--sp-3) var(--sp-3);
   overflow: auto;
   font: 12.5px/1.6 var(--mono);
 }
@@ -157,7 +168,7 @@
 
 .md blockquote {
   margin: 0.8em 0;
-  padding: 2px 0 2px 14px;
+  padding: var(--sp-0) 0 var(--sp-0) var(--sp-3);
   border-left: 2px solid var(--acc-line);
   color: var(--fg-1);
 }
@@ -168,20 +179,20 @@
   overflow-x: auto;
   margin: 0.8em 0;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: var(--fs-3);
 }
 
 .md th,
 .md td {
   border: 1px solid var(--line-2);
-  padding: 6px 11px;
+  padding: var(--sp-1) var(--sp-3);
   text-align: left;
 }
 
 .md th {
   background: var(--bg-2);
   color: var(--fg-1);
-  font-size: 12px;
+  font-size: var(--fs-2);
   font-weight: 600;
 }
 
@@ -200,7 +211,7 @@
   display: inline-block;
   width: 2px;
   height: 1.05em;
-  margin-left: 2px;
+  margin-left: var(--sp-0);
   vertical-align: -0.15em;
   background: var(--acc);
   animation: blink-caret 1s steps(2) infinite;

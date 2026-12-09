@@ -5,6 +5,26 @@
 import { describe, expect, it } from 'vitest';
 import css from './tokens.css?raw';
 
+import base from './base.css?raw';
+import content from './content.css?raw';
+import controls from './controls.css?raw';
+import hands from './hands.css?raw';
+import injections from './injections.css?raw';
+import pages from './pages.css?raw';
+import shell from './shell.css?raw';
+import thread from './thread.css?raw';
+
+const STYLES: ReadonlyArray<[string, string]> = [
+  ['base', base],
+  ['content', content],
+  ['controls', controls],
+  ['hands', hands],
+  ['injections', injections],
+  ['pages', pages],
+  ['shell', shell],
+  ['thread', thread],
+];
+
 type Color = { r: number; g: number; b: number; a: number };
 
 /** `#rgb`, `#rrggbb` or `rgb(r g b / a)`. */
@@ -101,4 +121,148 @@ describe('the palettes', () => {
       });
     });
   }
+});
+
+// One scale, seven steps (ui-redesign §13). Eighteen sizes were the complaint: a screen
+// ended up with a dozen weights and no hierarchy, and every new component picked its own.
+describe('the type scale', () => {
+  it('defines exactly seven sizes', () => {
+    const sizes = [...css.matchAll(/(--fs-\d+):\s*([^;]+);/g)].map((m) => `${m[1]}=${m[2].trim()}`);
+    expect(sizes).toEqual(['--fs-1=11px', '--fs-2=12px', '--fs-3=13px', '--fs-4=14px', '--fs-5=16px', '--fs-6=20px', '--fs-7=28px']);
+  });
+
+  for (const [name, text] of STYLES) {
+    it(`${name}.css sets font-size only from the scale`, () => {
+      const off = [...text.matchAll(/font-size:\s*([^;]+);/g)]
+        .map((m) => m[1].trim())
+        .filter((v) => v !== 'inherit' && !/^var\(--fs-\d\)$/.test(v));
+      expect(off, `raw font-size in ${name}.css: ${off.join(', ')}`).toEqual([]);
+    });
+  }
+});
+
+// One 4px grid for spacing (§13), with 2 as the hairline exception, and three radii.
+describe('the spacing and shape scales', () => {
+  const SPACE = /^(?:var\(--sp-[0-7]\)|0|auto)$/;
+  const SHAPE = /^(?:var\(--r-(?:6|8|10)\)|var\(--pill\)|50%|inherit)$/;
+
+  it('defines the grid and the three radii', () => {
+    const sp = [...css.matchAll(/(--sp-\d+):\s*([^;]+);/g)].map((m) => `${m[1]}=${m[2].trim()}`);
+    expect(sp).toEqual([
+      '--sp-0=2px',
+      '--sp-1=4px',
+      '--sp-2=8px',
+      '--sp-3=12px',
+      '--sp-4=16px',
+      '--sp-5=24px',
+      '--sp-6=32px',
+      '--sp-7=48px',
+    ]);
+    expect([...css.matchAll(/(--r-\d+):\s*([^;]+);/g)].map((m) => `${m[1]}=${m[2].trim()}`)).toEqual([
+      '--r-6=6px',
+      '--r-8=8px',
+      '--r-10=10px',
+    ]);
+  });
+
+  for (const [name, text] of STYLES) {
+    it(`${name}.css spaces from the grid`, () => {
+      const off = [...text.matchAll(/^\s*((?:padding|margin)(?:-[a-z]+)?|(?:row-|column-)?gap)\s*:\s*([^;]+);/gm)]
+        .flatMap((m) => m[2].trim().split(/\s+/))
+        .filter((v) => v.endsWith('px') && +v.slice(0, -2) > 2 && !SPACE.test(v));
+      expect(off, `off-grid spacing in ${name}.css: ${off.join(', ')}`).toEqual([]);
+    });
+
+    it(`${name}.css rounds from the three radii`, () => {
+      const off = [...text.matchAll(/^\s*border-radius\s*:\s*([^;]+);/gm)]
+        .flatMap((m) => m[1].trim().split(/\s+/))
+        .filter((v) => v !== '0' && !SHAPE.test(v) && !/^\dpx$/.test(v));
+      expect(off, `off-scale radius in ${name}.css: ${off.join(', ')}`).toEqual([]);
+    });
+  }
+});
+
+describe('the responsive axes', () => {
+  // §12: three widths, and the other two axes are the pointer and the height. Five breakpoints
+  // each with their own logic is what the plan removes — a rule written against 860 knows nothing
+  // about 700, and the two drift apart the first time one of them is edited.
+  const WIDTHS = new Set(['700', '1100']);
+
+  it('breaks the layout at compact and expanded, and nowhere else', () => {
+    const used = new Map<string, string[]>();
+    for (const [name, text] of STYLES) {
+      for (const m of text.matchAll(/@media[^{]*max-width:\s*(\d+)px/g)) {
+        used.set(m[1], [...(used.get(m[1]) ?? []), name]);
+      }
+    }
+    const off = [...used.keys()].filter((w) => !WIDTHS.has(w));
+    expect(off.map((w) => `${w}px in ${(used.get(w) ?? []).join(', ')}`)).toEqual([]);
+  });
+
+  it('has both of them, or one of the two is dead code', () => {
+    const all = STYLES.map(([, text]) => text).join('\n');
+    for (const w of WIDTHS) expect(all).toContain(`max-width: ${w}px`);
+  });
+
+  it('takes the height axis and the pointer axis, not a width for either', () => {
+    const all = STYLES.map(([, text]) => text).join('\n');
+    expect(all).toContain('max-height: 519px');
+    expect(all).toContain('pointer: coarse');
+  });
+});
+
+describe('targets a finger can hit', () => {
+  // §12: 44px, reached by extending the hit area rather than growing the box, so a dense row
+  // stays dense. The arithmetic is the part that can be wrong — a family at 32px needs 6px a side,
+  // and a rule written with 4px would quietly leave it at 40.
+  const TARGET = 44;
+
+  it('extends every family it names, and positions each one first', () => {
+    const root = STYLES.find(([name]) => name === 'base')![1];
+    const block = root.slice(root.indexOf('@media (pointer: coarse)'));
+    // One selector per line, the way the stylesheets are written — `.segmented > button` is one
+    // selector and no class-name regex reads it.
+    const lines = block.split('\n').map((l) => l.trim());
+    const extended = lines.filter((l) => l.endsWith('::after,')).map((l) => l.slice(0, -'::after,'.length));
+    const relative = new Set(lines.filter((l) => l.endsWith(',')).map((l) => l.slice(0, -1)));
+
+    expect(extended.length, 'families with a hit area').toBeGreaterThanOrEqual(6);
+    // An ::after is measured against the nearest positioned ancestor. Without `position: relative`
+    // on the control it would be measured against the row instead, and the hit area would land
+    // nowhere near the thing it is meant to widen.
+    expect(extended.filter((sel) => !relative.has(sel))).toEqual([]);
+  });
+
+  it('reaches 44 from the tallest box it is applied to', () => {
+    const tokens = Object.fromEntries([...css.matchAll(/(--h-[a-z-]+):\s*(\d+)px/g)].map((m) => [m[1], +m[2]]));
+    const grow = 8 * 2;
+    // `--h-row` 28 is the smallest of the heights and the one the extension is sized against:
+    // 28 + 16 = 44 exactly. Anything taller only gains margin.
+    expect(tokens['--h-row'] + grow).toBe(TARGET);
+    expect(tokens['--h-control'] + grow).toBeGreaterThanOrEqual(TARGET);
+  });
+
+  it('gives a field 16px, which is where iOS stops zooming in', () => {
+    const root = STYLES.find(([name]) => name === 'base')![1];
+    const block = root.slice(root.indexOf('@media (pointer: coarse)'));
+    expect(block).toMatch(/input,\s*\n?\s*textarea,\s*\n?\s*select\s*\{\s*font-size: var\(--fs-5\)/);
+    expect(css).toMatch(/--fs-5:\s*16px/);
+  });
+});
+
+describe('the height axis gives up its room', () => {
+  // §11: the on-screen keyboard in landscape leaves about 420px. What is left has to be the
+  // thing being read, so the bar whose only job is to say where to go goes with it.
+  it('hides the bottom bar while the keyboard is up', () => {
+    const line = STYLES.find(([name]) => name === 'thread')![1];
+    const block = line.slice(line.indexOf('@media (max-height: 519px)'));
+    expect(block).toMatch(/\.tabbar\s*\{\s*display: none;/);
+    // And the row the bar was given is taken back, or the page keeps a 56px hole under itself.
+    expect(block).toMatch(/\.app\s*\{\s*grid-template-rows: minmax\(0, 1fr\);/);
+  });
+
+  it('gives an iPad portrait drawer the width §11 names', () => {
+    const drawer = STYLES.find(([name]) => name === 'shell')![1];
+    expect(drawer).toMatch(/\.sidebar[^{]*\{[^}]*width: min\(86vw, 320px\)/);
+  });
 });

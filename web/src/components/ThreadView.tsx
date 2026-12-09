@@ -4,47 +4,54 @@
 
 import {
   Archive,
-  Brain,
-  CalendarClock,
   Check,
+  ChevronRight,
   Download,
-  FolderOpen,
-  Info,
   Layers,
   Link as LinkIcon,
   Pencil,
-  Plus,
   RotateCcw,
-  Sparkles,
   Square,
   Trash2,
   TriangleAlert,
-  User,
   Wrench,
   Zap,
   ZapOff,
 } from 'lucide-react';
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { copyLink, deleteThread, exportThread, pointThreadAt, retryThread, startThread, toggleThreadClosed } from '../lib/actions';
+import {
+  Fragment,
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from 'react';
+import { copyLink, deleteThread, exportThread, pointThreadAt, retryThread, toggleThreadClosed } from '../lib/actions';
 import { api, messageOf } from '../lib/api';
 import { cx } from '../lib/cx';
 import { isTyping } from '../lib/dom';
 import { leavesUpward, stickAfter } from '../lib/follow';
-import { clock, fullStamp } from '../lib/format';
+import { duration, fullStamp, plural, timeOfDay } from '../lib/format';
+import { between, foldTurns, readNotice, runsOfNotices, timesToPrint, type Between } from '../lib/timeline';
+
 import { PREF_THINKING } from '../lib/keys';
 import { usePref } from '../lib/prefs';
 import { navigate } from '../lib/router';
-import { jobsForThread, store, useStoreState } from '../lib/store';
+import { store, useStoreState } from '../lib/store';
 import { pendingQuestionCall, resultsByCall, threadStore, useThread } from '../lib/thread';
 import { toast } from '../lib/toasts';
-import type { AssistantBlock, Block } from '../lib/types';
+import type { AssistantBlock, Block, Job } from '../lib/types';
 import { Markdown } from './Markdown';
-import { Documents, openDocuments } from './hands/Documents';
-import { ShellButton } from './hands/ShellButton';
 import { useDockShortcut } from '../lib/terminals';
 import { Injections, openInjections } from './injections/Injections';
 import { AssistantStep } from './thread/AssistantStep';
 import { Attachment } from './thread/Attachment';
+import { Minimap } from './thread/Minimap';
 import { Composer, putInComposer } from './thread/Composer';
 import { QueueCard } from './thread/QueueCard';
 
@@ -64,39 +71,188 @@ const NOTICE_ICON: Record<string, ReactNode> = {
   cut: <Zap size={11} />,
 };
 
-/** One line of the timeline: a time, a mark on the rail, and what happened. */
+/**
+ * One line of the timeline: a time, a dot on the rail, and what happened. The dot is 6px and
+ * coloured by what the event is (§8.1) — a 24px icon in a circle took a third of the row to say
+ * what a colour says at a glance, and it pushed the text away from the time.
+ */
 function Row({
+  seq,
   ts,
   kind,
   mark,
-  icon,
+  time,
   live,
   children,
 }: {
+  /** The block this row stands for: the minimap jumps to it by this number. */
+  seq: number;
   ts: string;
   kind: Block['kind'] | 'work' | 'injection';
   mark?: string;
-  icon: ReactNode;
+  /** False when the minute is the same as the event above, and the time is the same news. */
+  time?: boolean;
   live?: boolean;
   children: ReactNode;
 }) {
   return (
-    <li className={cx('tl-row', live && 'is-live')} data-kind={kind}>
+    <li className={cx('tl-row', live && 'is-live')} data-kind={kind} data-seq={seq}>
       <span className="tl-time" data-tip={fullStamp(ts)}>
-        {clock(ts)}
+        {time === false ? '' : timeOfDay(ts)}
       </span>
-      <span className={cx('tl-mark', mark)}>{icon}</span>
+      <span className={cx('tl-dot', mark)} />
       <div className="tl-body">{children}</div>
     </li>
   );
 }
 
-/** The mark of an assistant step says what kind of step it is. */
-function stepMark(block: AssistantBlock): { mark: string; icon: ReactNode } {
+/** The job a message came from, when this browser still has its record. */
+function jobOf(jobs: Record<string, Job>, name: string | undefined): Job | undefined {
+  if (!name) return undefined;
+  return Object.values(jobs).find((j) => j.name === name || j.id === name);
+}
+
+/** What a divider says between two events, or nothing at all. */
+function Divider({ what }: { what: Between }) {
+  if (!what) return null;
+  return (
+    <li className={cx('tl-gap', what.kind)} data-kind={what.kind}>
+      <span className="tl-time" />
+      <span className="tl-dot" />
+      <div className="tl-body">
+        <span>{what.kind === 'silence' ? `── ${what.text} ──` : what.label}</span>
+      </div>
+    </li>
+  );
+}
+
+type Layout = { block: Block; time: boolean; what: Between };
+
+/** The blocks a fold took in, gathered at the row that stands in for them. */
+const stepsOf = (folds: Array<{ fold?: number; into?: number[] }>, layout: Layout[], from: number): Layout[] =>
+  (folds[from].into ?? []).map((i) => layout[i]);
+
+/** Token counts the way a summary reads them: `98k`, not `98,412`. */
+const thousands = (n: number): string => (n < 1000 ? String(n) : `${(n / 1000).toFixed(n < 100_000 ? 1 : 0)}k`);
+
+/**
+ * What a finished turn's steps add up to (§8.7): how many, how many calls they made, how long the
+ * turn took, and what it cost. The steps themselves are one screenful of the same three shapes;
+ * this row is the part an operator scans a long thread by.
+ */
+/**
+ * A notice of the run (§8.8). What the service wrote is what the model server sent; what the
+ * operator acts on is the headline, and the server's own words are behind a disclosure. A refusal
+ * has two things at hand: the provider, where the key is, and the turn again.
+ */
+function Notice({
+  block,
+  run,
+  span,
+  time,
+  id,
+}: {
+  block: Extract<Block, { kind: 'system' }>;
+  run: { count: number };
+  span: [string, string];
+  time?: boolean;
+  id: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const { headline, detail, raw } = readNotice(block);
+  const from = timeOfDay(span[0]);
+  const to = timeOfDay(span[1]);
+  const same = span[0].slice(0, 16) === span[1].slice(0, 16);
+
+  return (
+    <Row seq={block.seq} ts={block.ts} kind="system" mark={block.code} time={time}>
+      <div className={cx('notice', block.code)}>
+        <div className="notice-head">
+          {NOTICE_ICON[block.code ?? '']}
+          <span className="notice-what">{headline}</span>
+          {run.count > 1 && (
+            <span className="notice-runs">
+              ×{run.count} · {same ? from : `${from}–${to}`}
+            </span>
+          )}
+        </div>
+        {raw && (
+          <div className="notice-actions">
+            {/* The two ways out of a refusal, side by side: where the key is, and the turn again.
+               Not `ghost`: a ghost button here reads as a sentence, not as a way out. */}
+            <Button icon={<Wrench size={13} />} onClick={() => navigate('/admin/model')}>
+              The provider
+            </Button>
+            <Button icon={<RotateCcw size={13} />} onClick={() => void retryThread(id)}>
+              Try again
+            </Button>
+            {detail && (
+              <button type="button" className="notice-more" onClick={() => setOpen(!open)} aria-expanded={open}>
+                {open ? '▾' : '▸'} the server’s answer
+              </button>
+            )}
+          </div>
+        )}
+        {open && detail && <pre className="notice-raw">{detail}</pre>}
+      </div>
+    </Row>
+  );
+}
+
+function TurnSummary({
+  steps,
+  time,
+  step,
+}: {
+  steps: Layout[];
+  time?: boolean;
+  /** Draws one folded step exactly as an unfolded one is drawn. */
+  step: (block: Extract<Block, { kind: 'assistant' }>, key: number) => ReactElement;
+}) {
+  const [open, setOpen] = useState(false);
+  let calls = 0;
+  let took = 0;
+  let input = 0;
+  let output = 0;
+  let counted = false;
+  for (const { block } of steps) {
+    if (block.kind !== 'assistant') continue;
+    calls += block.parts.filter((p) => p.t === 'tool').length;
+    took += block.ms ?? 0;
+    if (block.usage) {
+      input += block.usage.input ?? 0;
+      output += block.usage.output ?? 0;
+      counted = true;
+    }
+  }
+  const bits = [
+    plural(steps.length, 'step'),
+    calls > 0 ? plural(calls, 'call') : '',
+    took > 0 ? duration(took) : '',
+    counted ? `${thousands(input)}→${thousands(output)} tok` : '',
+  ].filter(Boolean);
+
+  return (
+    <>
+      <Row seq={steps[0].block.seq} ts={steps[0].block.ts} kind="assistant" mark="tool" time={time}>
+        <button type="button" className="turn-steps" onClick={() => setOpen(!open)} aria-expanded={open}>
+          <ChevronRight size={12} className={cx('chev', open && 'open')} />
+          <span>{bits.join(' · ')}</span>
+        </button>
+      </Row>
+      {/* The steps as they were, each on its own row of the same rail: a summary is a record that
+          something happened, and an operator who opens it is asking to see it. */}
+      {open && steps.map(({ block }, i) => (block.kind === 'assistant' ? <Fragment key={block.seq}>{step(block, i)}</Fragment> : null))}
+    </>
+  );
+}
+
+/** The kind of an assistant step, which is what its dot is coloured by. */
+function stepMark(block: AssistantBlock): string {
   const first = block.parts[0];
-  if (first?.t === 'thinking') return { mark: 'thinking', icon: <Brain size={12} /> };
-  if (first?.t === 'tool') return { mark: 'tool', icon: <Wrench size={11} /> };
-  return { mark: '', icon: <Sparkles size={12} /> };
+  if (first?.t === 'thinking') return 'thinking';
+  if (first?.t === 'tool') return 'tool';
+  return '';
 }
 
 function DigestDialog({ open, id, onClose }: { open: boolean; id: string; onClose: () => void }) {
@@ -130,7 +286,6 @@ export function ThreadView({ id }: { id: string }) {
   const global = useStoreState();
   const [showThinking, setShowThinking] = usePref(PREF_THINKING, true);
   const results = useMemo(() => resultsByCall(state.blocks), [state.blocks]);
-  const jobs = useMemo(() => jobsForThread(global.jobs, id), [global.jobs, id]);
   useDockShortcut(state.meta?.chat);
   const meta = state.meta;
   const chat = meta ? global.chats.find((c) => c.id === meta.chat) : undefined;
@@ -173,6 +328,8 @@ export function ThreadView({ id }: { id: string }) {
   const [editing, setEditing] = useState(false);
   /** The reader is away from the bottom while the stream goes on. */
   const [jump, setJump] = useState(false);
+  // Where the reader was when they were last at the bottom. What arrived since is `unseen`.
+  const seenAt = useRef(0);
   const [digest, setDigest] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -219,7 +376,43 @@ export function ThreadView({ id }: { id: string }) {
     if (stick.current) follow();
   }, [state.blocks, queue.length, follow]);
 
+  // The minimap names a block by seq; the row that stands for it carries the same number.
+  function jumpTo(asked: number) {
+    const row = scroller.current?.querySelector<HTMLElement>(`[data-seq="${asked}"]`);
+    if (!row) return;
+    // The reader asked to go there, so the timeline stops following the bottom until they say
+    // otherwise — otherwise the map would scroll up and the next block would drag it back down.
+    stick.current = false;
+    row.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }
+
+  const loadingOlder = useRef(false);
+  // Derived, not stored: a turn can finish while the reader sits still, and no scroll event says
+  // so. A pill that only says `Latest` makes them scroll to find out whether it is worth it.
+  if (stick.current) seenAt.current = state.blocks.length;
+  const unseen = jump ? Math.max(0, state.blocks.length - seenAt.current) : 0;
   const bare = state.blocks.length === 0;
+  // Each event with what it says about its own time and the gap above it (§8.1). One pass, so a
+  // divider cannot change its mind between renders and move the rows under the reader.
+  // The blocks of the turn in play: what came after the message that started it.
+  // Reasoning older than that is history — folded unless the reader opened it by hand.
+  const turnStart = (() => {
+    for (let i = state.blocks.length - 1; i >= 0; i--) {
+      if (state.blocks[i].kind === 'user') return state.blocks[i].seq;
+    }
+    return 0;
+  })();
+  const layout = useMemo(() => {
+    const times = timesToPrint(state.blocks);
+    return state.blocks.map((b, i) => ({ block: b, time: times.has(b.seq), what: between(state.blocks[i - 1], b) }));
+  }, [state.blocks]);
+  // A finished turn's steps fold into one row (§8.7). The turn in play never folds, and neither
+  // does one with a failed call in it.
+  const noticeRuns = useMemo(() => runsOfNotices(state.blocks), [state.blocks]);
+  const folds = useMemo(
+    () => foldTurns(state.blocks, running || keepOpen ? turnStart : Number.POSITIVE_INFINITY),
+    [state.blocks, running, keepOpen, turnStart],
+  );
   // Content that changes size after it is drawn (fonts swapping in, code block headers,
   // Content that changes size after it is drawn (fonts, code block headers, lazy chunks landing)
   // must not shove the view around: the bottom stays the bottom while the reader follows.
@@ -313,23 +506,37 @@ export function ThreadView({ id }: { id: string }) {
     const near = el.scrollHeight - top - el.clientHeight < 80;
     stick.current = stickAfter(stick.current, near, down, programmatic.current);
     setJump(!stick.current);
+    // The top of the thread is where the reader is asking for more (§8.9): the button used to be
+    // the only way, and it sat above the first row they were trying to read.
+    if (top < 120 && state.hasMore && !loadingOlder.current) void loadOlder();
     rememberAnchor();
   }
 
   function toBottom() {
     stick.current = true;
     setJump(false);
+    seenAt.current = state.blocks.length;
     follow();
   }
 
+  /**
+   * The rows above the ones loaded, keeping the reader where they were: the scroll jumps by the
+   * height the new rows added, or the thread would slide out from under them.
+   */
   async function loadOlder() {
     const el = scroller.current;
-    const before = el?.scrollHeight ?? 0;
-    stick.current = false;
-    await threadStore(id).loadOlder();
-    requestAnimationFrame(() => {
-      if (el) el.scrollTop += el.scrollHeight - before;
-    });
+    if (loadingOlder.current || !state.hasMore) return;
+    loadingOlder.current = true;
+    try {
+      const before = el?.scrollHeight ?? 0;
+      stick.current = false;
+      await threadStore(id).loadOlder();
+      requestAnimationFrame(() => {
+        if (el) el.scrollTop += el.scrollHeight - before;
+      });
+    } finally {
+      loadingOlder.current = false;
+    }
   }
 
   if (state.error === 'not-found') {
@@ -340,30 +547,43 @@ export function ThreadView({ id }: { id: string }) {
     );
   }
 
-  // The blocks of the turn in play: what came after the message that started it.
-  // Reasoning older than that is history — folded unless the reader opened it by hand.
-  const turnStart = (() => {
-    for (let i = state.blocks.length - 1; i >= 0; i--) {
-      if (state.blocks[i].kind === 'user') return state.blocks[i].seq;
-    }
-    return 0;
-  })();
   const waitingCall = pendingQuestionCall(state.blocks, meta?.waiting_for_user);
 
   const older = state.total > state.blocks.length ? state.total - state.blocks.length : 0;
   const empty = state.blocks.length === 0 && queue.length === 0;
 
+  /** One assistant step as a row of the timeline — the same row, folded or not. */
+  const stepRow = (block: AssistantBlock, key: number): ReactElement => (
+    <Row key={block.seq} seq={block.seq} ts={block.ts} kind="assistant" live={!block.complete} mark={stepMark(block)} time={key === 0}>
+      <AssistantStep
+        block={block}
+        prev={prevUsage.get(block.seq)}
+        results={results}
+        showThinking={showThinking}
+        liveOutput={state.live}
+        chat={state.meta?.chat}
+        waitingCall={waitingCall}
+        // Only the turn in play: the reader scrolling never reopens the reasoning of older turns,
+        // and a finished turn folds by the latched decision above, not by where the reader is now.
+        turnLive={block.seq > turnStart && (running || keepOpen)}
+        turnRunning={running}
+      />
+    </Row>
+  );
+
   return (
     <div className="thread">
-      <header className="topbar">
+      {/* One row, 40px (§6): where this is, what the turn is doing, what the model may do,
+          and the thread's own menu. Creating and opening things is the rail's job. */}
+      <header className={`topbar${chat?.mode === 'act' ? ' is-act' : ''}`}>
         <Hamburger />
         <div className="topbar-heading">
-          <div className="crumbs">
-            <button type="button" className="crumb" onClick={() => navigate(chat ? `/c/${chat.id}` : '/')}>
-              {chat?.title ?? 'chat'}
-            </button>
-            {meta && meta.digest_upto > 0 && <DigestChip upto={meta.digest_upto} onOpen={() => setDigest(true)} />}
-          </div>
+          <button type="button" className="crumb" onClick={() => navigate(chat ? `/c/${chat.id}` : '/')}>
+            {chat?.title ?? 'chat'}
+          </button>
+          <span className="crumb-sep" aria-hidden="true">
+            ›
+          </span>
           {editing ? (
             <InlineRename
               initial={meta?.title ?? ''}
@@ -373,15 +593,23 @@ export function ThreadView({ id }: { id: string }) {
               onDone={() => setEditing(false)}
             />
           ) : (
-            <button type="button" className="page-title" data-tip="Rename" onClick={() => setEditing(true)}>
+            <button
+              type="button"
+              className="page-title"
+              data-tip="Rename"
+              onClick={(e) => {
+                if (e.detail > 1) return;
+                setEditing(true);
+              }}
+              onDoubleClick={() => setEditing(true)}
+            >
               <span className="ellipsis">{meta?.title || <em>untitled</em>}</span>
               <Pencil size={13} className="title-edit" />
             </button>
           )}
+          {meta && meta.digest_upto > 0 && <DigestChip upto={meta.digest_upto} onOpen={() => setDigest(true)} />}
         </div>
         <div className="topbar-tools">
-          {/* Left: what is going on and what the model may do. Middle: the one creation
-              action, then this chat's instruments. Right: everything else in one menu. */}
           <StatusInstrument
             running={running}
             closed={closed}
@@ -398,43 +626,7 @@ export function ThreadView({ id }: { id: string }) {
           )}
           <span className="tb-sep" />
           {meta && (
-            <Button
-              size="s"
-              variant="primary"
-              aria-label="New thread"
-              icon={<Plus size={14} />}
-              data-tip="A fresh session of this chat — the old one keeps running"
-              onClick={() => void startThread(meta.chat)}
-            >
-              <span className="tb-label">New thread</span>
-            </Button>
-          )}
-          <Button
-            size="s"
-            variant="ghost"
-            icon={<FolderOpen size={15} />}
-            aria-label="Files"
-            data-tip="Files, secrets and containers of this chat"
-            onClick={() => openDocuments('files')}
-          >
-            <span className="tb-label">Files</span>
-          </Button>
-          {meta && <ShellButton chat={meta.chat} />}
-          <Button
-            size="s"
-            variant="ghost"
-            icon={<CalendarClock size={14} />}
-            aria-label="Injections"
-            data-tip="Scheduled injections of this thread"
-            onClick={() => openInjections()}
-          >
-            <span className="tb-label">Injections</span>
-            {jobs.length > 0 && <span className="num tb-count">{jobs.length}</span>}
-          </Button>
-          <span className="tb-sep" />
-          {meta && (
             <Menu label="Thread actions" panelClassName="thread-menu">
-              {/* The thread's own lifecycle lives here, not as a row of equal buttons. */}
               <button type="button" className="menu-item" onClick={() => void toggleThreadClosed(meta)}>
                 {closed ? <RotateCcw size={14} /> : <Archive size={14} />}
                 {closed ? 'Reopen thread' : 'Close thread'}
@@ -474,47 +666,61 @@ export function ThreadView({ id }: { id: string }) {
           )}
 
           <div className="scroller" ref={scroller} onScroll={onScroll}>
-            {empty && state.connection === 'failed' ? (
-              <div className="thread-wait failed" role="alert">
-                <TriangleAlert size={15} /> <span>{state.error ?? 'This thread could not be opened.'}</span>
-              </div>
-            ) : empty && state.connection !== 'live' ? (
-              <div className="thread-wait" role="status">
-                <Spinner /> <span className="shimmer">Opening thread…</span>
-              </div>
-            ) : empty && !running ? (
-              <EmptyThread onPick={(text) => putInComposer(id, text)} />
-            ) : (
-              <ol className="timeline">
-                {(older > 0 || state.hasMore) && (
-                  <li className="tl-more">
-                    <button type="button" className="btn btn-default btn-s" onClick={() => void loadOlder()}>
-                      Load older messages{older > 0 ? ` (${older} more)` : ''}
-                    </button>
-                  </li>
-                )}
+            <div className="tl-wrap">
+              <Minimap blocks={state.blocks} onJump={jumpTo} />
+              {empty && state.connection === 'failed' ? (
+                <div className="thread-wait failed" role="alert">
+                  <TriangleAlert size={15} /> <span>{state.error ?? 'This thread could not be opened.'}</span>
+                </div>
+              ) : empty && state.connection !== 'live' ? (
+                <div className="thread-wait" role="status">
+                  <Spinner /> <span className="shimmer">Opening thread…</span>
+                </div>
+              ) : empty && !running ? (
+                <EmptyThread onPick={(text) => putInComposer(id, text)} />
+              ) : (
+                <ol className="timeline">
+                  {(older > 0 || state.hasMore) && (
+                    <li className="tl-more">
+                      <button type="button" className="btn btn-default btn-s" onClick={() => void loadOlder()}>
+                        Load older messages{older > 0 ? ` (${older} more)` : ''}
+                      </button>
+                    </li>
+                  )}
 
-                {state.blocks.map((b) => {
-                  switch (b.kind) {
-                    case 'user':
-                      if (b.job) {
-                        // A message that came from an injection, not from a person.
-                        return (
-                          <Row key={b.seq} ts={b.ts} kind="injection" mark="injection" icon={<CalendarClock size={11} />}>
-                            <div className="injection">
-                              <div className="injection-head">
-                                <CalendarClock size={12} /> {b.job_kind === 'script' ? 'script' : 'injection'} · {b.job_name}
-                                <button type="button" onClick={() => openInjections()}>
-                                  schedule
-                                </button>
-                              </div>
-                              <div className="injection-text">{b.text}</div>
+                  {layout.flatMap(({ block: b, time, what }, i): ReactElement[] => {
+                    const rows: ReactElement[] = [];
+                    // The steps a finished turn folded (§8.7): one row stands in for the first of
+                    // them, and the rest — with their dividers — are not drawn at all.
+                    const fold = folds[i]?.fold;
+                    if (fold !== undefined) {
+                      if (i !== fold) return rows;
+                      return [<TurnSummary key={`steps-${b.seq}`} steps={stepsOf(folds, layout, i)} time={time} step={stepRow} />];
+                    }
+                    if (what) rows.push(<Divider key={`gap-${b.seq}`} what={what} />);
+                    // A `tool` block is shown inside the card of the call it answers, never on
+                    // its own line — so it is the one kind that adds no row.
+                    if (b.kind === 'user' && b.job) {
+                      // A message that came from an injection, not from a person: the job's own
+                      // bar, and its name opens the job (§8.2).
+                      rows.push(
+                        <Row key={b.seq} seq={b.seq} ts={b.ts} kind="injection" mark="injection" time={time}>
+                          <div className="injection">
+                            <div className="injection-head">
+                              <span aria-hidden="true">◷</span>
+                              <span className="injection-what">{b.job_kind === 'script' ? 'script' : 'injection'}</span>
+                              <button type="button" onClick={() => openInjections(jobOf(global.jobs, b.job))}>
+                                {b.job_name}
+                              </button>
                             </div>
-                          </Row>
-                        );
-                      }
-                      return (
-                        <Row key={b.seq} ts={b.ts} kind="user" icon={<User size={11} />}>
+                            <div className="injection-text">{b.text}</div>
+                          </div>
+                        </Row>,
+                      );
+                    } else if (b.kind === 'user') {
+                      rows.push(
+                        <Row key={b.seq} seq={b.seq} ts={b.ts} kind="user" mark="user" time={time}>
+                          <span className="tl-who">you</span>
                           <div className="user-msg">
                             <Markdown text={b.text} />
                             {b.attachments && b.attachments.length > 0 && (
@@ -525,64 +731,57 @@ export function ThreadView({ id }: { id: string }) {
                               </div>
                             )}
                           </div>
-                        </Row>
+                        </Row>,
                       );
-                    case 'system':
-                      return (
-                        <Row key={b.seq} ts={b.ts} kind="system" mark={b.code} icon={NOTICE_ICON[b.code ?? ''] ?? <Info size={11} />}>
-                          <div className={cx('notice', b.code)}>
-                            {NOTICE_ICON[b.code ?? '']}
-                            <span>{b.text}</span>
-                          </div>
-                        </Row>
+                    } else if (b.kind === 'system') {
+                      // The same failure twice is one notice with a count (§8.8). A notice that is
+                      // not a failure is never folded: it has no run to be folded into, and dropping
+                      // it would take the news with it.
+                      const runs = b.code === 'error' ? noticeRuns : [];
+                      const found = runs.find((r) => r.first === i);
+                      if (runs.length > 0 && !found) return rows;
+                      const run = found ?? { first: i, count: 1, last: i };
+                      const end = layout[run.last];
+                      rows.push(
+                        <Notice
+                          key={b.seq}
+                          block={b}
+                          run={run}
+                          span={[layout[run.first].block.ts, end.block.ts]}
+                          time={layout[run.first].time}
+                          id={id}
+                        />,
                       );
-                    case 'assistant':
-                      return (
-                        <Row key={b.seq} ts={b.ts} kind="assistant" live={!b.complete} {...stepMark(b)}>
-                          <AssistantStep
-                            block={b}
-                            prev={prevUsage.get(b.seq)}
-                            results={results}
-                            showThinking={showThinking}
-                            liveOutput={state.live}
-                            chat={state.meta?.chat}
-                            waitingCall={waitingCall}
-                            // Only the turn in play: the reader scrolling never reopens
-                            // the reasoning of older turns, and a finished turn folds by the
-                            // latched decision above, not by where the reader scrolls now.
-                            turnLive={b.seq > turnStart && (running || keepOpen)}
-                            turnRunning={running}
-                          />
-                        </Row>
-                      );
-                    case 'tool':
-                      return null; // shown inside the card of the call it answers
-                  }
-                })}
+                    } else if (b.kind === 'assistant') {
+                      rows.push(stepRow(b, time ? 0 : 1));
+                    }
+                    return rows;
+                  })}
 
-                {running && !streaming && (
-                  <Row ts={last?.ts ?? ''} kind="work" mark="work" icon={<span className="pulse" />} live>
-                    <div className="working">
-                      <span className="shimmer">{WORKING[meta?.phase ?? ''] ?? 'Working…'}</span>
-                    </div>
-                  </Row>
-                )}
+                  {running && !streaming && (
+                    <Row seq={last?.seq ?? 0} ts={last?.ts ?? ''} kind="work" mark="work" time={true} live>
+                      <div className="working">
+                        <span className="shimmer">{WORKING[meta?.phase ?? ''] ?? 'Working…'}</span>
+                      </div>
+                    </Row>
+                  )}
 
-                {retryable && (
-                  <li className="tl-retry">
-                    <Button icon={<RotateCcw size={14} />} onClick={() => void retryThread(id).then(toBottom)}>
-                      Try again
-                    </Button>
-                  </li>
-                )}
-              </ol>
-            )}
+                  {retryable && (
+                    <li className="tl-retry">
+                      <Button icon={<RotateCcw size={14} />} onClick={() => void retryThread(id).then(toBottom)}>
+                        Try again
+                      </Button>
+                    </li>
+                  )}
+                </ol>
+              )}
+            </div>
           </div>
 
           {jump && (
             <div className="jump-slot">
               <button type="button" className="jump" onClick={toBottom}>
-                ↓ Latest
+                ↓ {unseen > 0 ? plural(unseen, 'new message') : 'Latest'}
               </button>
             </div>
           )}
@@ -616,7 +815,6 @@ export function ThreadView({ id }: { id: string }) {
               running={running}
               disabled={state.connection !== 'live' && state.blocks.length === 0}
               promptId={chat?.prompt}
-              onPromptChange={chat && ((prompt) => api.patchChat(chat.id, { prompt }).catch((err) => toast(messageOf(err), 'error')))}
               provider={state.meta?.provider}
               contextStamp={state.blocks.at(-1)?.seq ?? 0}
               onProviderChange={(name) => pointThreadAt(id, name)}
@@ -627,7 +825,6 @@ export function ThreadView({ id }: { id: string }) {
 
           <Injections thread={id} />
         </div>
-        {state.meta && <Documents chat={state.meta.chat} />}
       </div>
       <DigestDialog open={digest} id={id} onClose={() => setDigest(false)} />
     </div>

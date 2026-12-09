@@ -4,7 +4,7 @@
 /* ---- a running tool's output -------------------------------------------------------- */
 
 .tool-pre.live {
-  padding: 8px 10px;
+  padding: var(--sp-2) var(--sp-2);
   max-height: 220px;
   border-radius: var(--r-8);
   background: var(--bg-0);
@@ -14,7 +14,7 @@
 /* The latest line of a running tool, where its subject was */
 .tool-hint.live-hint {
   font-family: var(--mono);
-  font-size: 11.5px;
+  font-size: var(--fs-2);
   color: var(--fg-2);
 }
 
@@ -45,7 +45,7 @@
 }
 
 .ctr-list {
-  gap: 4px;
+  gap: var(--sp-1);
 }
 
 .ctr {
@@ -61,8 +61,8 @@
 .ctr-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 8px 8px 12px;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3);
 }
 
 .ctr-name {
@@ -72,7 +72,7 @@
   border: 0;
   background: none;
   color: var(--fg-0);
-  font-size: 13px;
+  font-size: var(--fs-3);
   font-weight: 600;
   text-align: left;
 }
@@ -85,39 +85,39 @@
   flex: 1;
   min-width: 0;
   color: var(--fg-2);
-  font-size: 12px;
+  font-size: var(--fs-2);
 }
 
 .ctr-flags {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 4px;
+  gap: var(--sp-1);
 }
 
 .flag {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--sp-1);
   height: 18px;
-  padding: 0 6px;
+  padding: 0 var(--sp-1);
   border-radius: var(--pill);
   background: var(--bg-4);
   color: var(--fg-2);
-  font-size: 10.5px;
+  font-size: var(--fs-1);
   font-weight: 600;
   white-space: nowrap;
 }
 
 .ctr-actions {
   display: flex;
-  gap: 2px;
+  gap: var(--sp-0);
 }
 
 .ctr-detail {
   display: grid;
-  gap: 10px;
-  padding: 4px 12px 12px;
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-3) var(--sp-3);
   border-top: 1px solid var(--line-1);
   animation: rise var(--t-2) var(--ease-out);
 }
@@ -125,14 +125,14 @@
 .facts {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
-  gap: 4px 14px;
-  margin: 8px 0 0;
-  font-size: 12px;
+  gap: var(--sp-1) var(--sp-3);
+  margin: var(--sp-2) 0 0;
+  font-size: var(--fs-2);
 }
 
 .facts dt {
   color: var(--fg-4);
-  font-size: 10.5px;
+  font-size: var(--fs-1);
   font-weight: 600;
   letter-spacing: 0.06em;
   line-height: 1.7;
@@ -147,7 +147,7 @@
 
 .ctr-log {
   max-height: 260px;
-  padding: 8px 10px;
+  padding: var(--sp-2) var(--sp-2);
   border-radius: var(--r-8);
   background: var(--bg-0);
   box-shadow: inset 0 0 0 1px var(--line-1);
@@ -155,19 +155,19 @@
 
 .notice.warn {
   display: flex;
-  gap: 10px;
-  margin-bottom: 12px;
-  padding: 10px 12px;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
   border-radius: var(--r-10);
   border: 1px solid var(--amber-line);
   background: var(--amber-soft);
   color: var(--amber);
-  font-size: 13px;
+  font-size: var(--fs-3);
 }
 
 .notice.warn svg {
   flex: none;
-  margin-top: 2px;
+  margin-top: var(--sp-0);
 }
 
 .notice.warn strong {
@@ -175,46 +175,39 @@
 }
 
 .notice.warn p {
-  margin: 4px 0 0;
+  margin: var(--sp-1) 0 0;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
 .empty.slim {
-  gap: 8px;
-  padding: 18px 12px;
+  gap: var(--sp-2);
+  padding: var(--sp-4) var(--sp-3);
 }
 
 .empty.slim .empty-icon {
   width: 34px;
   height: 34px;
-  border-radius: 10px;
+  border-radius: var(--r-8);
 }
 
 .empty.slim h3 {
   margin: 0;
   color: var(--fg-0);
-  font-size: 14px;
+  font-size: var(--fs-4);
   font-weight: 600;
 }
 
 .empty.slim p {
-  font-size: 12.5px;
+  font-size: var(--fs-2);
 }
 
 /* ---- the workspace tree ------------------------------------------------------------- */
 
 .ws-tree {
-  gap: 1px;
+  gap: var(--sp-0);
   max-height: 420px;
   overflow-y: auto;
-}
-
-/* In the thread's drawer the body itself scrolls, so the tree is not capped: the list runs
-   to its last file instead of stopping 420px down with the whole drawer empty under it. */
-.sheet-wide .ws-tree {
-  max-height: none;
-  overflow-y: visible;
 }
 
 /* A guide rail per level, under the parent's icon: a long subtree must never make
@@ -236,9 +229,9 @@
 .ws-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   width: 100%;
-  padding: 5px 8px;
+  padding: var(--sp-1) var(--sp-2);
   border-radius: var(--r-8);
   color: var(--fg-1);
   text-align: left;
@@ -265,18 +258,8 @@
   margin-left: auto;
 }
 
-/* ---- the chat's drawer in a thread -------------------------------------------------- */
-
-.sheet-wide {
-  width: min(560px, 100%);
-}
-
-.sheet-wide .segmented {
-  margin-top: 10px;
-}
-
 .ws-tools {
-  margin-bottom: 8px;
+  margin-bottom: var(--sp-2);
 }
 
 .btn-upload {
@@ -296,13 +279,13 @@
 /* ---- secrets ------------------------------------------------------------------------- */
 
 .secrets.compact .panel-head h2 {
-  font-size: 13px;
+  font-size: var(--fs-3);
 }
 
 .secrets-key {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--sp-1);
   flex-wrap: wrap;
 }
 
@@ -312,7 +295,7 @@
 }
 
 .secret-list {
-  gap: 4px;
+  gap: var(--sp-1);
 }
 
 .secret {
@@ -324,14 +307,14 @@
 .secret-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 8px 7px 12px;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3);
 }
 
 .secret-name {
   flex: none;
   color: var(--fg-0);
-  font-size: 12.5px;
+  font-size: var(--fs-2);
   font-weight: 600;
 }
 
@@ -339,28 +322,28 @@
   flex: 1;
   min-width: 0;
   color: var(--fg-2);
-  font-size: 12px;
+  font-size: var(--fs-2);
 }
 
 .secret-when {
   color: var(--fg-4);
-  font-size: 11px;
+  font-size: var(--fs-1);
   white-space: nowrap;
 }
 
 .secret-actions {
   display: flex;
-  gap: 2px;
+  gap: var(--sp-0);
 }
 
 .secret-value {
   margin: 0;
-  padding: 8px 12px 10px 12px;
+  padding: var(--sp-2) var(--sp-3) var(--sp-2) var(--sp-3);
   border-top: 1px solid var(--line-1);
   border-radius: 0 0 var(--r-10) var(--r-10);
   background: var(--bg-0);
   color: var(--acc);
-  font-size: 12.5px;
+  font-size: var(--fs-2);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
@@ -369,9 +352,9 @@
 
 .secret-form {
   display: grid;
-  gap: 12px;
-  margin-top: 12px;
-  padding: 14px;
+  gap: var(--sp-3);
+  margin-top: var(--sp-3);
+  padding: var(--sp-3);
   border-radius: var(--r-10);
   border: 1px solid var(--line-2);
   background: var(--bg-2);
@@ -380,19 +363,19 @@
 
 .secret-form h3 {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--fs-3);
 }
 
 .secret-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
-  gap: 12px;
+  gap: var(--sp-3);
 }
 
 .secret-kinds {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--sp-1);
 }
 
 /* ---- a shell in a container ---------------------------------------------------------- */
@@ -423,13 +406,13 @@
 .tdock-collapsed {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   flex: none;
   width: 100%;
   height: 30px;
-  padding: 0 12px;
+  padding: 0 var(--sp-3);
   color: var(--fg-2);
-  font-size: 12.5px;
+  font-size: var(--fs-2);
   font-weight: 500;
   text-align: left;
   background: var(--bg-1);
@@ -468,28 +451,28 @@
 .tdock-tabs {
   display: flex;
   align-items: flex-end;
-  gap: 2px;
+  gap: var(--sp-0);
   flex: none;
-  padding: 5px 10px 0;
+  padding: var(--sp-1) var(--sp-2) 0;
   background: var(--bg-1);
   border-bottom: 1px solid var(--line-1);
 }
 
 .tdock-mark {
   align-self: center;
-  margin: 0 8px 2px 2px;
+  margin: 0 var(--sp-2) var(--sp-0) var(--sp-0);
   color: var(--fg-3);
 }
 
 .tdock-tab {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: var(--sp-2);
   height: 27px;
-  padding: 0 6px 0 10px;
+  padding: 0 var(--sp-1) 0 var(--sp-2);
   border-radius: var(--r-6) var(--r-6) 0 0;
   color: var(--fg-2);
-  font-size: 12.5px;
+  font-size: var(--fs-2);
   cursor: pointer;
   user-select: none;
 }
@@ -525,7 +508,7 @@
   place-items: center;
   width: 16px;
   height: 16px;
-  border-radius: 4px;
+  border-radius: var(--r-6);
   color: var(--fg-4);
 }
 
@@ -541,22 +524,22 @@
 .tdock-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   flex: none;
   height: 34px;
-  padding: 0 10px;
+  padding: 0 var(--sp-2);
   background: var(--bg-1);
   border-bottom: 1px solid var(--line-1);
   color: var(--fg-2);
-  font-size: 12px;
+  font-size: var(--fs-2);
 }
 
 .tdock-state {
-  padding: 1px 6px;
+  padding: var(--sp-0) var(--sp-1);
   border-radius: var(--pill);
   background: var(--mint-soft);
   color: var(--mint);
-  font-size: 10.5px;
+  font-size: var(--fs-1);
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -579,18 +562,18 @@
 
 /* A narrow dock wraps its instruments into a second row instead of losing them
    past the edge. */
-@media (max-width: 860px) {
+@media (max-width: 1100px) {
   .tdock-bar {
     flex-wrap: wrap;
     height: auto;
     min-height: 34px;
-    row-gap: 2px;
-    padding: 4px 10px;
+    row-gap: var(--sp-0);
+    padding: var(--sp-1) var(--sp-2);
   }
 
   .tdock-tools {
     flex-wrap: wrap;
-    row-gap: 2px;
+    row-gap: var(--sp-0);
   }
 
   .tdock-cwd {
@@ -601,24 +584,24 @@
 .tdock-tools {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--sp-0);
   margin-left: auto;
 }
 
 .tdock-tools-end {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--sp-0);
 }
 
 .tdock-find .input {
   height: 24px;
   width: 260px;
-  font-size: 12px;
+  font-size: var(--fs-2);
 }
 
 .tdock-font {
-  font-size: 11px;
+  font-size: var(--fs-1);
   font-weight: 600;
 }
 
@@ -631,7 +614,7 @@
 .tdock-term {
   position: absolute;
   inset: 0;
-  padding: 4px 4px 4px 12px;
+  padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-3);
 }
 
 .tdock-term.off {
@@ -650,11 +633,11 @@
   display: grid;
   justify-content: center;
   align-content: center;
-  gap: 10px;
+  gap: var(--sp-2);
   height: 100%;
   text-align: center;
   color: var(--fg-2);
-  font-size: 12.5px;
+  font-size: var(--fs-2);
 }
 
 /* ---- search over the workspace ------------------------------------------------------ */
@@ -662,9 +645,9 @@
 .ws-search {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 10px;
-  padding: 0 10px;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
+  padding: 0 var(--sp-2);
   border-radius: var(--r-10);
   border: 1px solid var(--line-2);
   background: var(--bg-1);
@@ -679,7 +662,7 @@
 .ws-search .input {
   flex: 1;
   min-width: 0;
-  padding: 8px 0;
+  padding: var(--sp-2) 0;
   border: 0;
   background: none;
   box-shadow: none;
@@ -696,21 +679,21 @@
 }
 
 .ws-results-head {
-  margin-bottom: 6px;
+  margin-bottom: var(--sp-1);
   color: var(--fg-4);
-  font-size: 11px;
+  font-size: var(--fs-1);
 }
 
 .ws-hits {
-  gap: 4px;
-  margin-bottom: 10px;
+  gap: var(--sp-1);
+  margin-bottom: var(--sp-2);
 }
 
 .ws-hit {
   display: grid;
-  gap: 3px;
+  gap: var(--sp-1);
   width: 100%;
-  padding: 8px 10px;
+  padding: var(--sp-2) var(--sp-2);
   border-radius: var(--r-10);
   border: 1px solid var(--line-2);
   background: var(--bg-2);
@@ -727,7 +710,7 @@
 
 .ws-hit-path {
   color: var(--fg-0);
-  font-size: 12.5px;
+  font-size: var(--fs-2);
   font-weight: 600;
 }
 
@@ -738,7 +721,7 @@
 
 .ws-hit-lines {
   color: var(--fg-4);
-  font-size: 11px;
+  font-size: var(--fs-1);
 }
 
 .ws-hit-snippet mark {
@@ -747,7 +730,7 @@
 
 .ws-hit-snippet {
   color: var(--fg-2);
-  font-size: 12.5px;
+  font-size: var(--fs-2);
   line-height: 1.5;
   white-space: pre-line;
   overflow-wrap: anywhere;
@@ -762,11 +745,127 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  margin: 4px 0 2px;
+  gap: var(--sp-3);
+  margin: var(--sp-1) 0 var(--sp-0);
   color: var(--fg-3);
-  font-size: 10.5px;
+  font-size: var(--fs-1);
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
+}
+
+/* ---- a container's logs, in the dock instead of a shell --------------------------------- */
+
+.tdock-logs {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.tdock-logbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-3);
+  color: var(--fg-3);
+  font-size: var(--fs-2);
+}
+
+.tdock-logbtn {
+  flex: none;
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-6);
+  color: var(--fg-2);
+  font-size: var(--fs-2);
+}
+
+.tdock-logbtn:hover {
+  background: var(--bg-3);
+  color: var(--fg-0);
+}
+
+.tdock-log {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: var(--sp-1) var(--sp-3) var(--sp-2);
+  border-top: 1px solid var(--line-1);
+  overflow: auto;
+  color: var(--fg-1);
+  font-family: var(--mono);
+  font-size: var(--fs-2);
+  line-height: var(--lh-ui);
+  /* A long line is a long line: it scrolls sideways rather than breaking mid-word. */
+  white-space: pre;
+  user-select: text;
+}
+
+/* ---- the terminal on a phone (§10.4) --------------------------------------------------- */
+
+/* Full screen is the only shape that leaves the shell readable under an on-screen keyboard: the
+   dock's own cap is 45vh, and a phone in portrait has no 45vh to spare once the keyboard is up. */
+@media (max-width: 700px) {
+  .tdock {
+    position: absolute;
+    inset: 0;
+    max-height: none;
+    border-top: 0;
+  }
+
+  .tdock-grip {
+    display: none;
+  }
+
+  /* Above the keyboard, which is what --vvh already tracks: the page shrinks to what the
+     keyboard leaves, and the row sits at the bottom of that. */
+  /* Two rows of seven, and not a scrolling strip: thirteen keys at 44px need 620px, and a row
+     one has to scroll to reach is not a row within the thumb. ^C takes the last two cells, which
+     is what makes it sit apart without a margin a grid would ignore. */
+  .keyrow {
+    flex: none;
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: var(--sp-1);
+    padding: var(--sp-1) var(--sp-2) calc(var(--sp-1) + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--line-2);
+    background: var(--bg-1);
+  }
+}
+
+.key {
+  min-height: var(--h-row-touch);
+  min-width: var(--h-row-touch);
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-6);
+  background: var(--bg-2);
+  color: var(--fg-1);
+  font-family: var(--mono);
+  font-size: var(--fs-3);
+  cursor: pointer;
+}
+
+.key:active {
+  background: var(--bg-3);
+}
+
+/* Stuck: the next key takes its control form. A modifier a finger has to hold is a modifier it
+   cannot use, so it stays lit and stays on until something spends it. */
+.key.on {
+  border-color: var(--acc);
+  color: var(--acc);
+}
+
+/* Apart and red: it is the one key here that ends something. */
+.key.brk {
+  border-color: var(--red);
+  color: var(--red);
+}
+
+@media (max-width: 700px) {
+  .key.brk {
+    grid-column-end: span 2;
+  }
 }

@@ -5,13 +5,13 @@
 
 .sched {
   display: grid;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 
 .sched-picks {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--sp-1);
 }
 
 .input.bad {
@@ -20,8 +20,8 @@
 
 .sched-info {
   display: flex;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
   border-radius: var(--r-10);
   border: 1px solid var(--line-2);
   background: var(--bg-2);
@@ -41,25 +41,25 @@
 
 .sched-info > svg {
   flex: none;
-  margin-top: 2px;
+  margin-top: var(--sp-0);
 }
 
 .sched-body {
   flex: 1;
   min-width: 0;
   display: grid;
-  gap: 3px;
+  gap: var(--sp-1);
 }
 
 .sched-text {
   color: var(--fg-0);
-  font-size: 13.5px;
+  font-size: var(--fs-3);
   font-weight: 500;
 }
 
 .sched-next {
   color: var(--fg-1);
-  font-size: 12.5px;
+  font-size: var(--fs-2);
 }
 
 .sched-next strong {
@@ -69,24 +69,24 @@
 
 .sched-then {
   color: var(--fg-3);
-  font-size: 12px;
+  font-size: var(--fs-2);
 }
 
 .sched-error {
   color: var(--fg-1);
-  font-size: 12.5px;
+  font-size: var(--fs-2);
 }
 
 /* the next day as a bar: a tick per run, the hours underneath */
 
 .strip {
-  margin-top: 6px;
+  margin-top: var(--sp-1);
 }
 
 .strip-track {
   position: relative;
   height: 24px;
-  border-radius: 6px;
+  border-radius: var(--r-6);
   background: var(--bg-1);
   box-shadow: inset 0 0 0 1px var(--line-2);
   overflow: hidden;
@@ -105,7 +105,7 @@
   top: 5px;
   bottom: 5px;
   width: 3px;
-  margin-left: -1.5px;
+  margin-left: -1var (--sp-1);
   border-radius: 2px;
   background: var(--acc);
 }
@@ -113,7 +113,7 @@
 /* a schedule that runs many times a day is drawn as a fine comb */
 .strip-track i.dense {
   width: 1px;
-  margin-left: -0.5px;
+  margin-left: -0var (--sp-1);
   box-shadow: none;
   opacity: 0.8;
 }
@@ -121,9 +121,9 @@
 .strip-axis {
   position: relative;
   height: 16px;
-  margin-top: 3px;
+  margin-top: var(--sp-1);
   color: var(--fg-4);
-  font-size: 10px;
+  font-size: var(--fs-1);
 }
 
 .strip-axis span {
@@ -145,33 +145,33 @@
 .inj-form {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
+  gap: var(--sp-3);
 }
 
 .field-hint.with-icon {
   display: flex;
   align-items: flex-start;
-  gap: 6px;
-  margin-top: 7px;
+  gap: var(--sp-1);
+  margin-top: var(--sp-2);
 }
 
 .field-hint.with-icon svg {
   flex: none;
-  margin-top: 2px;
+  margin-top: var(--sp-0);
 }
 
 .inj-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 
 /* ---- a job -------------------------------------------------------------------------- */
 
 .job {
   display: grid;
-  gap: 8px;
-  padding: 12px 12px 8px 14px;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-3) var(--sp-2) var(--sp-3);
   border-radius: var(--r-10);
   border: 1px solid var(--line-2);
   background: var(--bg-2);
@@ -191,7 +191,7 @@
 .job-head {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: var(--sp-2);
   text-align: left;
   color: var(--fg-0);
 }
@@ -215,7 +215,7 @@
 .job-name {
   flex: 1;
   min-width: 0;
-  font-size: 13.5px;
+  font-size: var(--fs-3);
   font-weight: 600;
 }
 
@@ -225,16 +225,16 @@
 
 .job-runs {
   color: var(--fg-4);
-  font-size: 11px;
+  font-size: var(--fs-1);
 }
 
 .job-when {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 4px 10px;
-  padding-left: 17px;
-  font-size: 12.5px;
+  gap: var(--sp-1) var(--sp-2);
+  padding-left: var(--sp-4);
+  font-size: var(--fs-2);
 }
 
 .job-schedule {
@@ -244,7 +244,7 @@
 .job-next {
   margin-left: auto;
   color: var(--acc);
-  font-size: 12px;
+  font-size: var(--fs-2);
   white-space: nowrap;
 }
 
@@ -258,9 +258,9 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
   margin: 0;
-  padding-left: 17px;
+  padding-left: var(--sp-4);
   color: var(--fg-2);
-  font-size: 12.5px;
+  font-size: var(--fs-2);
   line-height: 1.5;
 }
 
@@ -268,21 +268,21 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 
 .job-last {
   display: inline-flex;
   flex-wrap: wrap;
-  gap: 4px 10px;
+  gap: var(--sp-1) var(--sp-2);
   color: var(--fg-4);
-  font-size: 11px;
+  font-size: var(--fs-1);
 }
 
 .job-where {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--sp-1);
   color: var(--fg-3);
 }
 
@@ -290,91 +290,17 @@
   color: var(--violet);
 }
 
-/* ---- the thread's panel ------------------------------------------------------------- */
-
-.sheet {
-  position: relative;
-  z-index: 20;
-  flex: none;
-  width: min(440px, 100%);
-  display: flex;
-  flex-direction: column;
-  background: var(--bg-1);
-  border-left: 1px solid var(--line-2);
-  box-shadow: var(--shadow-3);
-  animation: slide-in 0.22s var(--ease-out);
-}
-
-/* A phone has no room for two columns: there the panel overlays again. */
-@media (max-width: 860px) {
-  .sheet {
-    position: absolute;
-    inset: 0 0 0 auto;
-  }
-}
-
-@keyframes slide-in {
-  from {
-    opacity: 0;
-    transform: translateX(16px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-.sheet-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 14px 12px 14px 18px;
-  border-bottom: 1px solid var(--line-1);
-}
-
-.sheet-heading h2 {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 0 6px;
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.sheet-heading h2 svg {
-  color: var(--violet);
-}
-
-.sheet-heading p {
-  margin: 0;
-  color: var(--fg-2);
-  font-size: 12.5px;
-  line-height: 1.5;
-}
-
-.sheet-body {
-  flex: 1;
-  overflow-y: auto;
-  padding: 14px;
-  display: grid;
-  /* a single column that may shrink: long unbroken names must not widen it */
-  grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
-  align-content: start;
-}
-
 .new-job {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--sp-1);
   justify-self: start;
   height: 30px;
-  padding: 0 12px;
+  padding: 0 var(--sp-3);
   border-radius: var(--r-8);
   border: 1px dashed var(--line-3);
   color: var(--fg-1);
-  font-size: 13px;
+  font-size: var(--fs-3);
 }
 
 .new-job:hover {
@@ -392,14 +318,14 @@
 .jobs-list {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
+  gap: var(--sp-2);
 }
 
 .jobs-empty {
   display: grid;
   justify-items: center;
-  gap: 10px;
-  padding: 28px 16px;
+  gap: var(--sp-2);
+  padding: var(--sp-5) var(--sp-4);
   text-align: center;
   color: var(--fg-1);
 }
@@ -407,13 +333,13 @@
 .jobs-empty h2 {
   margin: 0;
   color: var(--fg-0);
-  font-size: 16px;
+  font-size: var(--fs-5);
 }
 
 .jobs-empty p {
   margin: 0;
   max-width: 46ch;
-  font-size: 13.5px;
+  font-size: var(--fs-3);
   line-height: 1.55;
 }
 
@@ -424,14 +350,8 @@
   max-width: none;
 }
 
-.tl-mark.injection {
-  border-radius: 7px;
-  color: var(--violet);
-  box-shadow: inset 0 0 0 1px var(--violet-line);
-}
-
 .injection {
-  padding: 9px 14px 11px;
+  padding: var(--sp-2) var(--sp-3) var(--sp-3);
   border-radius: var(--r-10) var(--r-10) var(--r-10) 4px;
   border: 1px solid var(--line-2);
   background: var(--bg-2);
@@ -441,36 +361,45 @@
 .injection-head {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-bottom: 5px;
+  flex-wrap: nowrap;
+  gap: var(--sp-1);
+  margin-bottom: var(--sp-1);
   color: var(--violet);
-  font-size: 11.5px;
+  font-size: var(--fs-2);
   font-weight: 600;
 }
 
+/* The kind never yields; the name is the one that gives, and it is what opens the job — so it
+   truncates rather than wrapping into a paragraph, and it reads as the thing you can press. */
+.injection-what {
+  flex: none;
+}
+
+.injection-what::after {
+  content: '·';
+  margin-left: var(--sp-1);
+}
 .injection-head button {
-  margin-left: auto;
-  color: var(--fg-3);
-  font-size: 11.5px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--acc);
+  font-size: var(--fs-2);
   font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .injection-head button:hover {
-  color: var(--fg-0);
+  color: var(--acc);
+  text-decoration: underline;
 }
 
 .injection-text {
   color: var(--fg-0);
-  font-size: 14px;
+  font-size: var(--fs-4);
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-@media (max-width: 860px) {
-  .sheet {
-    width: 100%;
-  }
 }
 
 /* ---- scripts by schedule ----------------------------------------------------------------- */
@@ -478,11 +407,11 @@
 /* What kind of injection this is, beside its name. */
 .job-kind {
   flex: none;
-  padding: 0 6px;
+  padding: 0 var(--sp-1);
   border-radius: var(--pill);
   border: 1px solid var(--line-3);
   color: var(--fg-3);
-  font-size: 9.5px;
+  font-size: var(--fs-1);
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -491,7 +420,7 @@
 /* A script's last output: its own words, a few lines of them, the rest a click away. */
 .job-output {
   margin: 0;
-  padding: 8px 10px;
+  padding: var(--sp-2) var(--sp-2);
   border-radius: var(--r-8);
   border: 1px solid var(--line-1);
   background: var(--bg-1);
@@ -513,13 +442,13 @@
 .job-output-more {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--sp-1);
   justify-self: start;
   padding: 0;
   border: 0;
   background: none;
   color: var(--fg-3);
-  font-size: 11.5px;
+  font-size: var(--fs-2);
 }
 
 .job-output-more:hover {
@@ -529,7 +458,7 @@
 .job-failing {
   margin: 0;
   color: var(--red);
-  font-size: 12px;
+  font-size: var(--fs-2);
 }
 
 .inj-code {
@@ -538,11 +467,11 @@
 }
 
 .inj-test {
-  padding: 8px 10px;
+  padding: var(--sp-2) var(--sp-2);
   border-radius: var(--r-8);
   border: 1px solid var(--line-2);
   background: var(--bg-1);
-  font-size: 12px;
+  font-size: var(--fs-2);
 }
 
 .inj-test.ok {
@@ -558,7 +487,7 @@
 }
 
 .inj-test pre {
-  margin: 6px 0 0;
+  margin: var(--sp-1) 0 0;
   font: 11.5px var(--mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -571,16 +500,16 @@
 }
 
 .inj-test-note {
-  margin-top: 6px;
+  margin-top: var(--sp-1);
   color: var(--fg-3);
-  font-size: 11.5px;
+  font-size: var(--fs-2);
 }
 
 /* Run, on the card itself: a run asked for is the commonest thing to do with it. */
 .job-run {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--sp-1);
   margin-left: auto;
 }
 
@@ -597,7 +526,7 @@
 .job-run {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--sp-1);
   margin-left: auto;
 }
 
@@ -611,18 +540,18 @@
 .injections-title {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--sp-2);
   min-width: 0;
 }
 
 .injections-title .btn {
-  margin-left: 8px;
+  margin-left: var(--sp-2);
 }
 
 .injections-toolbar {
   display: flex;
   justify-content: flex-start;
-  margin: 4px 0 12px;
+  margin: var(--sp-1) 0 var(--sp-3);
 }
 
 /* The script's place in the form: a look at it across the width, and under it, in one
@@ -630,17 +559,17 @@
    its Save. */
 .script-box {
   display: grid;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 
 .script-preview {
   margin: 0;
-  padding: 10px 12px;
+  padding: var(--sp-2) var(--sp-3);
   border-radius: var(--r-8);
   border: 1px solid var(--line-2);
   background: var(--bg-1);
   color: var(--fg-1);
-  font-size: 12px;
+  font-size: var(--fs-2);
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -656,7 +585,7 @@
 
 .script-actions {
   display: flex;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 
 /* ---- the window over the thread ------------------------------------------------------------ */
@@ -664,18 +593,18 @@
 .injections-title {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--sp-2);
   min-width: 0;
 }
 
 .injections-title .btn {
-  margin-left: 8px;
+  margin-left: var(--sp-2);
 }
 
 .injections-toolbar {
   display: flex;
   justify-content: flex-start;
-  margin: 4px 0 12px;
+  margin: var(--sp-1) 0 var(--sp-3);
 }
 
 /* The script's place in the form: a look at it, and the way into the editor. */
@@ -686,8 +615,158 @@
   position: sticky;
   bottom: 0;
   z-index: 2;
-  margin: 6px -18px -16px;
-  padding: 10px 18px 12px;
+  margin: var(--sp-1) -18px -16px;
+  padding: var(--sp-2) var(--sp-4) var(--sp-3);
   background: var(--bg-2);
   border-top: 1px solid var(--line-1);
+}
+
+/* ---- the schedule as a table (§9.2) -------------------------------------------------- */
+
+/* 32px rows and seven columns: what is checked here is when things happen, and a card per job
+   turned a list of five into a page to scroll. The job's own story — its prompt, its last output,
+   the calls it made — is the row opened, not a second view. */
+/* Fixed layout: an automatic one sizes a column to its widest unbreakable content, and a thread
+   title of 40 characters made the table 992px inside an 852px panel. With `fixed` the columns are
+   what the percentages say and the long ones ellipsize. */
+.jobs-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: var(--fs-3);
+}
+
+.jobs-table th {
+  padding: 0 var(--sp-2) var(--sp-1);
+  border-bottom: 1px solid var(--line-1);
+  color: var(--fg-4);
+  font-size: var(--fs-1);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-align: left;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.jobs-row > td {
+  height: var(--h-row);
+  padding: 0 var(--sp-2);
+  border-bottom: 1px solid var(--line-1);
+  vertical-align: middle;
+}
+
+.jobs-row.paused > td {
+  color: var(--fg-4);
+}
+
+.jobs-row.trouble .jobs-last.bad {
+  color: var(--red);
+}
+
+.jobs-toggle,
+.jobs-light-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-6);
+  background: none;
+  color: var(--fg-4);
+  cursor: pointer;
+}
+
+.jobs-name {
+  min-width: 0;
+}
+
+.jobs-name-btn {
+  max-width: 100%;
+  border: 0;
+  background: none;
+  color: var(--fg-1);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.jobs-name-btn:hover {
+  color: var(--acc);
+}
+
+.jobs-where,
+.jobs-schedule,
+.jobs-next,
+.jobs-kind {
+  overflow: hidden;
+  color: var(--fg-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The columns that may give: `Where` and `Schedule`. The rest is a name, a moment and a mark. */
+.jobs-table col.where,
+.jobs-table col.schedule {
+  width: 22%;
+}
+
+.jobs-schedule {
+  /* A table cell gives an ellipsis no width of its own, so the column is told to stay small. */
+  max-width: 1px;
+}
+
+/* The words are what is read; the expression is what is checked, so it sits after them in grey. */
+.jobs-cron {
+  margin-left: var(--sp-2);
+  color: var(--fg-4);
+  font-size: var(--fs-2);
+}
+
+.jobs-last {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  color: var(--mint);
+}
+
+.jobs-last.bad {
+  color: var(--red);
+}
+
+.jobs-last.never {
+  color: var(--fg-4);
+}
+
+.jobs-kind {
+  font-size: var(--fs-2);
+}
+
+.jobs-act {
+  white-space: nowrap;
+}
+
+/* `.menu` is a block, and a block inside a cell puts itself on a line of its own — three actions
+   became two rows and the row was 57px instead of 28. */
+.jobs-act .menu {
+  display: inline-flex;
+  vertical-align: middle;
+}
+
+.jobs-act .btn {
+  margin-left: var(--sp-1);
+}
+
+.jobs-detail > td {
+  padding: var(--sp-2);
+  border-bottom: 1px solid var(--line-1);
+}
+
+/* A table cannot be a phone: the columns that matter are the first three and the next run, and
+   the rest scrolls out of reach rather than wrapping into a second line per row. */
+@media (max-width: 700px) {
+  .jobs-table {
+    display: block;
+    overflow-x: auto;
+  }
 }

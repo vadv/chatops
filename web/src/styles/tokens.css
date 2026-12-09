@@ -16,13 +16,54 @@
   --font: 'Geist Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
   --mono: 'Geist Mono Variable', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 
-  /* shape */
-  --r-4: 4px;
+  /* The whole scale: seven sizes, and nothing between them. fs-1 is a section label in
+     caps or the meta of a row, fs-2 the secondary words and any data, fs-3 the UI body,
+     fs-4 prose on a desktop, fs-5 prose and fields where the pointer is a finger, fs-6 a
+     page title, fs-7 the one large number on a screen. tokens.test.ts holds the line. */
+  --fs-1: 11px;
+  --fs-2: 12px;
+  --fs-3: 13px;
+  --fs-4: 14px;
+  --fs-5: 16px;
+  --fs-6: 20px;
+  --fs-7: 28px;
+  --lh-ui: 1.35;
+  --lh-prose: 1.55;
+  --track-label: 0.06em;
+
+  /* Spacing is one 4px grid. --sp-0 is the hairline exception: the inset a badge or a
+     label needs to keep its shape without breaking the row's rhythm. */
+  --sp-0: 2px;
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --sp-6: 32px;
+  --sp-7: 48px;
+
+  /* Heights: the fine pointer takes the small one, `pointer: coarse` the large (§13). */
+  --h-row: 28px;
+  --h-row-touch: 44px;
+  --h-control: 32px;
+  --h-control-touch: 40px;
+  --h-header: 40px;
+  --h-header-touch: 48px;
+  --h-status: 24px;
+  --h-status-touch: 28px;
+
+  --h-tabbar: 56px;
+
+  /* The height axis (§12): under 520px there is no room for a header of its own, a status line
+     below the composer, and the thing being read. The header loses 4px and the status line goes
+     into the composer, where the composer already is. */
+  --h-header-short: 36px;
+
+  /* Shape: three steps. 6 is a control, 8 a card or a sheet, 10 a dialog. A radius of 1 or
+     2px rounds a hairline bar rather than a surface, so those stay as written. */
   --r-6: 6px;
   --r-8: 8px;
   --r-10: 10px;
-  --r-14: 14px;
-  --r-18: 18px;
   --pill: 999px;
 
   /* motion */
@@ -34,8 +75,9 @@
 
   /* layout */
   --sidebar: 292px;
-  --topbar: 56px;
-  --gutter: 62px;
+  /* The timeline's time column (§8.1), and the narrow track the event dots sit in. */
+  --gutter: 44px;
+  --tl-track: 12px;
   /* The thread's timeline and composer: as wide as the page, up to this. */
   --content: 1920px;
 }

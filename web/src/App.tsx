@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Admin } from './components/admin/Admin';
-import { ChatHome } from './components/ChatHome';
+import { ChatSettings } from './components/ChatSettings';
 import { Home } from './components/Home';
 import { JobsPage } from './components/injections/JobsPage';
 import { KeyGate } from './components/KeyGate';
@@ -9,6 +9,7 @@ import { ShortcutsDialog } from './components/ShortcutsDialog';
 import { Sidebar } from './components/Sidebar';
 import { Toasts } from './components/Toasts';
 import { ThreadView } from './components/ThreadView';
+import { TabBar } from './components/shell/TabBar';
 import { ConfirmHost, Empty, Spinner, TextPromptHost, Tooltips } from './components/ui';
 import { ApiError, key } from './lib/api';
 import { toggleChatMode } from './lib/actions';
@@ -16,8 +17,9 @@ import { commandKey, isTyping } from './lib/dom';
 import { faviconActivity } from './lib/favicon';
 import { routeFromServiceWorker, useRoute } from './lib/router';
 import { openStream } from './lib/sse';
-import { dragSidebar, narrow, sidebarWidthNow, toggleSidebar, useSidebar } from './lib/shell';
-import { runningThreads, store, useStoreState } from './lib/store';
+import { closeDrawer, dragSidebar, narrow, sidebarWidthNow, toggleSidebar, useSidebar } from './lib/shell';
+import { useChatRedirect } from './lib/redirect';
+import { lastActiveThread, runningThreads, store, useStoreState } from './lib/store';
 
 type Boot = 'loading' | 'need-key' | 'error' | 'ready';
 
@@ -101,7 +103,7 @@ export default function App() {
 
   // A new screen closes the off-canvas sidebar.
   useEffect(() => {
-    document.documentElement.classList.remove('sidebar-open');
+    closeDrawer();
   }, [route.path]);
 
   // The tab itself says what is running, wherever the user is.
@@ -137,8 +139,15 @@ export default function App() {
     };
   }, []);
 
+  // An old `/c/:id` or `?tab=` link is answered with the thread the operator was last in, and
+  // the settings sheet is where the chat's configuration lives now.
+  const chat = id && state.chats.some((c) => c.id === id) ? id : undefined;
+  const last = chat ? lastActiveThread(state, chat) : null;
+  useChatRedirect(last);
+  const settings = chat && route.parts[2] === 'settings' ? chat : undefined;
+
   let view;
-  if (page === 'c' && id) view = <ChatHome id={id} key={id} />;
+  if (settings) view = <ChatSettings id={settings} key={settings} />;
   else if (page === 't' && id) view = <ThreadView id={id} key={id} />;
   else if (page === 'admin') view = <Admin tab={id ?? 'prompts'} />;
   else if (page === 'jobs') view = <JobsPage key="jobs" />;
@@ -178,12 +187,10 @@ export default function App() {
           <Sidebar onHelp={() => setHelp(true)} />
           <SidebarEdge />
           <main className="main">{view}</main>
-          <button
-            type="button"
-            className="scrim"
-            aria-label="Close menu"
-            onClick={() => document.documentElement.classList.remove('sidebar-open')}
-          />
+          {/* A thread keeps its composer where the bar would be (§10.1), so the bar is for the
+              screens that start somewhere. */}
+          {page !== 't' && <TabBar page={page} />}
+          <button type="button" className="scrim" aria-label="Close menu" onClick={closeDrawer} />
         </div>
       )}
       <Palette />

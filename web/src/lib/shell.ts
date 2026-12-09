@@ -11,21 +11,28 @@ const COLLAPSE_BELOW = 150;
 
 const OPEN = 'chat.sidebarOpen';
 const WIDTH = 'chat.sidebarWidth';
-const NARROW = '(max-width: 900px)';
+// The drawer starts where the stylesheet takes the rail off-canvas. They are one decision seen
+// from two sides, and a `narrow()` that disagreed with the CSS left the rail drawn as a drawer
+// while `toggleSidebar` collapsed the desktop one instead.
+const NARROW = '(max-width: 1100px)';
 
 const clamp = (px: number) => Math.min(Math.max(px, SIDEBAR_MIN), SIDEBAR_MAX);
 
 let open = localStorage.getItem(OPEN) !== 'false';
 let width = clamp(Number(localStorage.getItem(WIDTH)) || SIDEBAR_DEFAULT);
+// The drawer is a phone's rail. It is in the store because a phone's bottom bar has to know
+// whether it is showing, and a class on <html> is not something React can subscribe to.
+let drawer = false;
 // One object per state: the store's snapshot must not change identity between reads.
-let snapshot = { open, width };
+let snapshot = { open, width, drawer };
 const listeners = new Set<() => void>();
 
 function apply() {
   const root = document.documentElement;
   root.dataset.sidebar = open ? 'open' : 'closed';
   root.style.setProperty('--sidebar', `${width}px`);
-  snapshot = { open, width };
+  root.classList.toggle('sidebar-open', drawer);
+  snapshot = { open, width, drawer };
   for (const l of listeners) l();
 }
 
@@ -42,7 +49,7 @@ export function sidebarWidthNow(): number {
   return width;
 }
 
-export function useSidebar(): { open: boolean; width: number } {
+export function useSidebar(): { open: boolean; width: number; drawer: boolean } {
   return useSyncExternalStore(
     (fn) => {
       listeners.add(fn);
@@ -58,7 +65,8 @@ export function useSidebar(): { open: boolean; width: number } {
 /** Collapse or bring back — on a narrow screen, open or close the drawer. */
 export function toggleSidebar() {
   if (narrow()) {
-    document.documentElement.classList.toggle('sidebar-open');
+    drawer = !drawer;
+    apply();
     return;
   }
   open = !open;
@@ -66,7 +74,19 @@ export function toggleSidebar() {
   apply();
 }
 
+/** A new screen closes the drawer, the way it used to close the class by hand. */
+export function closeDrawer() {
+  if (!drawer) return;
+  drawer = false;
+  apply();
+}
+
 /** A drag along the edge; narrower than the least, it collapses. Returns false once it did. */
+/** Whether the drawer is showing, which on a wide screen it never is. */
+export function drawerOpen(): boolean {
+  return drawer && narrow();
+}
+
 export function dragSidebar(to: number): boolean {
   if (to < COLLAPSE_BELOW) {
     if (open) toggleSidebar();

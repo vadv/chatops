@@ -25,6 +25,9 @@ HTMLDialogElement.prototype.close = function () {
   this.removeAttribute('open');
 };
 
+// jsdom has no scrolling at all: an element scrolled into view stays where it is.
+Element.prototype.scrollIntoView = function () {};
+
 if (!window.requestAnimationFrame) {
   window.requestAnimationFrame = (cb: FrameRequestCallback) => setTimeout(() => cb(performance.now()), 0) as unknown as number;
   window.cancelAnimationFrame = (id: number) => clearTimeout(id);

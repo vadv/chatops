@@ -1,51 +1,107 @@
-// Landing: start a conversation in one go (it becomes a chat with one thread), and
-// see what the service is doing right now.
+// The duty screen (§9.1). Not a landing: the heading, the paragraph and the prompt examples are
+// gone, and what is left is the composer and the six things an operator reads first.
 
-import { ArrowUp, Bot, CalendarClock, Cpu, Sparkles, Wrench } from 'lucide-react';
-import { useState, type KeyboardEvent } from 'react';
+import { ArrowUp, Boxes, Bot, CalendarClock, Clock, Sparkles } from 'lucide-react';
+import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useAxis } from '../lib/axes';
 import { api, messageOf } from '../lib/api';
-import type { ToolPolicy } from '../lib/types';
+import { cx } from '../lib/cx';
 import { compact, countdown } from '../lib/format';
+import { useNow } from './ui';
 import { PREF_PROMPT } from '../lib/keys';
 import { usePref } from '../lib/prefs';
 import { navigate } from '../lib/router';
-import { allThreads, jobsByNext, runningThreads, useStoreState } from '../lib/store';
+import { providerHealth } from '../lib/signals';
+import { allThreads, jobsByNext, useStoreState } from '../lib/store';
 import { toast } from '../lib/toasts';
+import type { Container, ToolPolicy } from '../lib/types';
+import { Attention } from './rail/Attention';
 import { ThreadRow } from './Sidebar';
-import { Hamburger, PolicyControl, RelTime, StatusDot, useNow } from './ui';
+import { Hamburger, PolicyControl } from './ui';
 
-const IDEAS: readonly string[] = [
-  'Why did p95 latency spike at 14:10? Start with what the memory already knows.',
-  'Take stock of what this chat remembers and what looks stale.',
-  'Draft a runbook for rotating the TLS certificate on the edge proxies.',
-];
+/** A section with nothing in it. One grey line, not an empty box. */
+function Nothing({ text }: { text: string }) {
+  return <p className="now-empty">{text}</p>;
+}
+
+function Section({ label, icon, count, rows }: { label: string; icon: ReactNode; count?: number; rows: ReactNode }) {
+  return (
+    <section className="now-sec">
+      <h2 className="now-head">
+        {icon}
+        {label}
+        {count !== undefined && <span className="now-count num">{count}</span>}
+      </h2>
+      {rows}
+    </section>
+  );
+}
+
+/** A container and the chat that owns it — the service answers per chat and does not say. */
+type Hand = Container & { chat: string };
+
+/**
+ * The containers of every chat, up only. There is no global endpoint for them, so this asks once
+ * per chat and again whenever the service says something changed.
+ */
+function useHands(chats: { id: string; title: string }[], version: Record<string, number>): Hand[] {
+  const [up, setUp] = useState<Hand[]>([]);
+  const stamp = chats.map((c) => `${c.id}:${version[c.id] ?? 0}`).join('|');
+
+  useEffect(() => {
+    let live = true;
+    void Promise.all(
+      chats.map((c) =>
+        api
+          .containers(c.id)
+          .then((r) => r.containers)
+          .catch(() => []),
+      ),
+    ).then((all) => {
+      if (!live) return;
+      setUp(all.flatMap((list, i) => list.filter((c) => c.state === 'running').map((c) => ({ ...c, chat: chats[i].title }))));
+    });
+    return () => {
+      live = false;
+    };
+    // `stamp` is the change: `chats` and `version` are read through it, so a new container anywhere
+    // re-asks and nothing re-asks when neither moved.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stamp]);
+
+  return up;
+}
 
 export function Home() {
   const state = useStoreState();
   const [text, setText] = useState('');
   const [preferred, setPreferred] = usePref(PREF_PROMPT, '');
   const [busy, setBusy] = useState(false);
-  const now = useNow(15_000, true);
   // A new chat starts out read-only; the switch is right there to change that.
   const [policy, setPolicy] = useState<ToolPolicy>({ mode: 'plan', categories: [] });
 
   const prompt = state.prompts.find((p) => p.id === preferred) ?? state.prompts[0];
+  const now = useNow(15_000, true);
+  // §5 puts the same two sections in the rail. Where the rail is pinned they are on the screen
+  // already, and a reader should not read one list twice.
+  const wide = useAxis('wide');
   const threads = allThreads(state.threads);
-  const running = runningThreads(state);
   const jobs = jobsByNext(state.jobs);
-  const recent = threads.filter((t) => t.status !== 'running').slice(0, 8);
+  const recent = threads.filter((t) => t.status !== 'running').slice(0, 6);
   const chatTitle = (chat: string) => state.chats.find((c) => c.id === chat)?.title ?? 'chat';
   const providers = state.providers?.providers ?? [];
-  // The card answers "what will a new thread be talking to", so it shows the default server
-  // and not a service-wide setting that no longer exists.
-  const fallback = providers.find((p) => p.name === state.providers?.default);
+  const hands = useHands(state.chats, state.containersVersion);
 
   async function start() {
     const message = text.trim();
     if (!message || busy) return;
     setBusy(true);
     try {
-      const chat = await api.createChat({ title: message.split('\n')[0].slice(0, 48), prompt: prompt?.id ?? 'default', ...policy });
+      const chat = await api.createChat({
+        title: message.split('\n')[0].slice(0, 48),
+        prompt: prompt?.id ?? 'default',
+        ...policy,
+      });
       const thread = await api.createThread(chat.id);
       await api.postMessage(thread.id, message);
       setText('');
@@ -57,9 +113,9 @@ export function Home() {
     }
   }
 
-  function keydown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-      e.preventDefault();
+  function keydown(ev: KeyboardEvent<HTMLTextAreaElement>) {
+    if (ev.key === 'Enter' && !ev.shiftKey) {
+      ev.preventDefault();
       void start();
     }
   }
@@ -69,174 +125,149 @@ export function Home() {
       <header className="topbar">
         <Hamburger />
         <div className="topbar-heading">
-          <span className="page-title">Home</span>
+          <span className="page-title">Now</span>
         </div>
       </header>
 
       <div className="home-grid">
-        <section className="home-hero">
-          <div className="hero-eyebrow">
-            <span className="hero-stat">
-              <strong className="num">{state.chats.length}</strong> chats
-            </span>
-            <span className="hero-stat">
-              <strong className="num">{threads.length}</strong> threads
-            </span>
-            <span className={`hero-stat${running.length ? ' is-running' : ''}`}>
-              <strong className="num">{running.length}</strong> running
-            </span>
-          </div>
-
-          <h1>
-            Run it in
-            <br />
-            the background.
-          </h1>
-          <p className="hero-text">
-            Start a thread, close the tab, come back to the answer. Reasoning and every tool call are on the record, and everything is a
-            Markdown file you can read.
-          </p>
-
-          <div className="composer-box hero">
-            <textarea
-              rows={3}
-              autoFocus
-              value={text}
-              spellCheck
-              placeholder="Describe the problem. Enter to start, Shift+Enter for a new line"
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={keydown}
-            />
-            <div className="composer-bar">
-              <div className="composer-left">
-                <PolicyControl policy={policy} onChange={setPolicy} />
-                <label className="composer-chip chip-select">
-                  <Sparkles size={12} />
-                  <select
-                    value={prompt?.id ?? ''}
-                    onChange={(e) => setPreferred(e.target.value)}
-                    aria-label="System prompt for the new chat"
-                  >
-                    {state.prompts.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.title}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-              <div className="composer-right">
-                <span className="composer-hints">
-                  <kbd>↵</kbd> start
-                </span>
-                <button type="button" className="send" disabled={busy || !text.trim()} onClick={() => void start()} aria-label="Start">
-                  <ArrowUp size={17} strokeWidth={2.4} />
-                </button>
-              </div>
+        <div className="composer-box hero">
+          <textarea
+            rows={2}
+            autoFocus
+            value={text}
+            spellCheck
+            placeholder={`New task in ${chatTitle(state.chats[0]?.id ?? '')}…`}
+            aria-label="New task"
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={keydown}
+          />
+          <div className="composer-bar">
+            <div className="composer-left">
+              <PolicyControl policy={policy} onChange={setPolicy} />
+              <label className="composer-chip chip-select">
+                <Sparkles size={12} />
+                <select value={prompt?.id ?? ''} onChange={(e) => setPreferred(e.target.value)} aria-label="System prompt for the new chat">
+                  {state.prompts.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.title}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <div className="composer-right">
+              <span className="composer-hints">
+                <kbd>↵</kbd> start
+              </span>
+              <button type="button" className="send" disabled={busy || !text.trim()} onClick={() => void start()} aria-label="Start">
+                <ArrowUp size={17} strokeWidth={2.4} />
+              </button>
             </div>
           </div>
+        </div>
 
-          <div className="hero-ideas">
-            {IDEAS.map((idea) => (
-              <button type="button" key={idea} className="idea" onClick={() => setText(idea)} data-tip={idea}>
-                {idea}
-              </button>
-            ))}
-          </div>
-        </section>
+        {/* Drawn by the rail's own component: an operator reads the same two lists in the same
+            order in both places, and two implementations of one list is two to keep in step. */}
+        {!wide && <Attention state={state} />}
 
-        <aside className="home-side">
-          <section>
-            <h2 className="side-title">
-              <span className={`hero-stat${running.length ? ' is-running' : ''}`}>live now</span>
-              <span className="side-title-count num">{running.length}</span>
-            </h2>
-            {running.length ? (
-              <div className="side-list">
-                {running.map((t) => (
+        <Section
+          label="Soon"
+          icon={<CalendarClock size={12} />}
+          count={jobs.length}
+          rows={
+            jobs.length ? (
+              <div className="now-list">
+                {jobs.slice(0, 5).map((job) => (
+                  <button
+                    type="button"
+                    key={job.id}
+                    className="now-row"
+                    onClick={() => navigate(job.enabled ? `/t/${job.thread}` : '/jobs')}
+                  >
+                    <span className={`job-light ${job.enabled ? 'on' : 'off'}`} />
+                    <span className="now-name ellipsis">{job.name}</span>
+                    <span className="now-where ellipsis">
+                      {chatTitle(job.chat)}
+                      {job.thread_title ? ` › ${job.thread_title}` : ''}
+                    </span>
+                    <span className="now-state num">{job.enabled && job.next_run ? countdown(job.next_run, now) : 'paused'}</span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <Nothing text="Nothing is scheduled." />
+            )
+          }
+        />
+
+        <Section
+          label="Models"
+          icon={<Bot size={12} />}
+          count={providers.length}
+          rows={
+            providers.length ? (
+              <div className="now-list">
+                {providers.map((p) => {
+                  const health = providerHealth(Object.values(state.threads), p.name);
+                  const isDefault = p.name === state.providers?.default;
+                  return (
+                    <button type="button" key={p.name} className="now-row" onClick={() => navigate('/admin/model')}>
+                      <span className={isDefault ? 'now-star' : 'now-star off'} aria-hidden>
+                        ★
+                      </span>
+                      <span className="now-name ellipsis">{p.name}</span>
+                      <span className="now-where mono ellipsis">{p.model || '—'}</span>
+                      <span className="now-state num">{p.context_window ? `${compact(p.context_window)}` : '—'}</span>
+                      <span
+                        className={cx('now-health', health?.kind ?? 'unknown')}
+                        data-tip={health?.code ?? health?.kind ?? 'never asked'}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <Nothing text="No provider is set — a new thread has nothing to ask." />
+            )
+          }
+        />
+
+        <Section
+          label="Hands"
+          icon={<Boxes size={12} />}
+          count={hands.length}
+          rows={
+            hands.length ? (
+              <div className="now-list">
+                {hands.map((c) => (
+                  <div className="now-row" key={c.id}>
+                    <span className="now-name ellipsis">{c.name}</span>
+                    <span className="now-where ellipsis">{c.chat}</span>
+                    <span className="now-state ellipsis">{c.status}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <Nothing text="Nothing is running. A container starts with the agent's first command." />
+            )
+          }
+        />
+
+        <Section
+          label="Recent"
+          icon={<Clock size={12} />}
+          rows={
+            recent.length ? (
+              <div className="now-list">
+                {recent.map((t) => (
                   <ThreadRow key={t.id} thread={t} active={false} seen={state.seen} />
                 ))}
               </div>
             ) : (
-              <p className="side-note">Nothing is running. Turns keep going after you leave a thread.</p>
-            )}
-          </section>
-
-          <section>
-            <h2 className="side-title">recent</h2>
-            {recent.length ? (
-              <ul className="plain-list">
-                {recent.map((t) => (
-                  <li key={t.id}>
-                    <button type="button" className="recent" onClick={() => navigate(`/t/${t.id}`)}>
-                      <StatusDot status={t.status} />
-                      <span className="recent-main">
-                        <span className="ellipsis recent-title">{t.title || <em>untitled</em>}</span>
-                        <span className="recent-chat ellipsis">{chatTitle(t.chat)}</span>
-                      </span>
-                      <RelTime ts={t.updated} className="recent-time" />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="side-note">No threads yet.</p>
-            )}
-          </section>
-
-          <section className="system-card">
-            <h2 className="side-title">
-              <Bot size={13} /> model
-            </h2>
-            <dl className="facts">
-              <dt>default</dt>
-              <dd className="ellipsis">{fallback?.name ?? 'none set'}</dd>
-              <dt>endpoint</dt>
-              <dd className="mono ellipsis" data-tip={fallback?.base_url}>
-                {fallback?.base_url || '—'}
-              </dd>
-              <dt>model</dt>
-              <dd className="mono ellipsis">{fallback?.model || '—'}</dd>
-              <dt>context</dt>
-              <dd className="num">{fallback ? `${compact(fallback.context_window)} tok` : '—'}</dd>
-              <dt>providers</dt>
-              <dd className="num">{providers.length}</dd>
-              <dt>tools</dt>
-              <dd className="num">{state.tools.length}</dd>
-            </dl>
-            {!fallback && <p className="inline-error">No provider is set as the default — a new thread has nothing to ask.</p>}
-            <button type="button" className="btn btn-default btn-s" onClick={() => navigate('/admin/model')}>
-              <Cpu size={13} /> Model
-            </button>
-            <button type="button" className="btn btn-ghost btn-s" onClick={() => navigate('/admin/prompts')}>
-              <Wrench size={13} /> Prompts
-            </button>
-          </section>
-
-          {jobs.length > 0 && (
-            <section className="system-card">
-              <h2 className="side-title">
-                <CalendarClock size={13} /> scheduled <span className="side-title-count num">{jobs.length}</span>
-              </h2>
-              {jobs.slice(0, 5).map((job) => (
-                <button type="button" key={job.id} className="recent" onClick={() => navigate(job.enabled ? `/t/${job.thread}` : '/jobs')}>
-                  <span className={`job-light ${job.enabled ? 'on' : 'off'}`} />
-                  <span className="recent-main">
-                    <span className="ellipsis recent-title">{job.name}</span>
-                    <span className="recent-chat ellipsis">
-                      {job.schedule_text}
-                      {job.thread_title ? ` · ${job.thread_title}` : ''}
-                    </span>
-                  </span>
-                  <span className="recent-time num">{job.enabled && job.next_run ? countdown(job.next_run, now) : 'paused'}</span>
-                </button>
-              ))}
-              <button type="button" className="btn btn-ghost btn-s" onClick={() => navigate('/jobs')}>
-                All injections
-              </button>
-            </section>
-          )}
-        </aside>
+              <Nothing text="No threads yet." />
+            )
+          }
+        />
       </div>
     </div>
   );

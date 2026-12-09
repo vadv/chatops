@@ -28,18 +28,18 @@
 .banner {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 16px;
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-4);
   color: var(--amber);
   background: var(--amber-soft);
   border-bottom: 1px solid var(--amber-line);
-  font-size: 12.5px;
+  font-size: var(--fs-2);
   flex: none;
 }
 
 .banner.static {
   justify-content: center;
-  gap: 12px;
+  gap: var(--sp-3);
   color: var(--fg-1);
   background: var(--bg-2);
   border-bottom: 0;
@@ -47,6 +47,7 @@
 }
 
 .scroller {
+  position: relative; /* the minimap hangs off this edge, not off the page */
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -59,10 +60,10 @@
 .thread-wait {
   display: flex;
   justify-content: center;
-  gap: 10px;
-  padding: 44px 20px;
+  gap: var(--sp-2);
+  padding: var(--sp-7) var(--sp-5);
   color: var(--fg-2);
-  font-size: 13px;
+  font-size: var(--fs-3);
 }
 
 /* The reason a thread would not open is a sentence, not a label: it has to wrap and stay
@@ -78,22 +79,24 @@
 .timeline {
   position: relative;
   display: grid;
-  grid-template-columns: var(--gutter) 24px minmax(0, 1fr);
-  column-gap: 10px;
-  row-gap: 22px;
+  grid-template-columns: var(--gutter) var(--tl-track) minmax(0, 1fr);
+  column-gap: var(--sp-2);
+  row-gap: var(--sp-5);
   max-width: var(--content);
   margin: 0 auto;
-  padding: 26px 28px 28px;
+  padding: var(--sp-5) var(--sp-5) var(--sp-5);
   list-style: none;
 }
 
-/* the rail every mark sits on */
+/* The rail every dot sits on: one line, so the dots read as one thread of events. */
 .timeline::before {
   content: '';
   position: absolute;
   top: 16px;
   bottom: 16px;
-  left: calc(28px + var(--gutter) + 10px + 11.5px);
+  /* The middle of the dot: the timeline's own padding, the time column, the gap, then the
+     6px dot centred in its track. */
+  left: calc(var(--sp-5) + var(--gutter) + var(--sp-2) + var(--tl-track) / 2);
   width: 1px;
   background: linear-gradient(to bottom, transparent, var(--line-2) 40px, var(--line-2) calc(100% - 40px), transparent);
   pointer-events: none;
@@ -101,7 +104,8 @@
 
 .tl-row,
 .tl-more,
-.tl-retry {
+.tl-retry,
+.tl-gap {
   display: grid;
   grid-template-columns: subgrid;
   grid-column: 1 / -1;
@@ -112,10 +116,13 @@
   animation: rise 0.24s var(--ease-out) both;
 }
 
+/* The time column is 44px and its stamp is the hour and the minute only (§8.1); the seconds
+   and the full date are in the tip, which is where a reader who needs them will look. */
 .tl-time {
-  padding-top: 5px;
+  padding-top: 2px;
   text-align: right;
-  font: 11px var(--mono);
+  font-family: var(--mono);
+  font-size: var(--fs-1);
   color: var(--fg-4);
   font-variant-numeric: tabular-nums;
   user-select: none;
@@ -126,61 +133,81 @@
   color: var(--fg-2);
 }
 
-.tl-mark {
+/* The event's colour, 6px, centred on the rail. A 24px icon in a circle took a third of the
+   row to say what this says at a glance. */
+.tl-dot {
   position: relative;
   z-index: 1;
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  background: var(--bg-0);
-  color: var(--fg-3);
-  box-shadow: inset 0 0 0 1px var(--line-2);
+  /* Centred in its own track, which is what puts it on the rail; 4px down to sit against the
+     first line of the row's text. */
+  justify-self: center;
+  width: 6px;
+  height: 6px;
+  margin-top: var(--sp-1);
+  border-radius: var(--pill);
+  background: var(--fg-4);
 }
 
-.tl-row[data-kind='user'] .tl-mark {
-  color: var(--blue);
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--blue) 45%, transparent);
+.tl-dot.user,
+.tl-row[data-kind='user'] .tl-dot {
+  background: var(--blue);
 }
 
-.tl-mark.thinking {
-  color: var(--violet);
-  box-shadow: inset 0 0 0 1px var(--violet-line);
+.tl-dot.thinking {
+  background: var(--violet);
 }
 
-.tl-mark.tool {
-  color: var(--acc);
-  box-shadow: inset 0 0 0 1px var(--acc-line);
+.tl-dot.tool {
+  background: var(--acc);
 }
 
-.tl-row[data-kind='system'] .tl-mark {
-  border-radius: 7px;
-  color: var(--fg-3);
+.tl-row[data-kind='system'] .tl-dot {
+  background: var(--fg-3);
 }
 
-.tl-row[data-kind='system'] .tl-mark.error {
-  color: var(--red);
-  box-shadow: inset 0 0 0 1px var(--red-line);
+.tl-row[data-kind='system'] .tl-dot.error,
+.tl-dot.interrupted,
+.tl-dot.cut {
+  background: var(--red);
 }
 
-.tl-row[data-kind='system'] .tl-mark.compaction {
-  color: var(--violet);
-  box-shadow: inset 0 0 0 1px var(--violet-line);
+.tl-row[data-kind='system'] .tl-dot.compaction {
+  background: var(--violet);
 }
 
-.tl-row.is-live .tl-mark {
-  color: var(--amber);
-  box-shadow: inset 0 0 0 1px var(--amber-line);
+.tl-dot.injection {
+  background: var(--violet);
 }
 
-.tl-row.is-live .tl-mark::after {
+/* The step under way is the only one that moves. */
+.tl-row.is-live .tl-dot {
+  background: var(--amber);
+}
+
+.tl-row.is-live .tl-dot::after {
   content: '';
   position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  color: var(--amber);
+  inset: -4px;
+  border-radius: var(--pill);
+  box-shadow: 0 0 0 1px var(--amber);
   animation: pulse-ring 1.5s ease-out infinite;
+}
+
+/* What sits between two events: a day, or a stretch of nothing. */
+.tl-gap {
+  padding: var(--sp-1) 0;
+}
+
+.tl-gap > .tl-body > span {
+  display: block;
+  color: var(--fg-4);
+  font-size: var(--fs-2);
+  letter-spacing: var(--track-label);
+}
+
+.tl-gap.silence > .tl-body > span {
+  font-family: var(--mono);
+  letter-spacing: 0;
 }
 
 .tl-body {
@@ -188,15 +215,24 @@
   min-width: 0;
 }
 
+/* The operator's line sits on the left like every other one (§8.2): a bubble pushed to the
+   right took the width of the column away from the text and read as a chat app. */
 .tl-row[data-kind='user'] .tl-body {
-  justify-self: end;
-  max-width: 78%;
+  justify-self: stretch;
+  max-width: none;
 }
 
-.tl-row[data-kind='system'] .tl-body {
-  justify-self: center;
-  max-width: 92%;
+/* Whose line it is, said once above the message rather than by the colour of a box. */
+.tl-who {
+  display: block;
+  margin-bottom: var(--sp-1);
+  color: var(--blue);
+  font-size: var(--fs-2);
+  letter-spacing: var(--track-label);
 }
+
+/* A notice sits on the left like every other row (§8.8). Centred, it read as a toast floating
+   over the thread rather than as a row of it — and the dot of the rail lost its neighbour. */
 
 .tl-more,
 .tl-retry {
@@ -212,14 +248,11 @@
 
 .user-msg {
   position: relative;
-  padding: 10px 14px;
-  border-radius: var(--r-14) var(--r-14) 4px var(--r-14);
-  /* The operator's words carry their blue, faintly: whose line it is reads at a glance. */
-  background: color-mix(in oklab, var(--blue) 7%, var(--bg-3));
-  border: 1px solid color-mix(in oklab, var(--blue) 20%, var(--line-2));
-  box-shadow: var(--shadow-1);
-  font-size: 14px;
+  padding: 0 var(--sp-3);
+  font-size: var(--fs-4);
   line-height: 1.6;
+  /* A 2px blue bar on the left, the way the injection's own bar says whose it is. */
+  border-left: 2px solid var(--blue);
 }
 
 /* The operator's words are Markdown like the model's: a code block pasted in a message
@@ -241,7 +274,7 @@
 }
 
 .user-msg.ghost {
-  padding-right: 36px;
+  padding-right: var(--sp-6);
   border-style: dashed;
   border-color: var(--amber-line);
   background: var(--amber-soft);
@@ -254,11 +287,11 @@
   position: absolute;
   top: -9px;
   left: 10px;
-  padding: 0 6px;
-  border-radius: 4px;
+  padding: 0 var(--sp-1);
+  border-radius: var(--r-6);
   background: var(--bg-0);
   color: var(--amber);
-  font-size: 10px;
+  font-size: var(--fs-1);
   font-weight: 600;
   letter-spacing: 0.06em;
   line-height: 1.6;
@@ -275,7 +308,7 @@
   height: 22px;
   border-radius: var(--r-6);
   color: var(--fg-3);
-  font-size: 15px;
+  font-size: var(--fs-4);
   line-height: 1;
 }
 
@@ -290,22 +323,57 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--sp-2);
 }
 
+/* What a step cost (§8.4): the figures on hover, the two things that cost money or cut the
+   answer short always. A step is its text, and figures on every step are a wall nobody reads. */
 .step-meta {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
-  gap: 12px;
+  gap: var(--sp-2);
+  min-height: var(--h-row);
   font: 11px var(--mono);
   color: var(--fg-4);
   font-variant-numeric: tabular-nums;
 }
 
-/* The prefix cache shrank on this step: the model re-read what it had already read. */
-.step-meta.cache-lost {
+.step-meta-hint {
+  display: flex;
+  gap: var(--sp-3);
+  opacity: 0;
+  transition: opacity var(--t-1) var(--ease);
+}
+
+.step:hover .step-meta-hint,
+.step:focus-within .step-meta-hint {
+  opacity: 1;
+}
+
+/* A chip is a claim about money or about a cut answer, so it does not wait for a hover. */
+.step-meta .chip {
+  height: 20px;
+  font-size: var(--fs-1);
+}
+
+.step-meta .chip.bad {
+  border-color: var(--red-line);
+  background: var(--red-soft);
   color: var(--red);
-  font-weight: 600;
+}
+
+.step-meta .chip.warn {
+  border-color: var(--amber-line);
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+/* A phone has no hover, so §8.4 puts the figures in the step's menu instead. */
+@media (max-width: 700px) {
+  .step-meta {
+    display: none;
+  }
 }
 
 .step-copy {
@@ -328,12 +396,12 @@
 .thinking-head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   width: 100%;
   min-height: 28px;
-  padding: 2px 6px 2px 0;
+  padding: var(--sp-0) var(--sp-1) var(--sp-0) 0;
   color: var(--fg-2);
-  font-size: 12.5px;
+  font-size: var(--fs-2);
   text-align: left;
   border-radius: var(--r-6);
   transition: background var(--t-1) var(--ease);
@@ -378,11 +446,11 @@
 
 .thinking-body {
   position: relative;
-  margin: 2px 0 6px;
-  padding: 2px 0 2px 14px;
+  margin: var(--sp-0) 0 var(--sp-1);
+  padding: var(--sp-0) 0 var(--sp-0) var(--sp-3);
   color: var(--fg-2);
   font-style: italic;
-  font-size: 13.5px;
+  font-size: var(--fs-3);
   line-height: 1.65;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -421,7 +489,7 @@
 
 .dots {
   display: inline-flex;
-  gap: 3px;
+  gap: var(--sp-1);
   color: var(--violet);
 }
 
@@ -483,15 +551,17 @@
     var(--shadow-1);
 }
 
+/* One 28px line (§8.5): the name, what it was about, and how it ended. */
 .tool-head {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: var(--sp-2);
   width: 100%;
-  min-height: 34px;
-  padding: 5px 8px 5px 12px;
+  min-height: var(--h-row);
+  padding: 0 var(--sp-2) 0 var(--sp-3);
   text-align: left;
-  font: 12px var(--mono);
+  font-family: var(--mono);
+  font-size: var(--fs-2);
   color: var(--fg-1);
   transition: background var(--t-1) var(--ease);
 }
@@ -521,7 +591,7 @@
 .tool-state {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--sp-1);
   color: var(--fg-3);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -559,8 +629,8 @@
 
 .tool-body {
   display: grid;
-  gap: 12px;
-  padding: 10px 14px 12px;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3) var(--sp-3);
   border-top: 1px solid var(--line-1);
 }
 
@@ -568,9 +638,9 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 4px;
+  margin-bottom: var(--sp-1);
   color: var(--fg-4);
-  font-size: 10.5px;
+  font-size: var(--fs-1);
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -591,6 +661,175 @@
   color: var(--red);
 }
 
+/* ---- what a finished turn's steps add up to (§8.7) ----------------------------------------- */
+
+/* One line where four steps were. It is a row of the timeline, not a card: the steps were rows,
+   and the row that replaces them keeps their place, their time and their dot. */
+.turn-steps {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  min-height: var(--h-row);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg-3);
+  font-family: var(--mono);
+  font-size: var(--fs-2);
+  text-align: left;
+  cursor: pointer;
+}
+
+.turn-steps:hover {
+  color: var(--fg-1);
+}
+
+.turn-steps .chev {
+  transition: transform var(--t-1) var(--ease);
+}
+
+.turn-steps .chev.open {
+  transform: rotate(90deg);
+}
+
+.turn-steps-list {
+  display: grid;
+  gap: var(--sp-1);
+  margin: 0;
+  padding: 0 0 var(--sp-2);
+  list-style: none;
+}
+
+.turn-steps-list li {
+  display: flex;
+  gap: var(--sp-2);
+  font-family: var(--mono);
+  font-size: var(--fs-1);
+  color: var(--fg-3);
+}
+
+.turn-steps-time {
+  flex: none;
+  color: var(--fg-4);
+}
+
+.turn-steps-what {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- a run of calls (§8.6) ------------------------------------------------------------------ */
+
+/* The run is a card like any other, and its cards are the body: same shell, same 28px line, so a
+   reader who has learned one has learned the other. */
+.tool.run > .tool-body {
+  display: grid;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-2) var(--sp-2);
+}
+
+.tool.run .tool {
+  border: 0;
+  box-shadow: none;
+  background: none;
+}
+
+/* ---- what an expanded call shows (§8.5) --------------------------------------------------- */
+
+/* A block of lines: the name of what it is, how long it is, twelve lines and a link for the
+   rest. The script and the output are the two blocks a call has, so both are this. */
+.fold {
+  display: grid;
+  gap: var(--sp-1);
+}
+
+.fold-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  color: var(--fg-4);
+  font-family: var(--mono);
+  font-size: var(--fs-1);
+}
+
+/* Lowercase and beside the count: the spec's `bash ── 34 lines` reads as one caption, and a
+   kicker in caps would say "this is a label" about a language name. */
+.fold-title {
+  font-weight: 600;
+}
+
+.fold-meta {
+  margin-left: 0;
+}
+
+.fold-pre {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--line-1);
+  border-radius: var(--r-6);
+  background: var(--bg-1);
+  color: var(--fg-1);
+  font: 12px/1.6 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* A script scrolls sideways instead of wrapping: a line broken inside `$(…)` reads as two
+   commands, and on a phone that is every line. The block has its own scroll, so the page does
+   not (§17.9). Output still wraps — it is prose the operator reads, not code. */
+.fold-pre.code {
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+.fold-pre.error {
+  color: var(--red);
+}
+
+.fold-more {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg-4);
+  font-family: var(--mono);
+  font-size: var(--fs-1);
+  cursor: pointer;
+}
+
+.fold-more:hover {
+  color: var(--acc);
+}
+
+/* The arguments that are not a script: one row each, so `path` is scannable down the column. */
+.args {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--mono);
+  font-size: var(--fs-2);
+}
+
+.args th {
+  width: 30%;
+  padding: var(--sp-1) var(--sp-2) var(--sp-1) 0;
+  color: var(--fg-4);
+  font-weight: 400;
+  text-align: left;
+  vertical-align: top;
+}
+
+.args td {
+  padding: var(--sp-1) 0;
+  color: var(--fg-1);
+  overflow-wrap: anywhere;
+}
+
 .j-key {
   color: var(--acc);
 }
@@ -606,51 +845,101 @@
 
 /* ---- service notices ---------------------------------------------------------------- */
 
+/* A notice of the run (§8.8), on the left like every other row: a centred pill reads as a
+   toast, and a failure the operator has to act on is not a toast. */
 .notice {
+  display: grid;
+  gap: var(--sp-1);
+  padding: var(--sp-1) 0;
+  font-size: var(--fs-2);
+}
+
+.notice-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.notice-what {
+  color: var(--fg-2);
+}
+
+.notice.error .notice-what {
+  color: var(--red);
+}
+
+/* How many times, and over what stretch. `×3 · 08:59–09:00` says a provider is down; three
+   identical rows say nothing. */
+.notice-runs {
+  color: var(--fg-4);
+  font-family: var(--mono);
+  font-size: var(--fs-1);
+}
+
+.notice-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 5px 12px 5px 10px;
-  border-radius: var(--pill);
-  border: 1px solid var(--line-2);
-  background: var(--bg-2);
-  color: var(--fg-2);
-  font-size: 12.5px;
-  text-align: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
 }
 
-.notice.error {
-  color: var(--red);
-  border-color: var(--red-line);
-  background: var(--red-soft);
+/* The server's own words: a link, not a block, until the operator asks for them. */
+.notice-more {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg-4);
+  font-family: var(--mono);
+  font-size: var(--fs-1);
+  cursor: pointer;
 }
 
-.notice.compaction {
+.notice-more:hover {
+  color: var(--acc);
+}
+
+.notice-raw {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--line-1);
+  border-radius: var(--r-6);
+  background: var(--bg-1);
+  color: var(--fg-3);
+  font: 12px/1.6 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.notice.compaction .notice-what {
   color: var(--violet);
-  border-color: var(--violet-line);
-  background: var(--violet-soft);
 }
 
-.notice.stopped,
-.notice.interrupted {
+.notice.stopped .notice-what,
+.notice.interrupted .notice-what,
+.notice.cut .notice-what {
   color: var(--amber);
-  border-color: var(--amber-line);
-  background: var(--amber-soft);
 }
 
 .working {
-  padding: 4px 0;
+  padding: var(--sp-1) 0;
   color: var(--fg-2);
-  font-size: 13.5px;
+  font-size: var(--fs-3);
 }
 
 /* A row of no height between the transcript and what follows it: the button hangs off its
    bottom edge, above the composer however tall the composer has grown. */
+/* The pill takes its own room above the composer instead of floating over the last row (§8.9):
+   `↓ 3 new messages` is worth reading, and a pill over the text it counts is worth nothing. */
 .jump-slot {
   position: relative;
   height: 0;
   z-index: 2;
   pointer-events: none;
+}
+
+.jump-slot:has(.jump) {
+  height: 40px;
 }
 
 .jump {
@@ -661,14 +950,14 @@
   transform: translateX(-50%);
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--sp-1);
   height: 28px;
-  padding: 0 12px;
+  padding: 0 var(--sp-3);
   border-radius: var(--pill);
   background: var(--bg-5);
   border: 1px solid var(--line-3);
   color: var(--fg-0);
-  font-size: 12.5px;
+  font-size: var(--fs-2);
   box-shadow: var(--shadow-2);
   animation: rise 0.15s var(--ease-out);
 }
@@ -679,13 +968,13 @@
 .digest-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--sp-1);
   height: 18px;
-  padding: 0 7px;
+  padding: 0 var(--sp-2);
   border-radius: var(--pill);
   background: var(--violet-soft);
   color: var(--violet);
-  font-size: 11px;
+  font-size: var(--fs-1);
   white-space: nowrap;
 }
 
@@ -706,7 +995,7 @@
   min-width: 9ch;
 }
 
-@media (max-width: 600px) {
+@media (max-width: 700px) {
   .status-rate {
     display: none;
   }
@@ -717,19 +1006,19 @@
 }
 
 .digest-note {
-  margin: 0 0 12px;
+  margin: 0 0 var(--sp-3);
   color: var(--fg-2);
-  font-size: 13.5px;
+  font-size: var(--fs-3);
   line-height: 1.55;
 }
 
 .digest-text {
-  padding: 14px 16px;
+  padding: var(--sp-3) var(--sp-4);
   border-radius: var(--r-10);
   border: 1px solid var(--line-2);
   background: var(--bg-1);
   color: var(--fg-1);
-  font-size: 13.5px;
+  font-size: var(--fs-3);
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -741,7 +1030,7 @@
 
 .setup-pop {
   width: 320px;
-  padding: 12px;
+  padding: var(--sp-3);
 }
 
 .ctx-ring {
@@ -773,7 +1062,7 @@
 .ctx-head {
   display: flex;
   justify-content: space-between;
-  font-size: 12.5px;
+  font-size: var(--fs-2);
   font-weight: 600;
   color: var(--fg-1);
 }
@@ -785,7 +1074,7 @@
 
 .ctx-bar {
   height: 4px;
-  margin: 6px 0 12px;
+  margin: var(--sp-1) 0 var(--sp-3);
   border-radius: 2px;
   background: var(--bg-5);
   overflow: hidden;
@@ -803,15 +1092,15 @@
   margin: 0;
   padding: 0;
   display: grid;
-  gap: 7px;
+  gap: var(--sp-2);
 }
 
 .ctx-parts li {
   display: grid;
   grid-template-columns: 116px minmax(0, 1fr) 44px;
   align-items: center;
-  gap: 8px;
-  font-size: 12px;
+  gap: var(--sp-2);
+  font-size: var(--fs-2);
   color: var(--fg-2);
 }
 
@@ -836,26 +1125,26 @@
 .ctx-part-note {
   grid-column: 1 / -1;
   margin-top: -4px;
-  font-size: 11px;
+  font-size: var(--fs-1);
   color: var(--fg-4);
 }
 
 .ctx-fold {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-top: 10px;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
 }
 
 .ctx-fold-note {
-  font-size: 11.5px;
+  font-size: var(--fs-2);
   line-height: 1.4;
   color: var(--fg-4);
 }
 
 .ctx-foot {
-  margin: 12px 0 0;
-  font-size: 11.5px;
+  margin: var(--sp-3) 0 0;
+  font-size: var(--fs-2);
   line-height: 1.5;
   color: var(--fg-3);
 }
@@ -864,17 +1153,17 @@
 .question-card {
   width: calc(100% - 32px);
   max-width: var(--content);
-  margin: 0 auto 10px;
-  padding: 13px 16px;
+  margin: 0 auto var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
   border: 1px solid var(--amber-line);
-  border-radius: var(--r-14);
+  border-radius: var(--r-8);
   background: var(--amber-soft);
 }
 
 .question-kicker {
-  margin-bottom: 5px;
+  margin-bottom: var(--sp-1);
   color: var(--amber);
-  font-size: 11px;
+  font-size: var(--fs-1);
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -882,29 +1171,29 @@
 
 .question-text {
   color: var(--fg-0);
-  font-size: 14px;
+  font-size: var(--fs-4);
   line-height: 1.5;
   white-space: pre-wrap;
 }
 
 /* The question as the timeline remembers it: a record above, the answer surface below. */
 .question-record {
-  padding: 2px 0 4px;
+  padding: var(--sp-0) 0 var(--sp-1);
 }
 
 .question-choices {
   display: grid;
-  gap: 5px;
-  margin: 10px 0 0;
+  gap: var(--sp-1);
+  margin: var(--sp-2) 0 0;
   padding: 0;
   list-style: none;
 }
 
 .question-choices li {
-  padding-left: 14px;
+  padding-left: var(--sp-3);
   position: relative;
   color: var(--fg-1);
-  font-size: 13px;
+  font-size: var(--fs-3);
   line-height: 1.45;
 }
 
@@ -922,8 +1211,8 @@
 .question-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 12px;
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
 }
 
 /* ---- the queue: the operator's own words, waiting to be said ------------------------ */
@@ -934,25 +1223,25 @@
   width: 100%;
   max-width: var(--content);
   margin: 0 auto;
-  padding: 0 29px 7px;
+  padding: 0 var(--sp-6) var(--sp-2);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--sp-1);
 }
 
 .queue-head {
   display: inline-flex;
   align-self: flex-start;
   align-items: center;
-  gap: 4px;
-  margin-left: 3px;
-  padding: 2px 9px 2px 5px;
+  gap: var(--sp-1);
+  margin-left: var(--sp-1);
+  padding: var(--sp-0) var(--sp-2) var(--sp-0) var(--sp-1);
   border: 1px solid var(--line-1);
   border-radius: var(--pill);
   background: none;
   color: var(--fg-3);
   font: inherit;
-  font-size: 11px;
+  font-size: var(--fs-1);
   letter-spacing: 0.02em;
   cursor: pointer;
   transition:
@@ -977,11 +1266,11 @@
 .queue-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--sp-1);
   max-height: 11rem;
   overflow-y: auto;
   margin: 0;
-  padding: 1px 0 0;
+  padding: var(--sp-0) 0 0;
   list-style: none;
 }
 
@@ -992,14 +1281,14 @@
 .queue-item {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
+  gap: var(--sp-2);
   /* A message, not a form field: it hugs a readable measure instead of spanning the
      page, so a queue of them still reads as things someone typed. */
   width: fit-content;
   max-width: min(64ch, 100%);
-  padding: 8px 10px 8px 12px;
+  padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3);
   border: 1px solid color-mix(in oklab, var(--blue) 13%, var(--line-1));
-  border-radius: 4px var(--r-14) var(--r-14) var(--r-14);
+  border-radius: var(--r-6) var(--r-8) var(--r-8) var(--r-8);
   background: color-mix(in oklab, var(--blue) 4%, var(--bg-2));
   /* the state is a bar inset in the left edge, the way a tool card says its state:
      no extra column, nothing shifts as the state changes */
@@ -1065,13 +1354,13 @@
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--sp-1);
   min-width: 0;
 }
 
 .queue-text {
   color: var(--fg-0);
-  font-size: 14px;
+  font-size: var(--fs-4);
   line-height: 1.5;
   overflow-wrap: break-word;
 }
@@ -1084,20 +1373,20 @@
 .queue-files {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: var(--sp-1);
 }
 
 .queue-tag,
 .queue-file {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: var(--sp-1);
   max-width: 100%;
-  padding: 1px 7px;
+  padding: var(--sp-0) var(--sp-2);
   border: 1px solid var(--line-2);
   border-radius: var(--pill);
   color: var(--fg-3);
-  font-size: 11px;
+  font-size: var(--fs-1);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1120,7 +1409,7 @@
 .queue-actions {
   display: flex;
   flex: none;
-  gap: 2px;
+  gap: var(--sp-0);
   opacity: 0;
   transition: opacity var(--t-1) var(--ease);
 }
@@ -1144,24 +1433,32 @@
   }
 }
 
-@media (max-width: 860px) {
+@media (max-width: 700px) {
   .queue-card {
-    padding-inline: 13px;
+    padding-inline: var(--sp-3);
   }
 }
 
 /* ---- composer ----------------------------------------------------------------------- */
 
 .composer {
-  padding: 8px 28px calc(18px + env(safe-area-inset-bottom));
+  /* §17.3 counts the bars, not the air around them: 40 + 44 + 24. The padding is trimmed to the
+     grid so the whole bottom region stays close to that. */
+  padding: var(--sp-1) var(--sp-5);
   background: linear-gradient(to top, var(--bg-0) 72%, transparent);
   flex: none;
 }
 
 .composer-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  /* One row of message and controls, 44px, and a second line of text when the message is long. */
+  min-height: var(--h-row-touch);
+  gap: var(--sp-1);
   max-width: var(--content);
   margin: 0 auto;
-  border-radius: var(--r-18);
+  border-radius: var(--r-10);
   background: var(--bg-2);
   border: 1px solid var(--line-2);
   box-shadow: var(--shadow-2);
@@ -1179,18 +1476,22 @@
 
 .composer-box textarea {
   display: block;
-  width: 100%;
-  min-height: 26px;
+  /* The message and its controls share one 44px row (§7): the text takes what is left. */
+  flex: 1;
+  min-width: 0;
+  /* One line of 20px in a 44px box with the bar's padding under it. */
+  min-height: 20px;
   max-height: 40dvh;
   field-sizing: content;
   resize: none;
   border: 0;
   outline: 0;
   background: none;
-  padding: 14px 16px 6px;
+  align-self: center;
+  padding: 0 var(--sp-1) 0 var(--sp-4);
   color: var(--fg-0);
-  font-size: 15px;
-  line-height: 1.55;
+  font-size: var(--fs-4);
+  line-height: 20px;
 }
 
 .composer-box textarea::placeholder {
@@ -1200,15 +1501,14 @@
 .composer-bar {
   display: flex;
   align-items: center;
-  flex-wrap: nowrap;
-  gap: 8px;
-  min-height: 40px;
-  padding: 4px 8px 8px 10px;
+  flex: none;
+  gap: var(--sp-1);
+  /* The controls sit on the text's own line, at its foot: the box is 44 until the message
+     grows past one line. */
+  align-self: center;
+  padding: 0 var(--sp-2) 0 0;
 }
 
-/* Every control of the bar is 26 tall and centred on the same line: the attach
-   button, the chips, the schedule button. Only the send button is bigger — it is
-   the action, not one more chip. */
 .composer-bar .icon-btn {
   width: 26px;
   height: 26px;
@@ -1216,39 +1516,19 @@
   min-height: 26px;
 }
 
-.composer-left,
-.composer-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  flex: none;
-  margin-left: auto;
-}
-
-.composer-left {
-  flex: 1;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.composer-left::-webkit-scrollbar {
-  display: none;
-}
-
 .composer-chip {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--sp-1);
   flex: none;
   max-width: 220px;
   height: 28px;
-  padding: 0 10px;
+  padding: 0 var(--sp-2);
   border-radius: var(--pill);
   border: 1px solid var(--line-2);
   background: var(--bg-3);
   color: var(--fg-2);
-  font-size: 12.5px;
+  font-size: var(--fs-2);
   font-weight: 500;
   white-space: nowrap;
 }
@@ -1272,26 +1552,26 @@
 .composer-hints {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  margin-right: 6px;
+  gap: var(--sp-1);
+  margin-right: var(--sp-1);
   color: var(--fg-4);
-  font-size: 11.5px;
+  font-size: var(--fs-2);
 }
 
 .composer-hints kbd {
   height: 16px;
   min-width: 16px;
-  padding: 0 4px;
-  font-size: 10px;
+  padding: 0 var(--sp-1);
+  font-size: var(--fs-1);
 }
 
 .send {
   display: grid;
   place-items: center;
-  width: 34px;
-  height: 34px;
+  width: 28px;
+  height: 28px;
   flex: none;
-  border-radius: var(--r-10);
+  border-radius: var(--r-8);
   background: var(--acc);
   color: var(--acc-ink);
   transition:
@@ -1328,10 +1608,10 @@
 .thread-start {
   display: grid;
   justify-items: center;
-  gap: 12px;
+  gap: var(--sp-3);
   max-width: 600px;
   margin: 9vh auto 0;
-  padding: 24px;
+  padding: var(--sp-5);
   text-align: center;
   animation: rise 0.3s var(--ease-out) both;
 }
@@ -1341,15 +1621,15 @@
   place-items: center;
   width: 44px;
   height: 44px;
-  border-radius: 14px;
+  border-radius: var(--r-8);
   background: var(--acc-soft);
   box-shadow: inset 0 0 0 1px var(--acc-line);
   color: var(--acc);
 }
 
 .thread-start h1 {
-  margin: 4px 0 0;
-  font-size: 24px;
+  margin: var(--sp-1) 0 0;
+  font-size: var(--fs-7);
   font-weight: 600;
   letter-spacing: -0.02em;
 }
@@ -1358,24 +1638,24 @@
   margin: 0;
   max-width: 46ch;
   color: var(--fg-2);
-  font-size: 14px;
+  font-size: var(--fs-4);
   line-height: 1.6;
 }
 
 .starters {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 10px;
+  gap: var(--sp-2);
   width: 100%;
-  margin-top: 10px;
+  margin-top: var(--sp-2);
   text-align: left;
 }
 
 .starter {
   display: grid;
   align-content: start;
-  gap: 6px;
-  padding: 12px 12px 13px;
+  gap: var(--sp-1);
+  padding: var(--sp-3) var(--sp-3) var(--sp-3);
   border-radius: var(--r-10);
   border: 1px solid var(--line-2);
   background: var(--bg-2);
@@ -1394,21 +1674,21 @@
 
 .starter-title {
   color: var(--acc);
-  font-size: 12px;
+  font-size: var(--fs-2);
   font-weight: 600;
 }
 
 .starter-text {
   color: var(--fg-2);
-  font-size: 12.5px;
+  font-size: var(--fs-2);
   line-height: 1.5;
 }
 
-@media (max-width: 860px) {
+@media (max-width: 700px) {
   .timeline {
     grid-template-columns: 0 24px minmax(0, 1fr);
-    padding: 18px 14px 20px;
-    row-gap: 18px;
+    padding: var(--sp-4) var(--sp-3) var(--sp-5);
+    row-gap: var(--sp-4);
   }
 
   .timeline::before {
@@ -1428,7 +1708,7 @@
   }
 
   .composer {
-    padding: 6px 12px calc(12px + env(safe-area-inset-bottom));
+    padding: var(--sp-1) var(--sp-3) calc(var(--sp-3) + env(safe-area-inset-bottom));
   }
 
   .starters {
@@ -1436,27 +1716,11 @@
   }
 }
 
-/* Below a phone's width the call's arguments share their row with the duration and the
-   state and get about sixty pixels left — unreadable. They take a line of their own. */
-@media (max-width: 600px) {
-  /* A phone has no room for the attach button, three chips, the context readout and the
-     send button on one line. The context readout goes (every answer still shows its token
-     count); the chips scroll inside their group, the send button stays in place. */
+@media (max-width: 700px) {
+  /* A phone has no room for the attach button, the chips and the send button on one line. The
+     send button stays in place; the rest scrolls inside their group. */
   .composer-right .menu:has(.num) {
     display: none;
-  }
-  .tool-head {
-    flex-wrap: wrap;
-    row-gap: 2px;
-  }
-
-  .tool-hint {
-    flex: 1 1 100%;
-    order: 9;
-  }
-
-  .tool-state {
-    margin-left: auto;
   }
 }
 
@@ -1466,8 +1730,10 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  padding: 0 2px 10px;
+  gap: var(--sp-2);
+  /* Its own row above the message, not a chip among the controls. */
+  flex: 1 0 100%;
+  padding: var(--sp-2) var(--sp-4) 0;
 }
 
 .pending {
@@ -1495,7 +1761,7 @@
   display: flex;
   align-items: center;
   min-width: 0;
-  padding: 0 10px;
+  padding: 0 var(--sp-2);
   font: 500 11px/1.3 var(--mono);
   color: var(--fg-2);
   overflow: hidden;
@@ -1518,14 +1784,14 @@
 
 .pending-note {
   color: var(--fg-3);
-  font-size: 12px;
+  font-size: var(--fs-2);
 }
 
 .msg-attachments {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
+  gap: var(--sp-1);
+  margin-top: var(--sp-2);
 }
 
 /* An attached file the page cannot picture: the name, in a chip that matches the
@@ -1534,7 +1800,7 @@
   display: inline-flex;
   align-items: center;
   max-width: 160px;
-  padding: 6px 8px;
+  padding: var(--sp-1) var(--sp-2);
   border: 1px solid var(--line-2);
   border-radius: var(--r-8);
   background: var(--bg-3);
@@ -1577,4 +1843,193 @@
   color: var(--blue);
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+/* ---- the status line under the composer (§7) --------------------------------------------- */
+
+/* One line of values, 24px: what the thread costs and who it asks. It sits under the box rather
+   than inside it — the box is the message, and a value does not belong in the message. */
+.statusline {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  max-width: var(--content);
+  min-height: var(--h-status);
+  margin: var(--sp-1) auto 0;
+  padding: 0 var(--sp-2);
+  overflow-x: auto;
+  scrollbar-width: none;
+  color: var(--fg-3);
+  font-size: var(--fs-2);
+}
+
+.statusline::-webkit-scrollbar {
+  display: none;
+}
+
+/* A segment is a value with its own hover, whether it opens something or only explains. */
+.sl-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex: none;
+  padding: 0 var(--sp-1);
+  border-radius: var(--r-6);
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+}
+
+.sl-seg .chev {
+  color: var(--fg-4);
+}
+
+button.sl-seg:hover,
+.menu[open] > summary .sl-seg,
+.menu-trigger:hover .sl-seg {
+  background: var(--bg-3);
+  color: var(--fg-1);
+}
+
+/* The dot is the server's health, and the only red on a healthy line is a refusal. */
+.sl-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: var(--pill);
+  background: var(--fg-4);
+}
+
+.sl-dot[data-health='ok'] {
+  background: var(--mint);
+}
+
+.sl-dot[data-health='failed'] {
+  background: var(--amber);
+}
+
+.sl-dot[data-health='refused'] {
+  background: var(--red);
+}
+
+.sl-why {
+  color: inherit;
+}
+
+.sl-seg.bad {
+  color: var(--red);
+}
+
+/* The delivery control is the one that acts on the next message, so it sits apart from the
+   values that only report. */
+.statusline > :last-child:not(:first-child) {
+  margin-left: auto;
+}
+
+/* The four parts of the window, in the order the prompt is built from. */
+.sl-ctx {
+  display: inline-flex;
+  gap: 1px;
+  width: 56px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: var(--pill);
+}
+
+.sl-ctx > span {
+  min-width: 1px;
+  background: var(--fg-4);
+}
+
+.sl-ctx[data-level='high'] > span {
+  background: var(--amber);
+}
+
+.sl-ctx[data-level='full'] > span {
+  background: var(--red);
+}
+
+/* ---- the height axis (§12): `short`, under 520px ------------------------------------------ */
+
+/* A phone in landscape, or an iPad with the on-screen keyboard up. The header gives up 4px and
+   the status line stops being a bar of its own: it moves into the composer, above the field,
+   where it costs one line of a block that is already there. */
+@media (max-height: 519px) {
+  .topbar {
+    min-height: var(--h-header-short);
+  }
+
+  .statusline {
+    border-top: 0;
+    padding-block: 0;
+    min-height: var(--h-status);
+  }
+
+  /* §11: with the keyboard up in landscape there is no room for a bar whose only job is to say
+     where to go — the reader is writing, not choosing. */
+  .tabbar {
+    display: none;
+  }
+
+  .app {
+    grid-template-rows: minmax(0, 1fr);
+  }
+}
+
+/* ---- the minimap (§14, §8.9) --------------------------------------------------------- */
+
+/* The wrapper grows with the timeline, so a mark's `top` in percent means where in the thread the
+   turn was. Pinned to the scroller's edge instead, the same percentage would mean where in the
+   *viewport* — and in a 200-block thread every mark would land within the first screen. */
+.tl-wrap {
+  position: relative;
+}
+
+/* 6px at the right edge, one mark per turn. Only where there is room for a column beside the
+   timeline: on a phone the map would sit over the text it is meant to summarise. */
+.minimap {
+  display: none;
+}
+
+@media (min-width: 1100px) {
+  .minimap {
+    position: absolute;
+    inset: 0 6px 0 auto;
+    display: block;
+    width: 6px;
+  }
+}
+
+.minimap-mark {
+  position: absolute;
+  right: 0;
+  width: 6px;
+  height: 6px;
+  margin-top: -3px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--pill);
+  background: var(--fg-4);
+  cursor: pointer;
+}
+
+.minimap-mark.bad {
+  background: var(--red);
+}
+
+.minimap-mark.running {
+  background: var(--amber);
+}
+
+.minimap-mark.wait {
+  background: var(--violet);
+}
+
+/* A 6px dot is not a target; the touch rule grows the hit area without growing the mark. */
+@media (pointer: coarse) {
+  .minimap-mark::after {
+    content: '';
+    position: absolute;
+    inset: -8px;
+  }
 }

@@ -97,7 +97,7 @@ input[type='range']:disabled {
 
 .mono {
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--fs-2);
 }
 
 .num {
@@ -113,7 +113,7 @@ input[type='range']:disabled {
 }
 
 .small {
-  font-size: 12.5px;
+  font-size: var(--fs-2);
 }
 
 .ellipsis {
@@ -144,13 +144,13 @@ kbd {
   justify-content: center;
   min-width: 18px;
   height: 18px;
-  padding: 0 5px;
-  border-radius: 5px;
+  padding: 0 var(--sp-1);
+  border-radius: var(--r-6);
   border: 1px solid var(--line-2);
   border-bottom-width: 2px;
   background: var(--bg-3);
   color: var(--fg-2);
-  font-size: 10.5px;
+  font-size: var(--fs-1);
   line-height: 1;
 }
 
@@ -164,6 +164,13 @@ kbd {
   to {
     opacity: 1;
     transform: none;
+  }
+}
+
+/* A sheet rises from the bottom edge, so it comes from below and does not scale. */
+@keyframes sheet-up {
+  from {
+    transform: translateY(100%);
   }
 }
 
@@ -259,39 +266,40 @@ kbd {
   input,
   textarea,
   select {
-    font-size: 16px;
+    font-size: var(--fs-5);
   }
 
-  /* Fingers, not cursors: the controls a hand must hit get a real target, while
-     the look stays as compact as the screen allows. */
-  .icon-btn {
-    min-width: 32px;
-    min-height: 32px;
-  }
+  /* Fingers, not cursors (§12): a target of 44px, and the row stays as dense as it was. Growing
+     the boxes would have cost 16px of header per family and still left a 28px row short, so the
+     box is left alone and the hit area reaches past it.
 
-  .row-link {
-    height: 36px;
-  }
-
-  .menu-item {
-    min-height: 34px;
-  }
-
-  .send {
-    width: 36px;
-    height: 36px;
-  }
-
-  .tab {
-    min-height: 36px;
-  }
-
+     Where two of them sit side by side the extensions overlap, and the one later in the document
+     takes the seam. That is the half of the gap a thumb is already leaning into, so it is the
+     right half to lose — and it is why the extension is not simply larger. */
+  .icon-btn,
+  .icon-btn-s,
+  .row-link,
+  .menu-item,
+  .send,
+  .segmented > button,
   .tdock-tab {
-    height: 32px;
+    position: relative;
+  }
+
+  .icon-btn::after,
+  .icon-btn-s::after,
+  .row-link::after,
+  .menu-item::after,
+  .send::after,
+  .segmented > button::after,
+  .tdock-tab::after {
+    content: '';
+    position: absolute;
+    inset: -8px;
   }
 
   .policy-cat-head {
-    padding: 10px 4px;
+    padding: var(--sp-2) var(--sp-1);
   }
 
   .policy-cat-more {

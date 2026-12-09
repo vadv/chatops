@@ -1,8 +1,8 @@
-// How the page looks, and whether this browser receives push notifications.
+// How the page looks on this browser. Notifications are their own section (§9.3): they are about
+// whether this device is told, not about how the page looks.
 
 import { PALETTE_OPTIONS, THEME_OPTIONS, setPalette, setThemeChoice, useTheme, type Palette } from '../../lib/theme';
 import { Field, Segmented } from '../ui';
-import { Notifications } from './Notifications';
 
 const NOTE: Record<Palette, string> = {
   graphite: 'Neutral greys, an indigo accent',
@@ -58,7 +58,6 @@ export function Appearance() {
           </div>
         </Field>
       </section>
-      <Notifications />
     </>
   );
 }

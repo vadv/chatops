@@ -4,7 +4,15 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Toasts } from '../Toasts';
+import { store, type State } from '../../lib/store';
 import { Composer } from './Composer';
+
+// A service with a server on it and one preselected: the composer refuses to send a thread that
+// has nowhere to ask, so a test that sends needs one.
+const withService = {
+  ...store.state,
+  providers: { default: 'deepseek', providers: [{ name: 'deepseek', model: 'deepseek-chat', key_hint: 'ab12' }] },
+} as State;
 
 type Call = [RequestInfo | URL, RequestInit | undefined];
 const calls = () => (fetch as unknown as { mock: { calls: Call[] } }).mock.calls;
@@ -12,6 +20,7 @@ const postsTo = (suffix: string) => calls().filter(([u, i]) => i?.method === 'PO
 
 beforeEach(() => {
   localStorage.setItem('chat.key', 'k');
+  store.state = withService;
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -51,7 +60,7 @@ describe('Composer with attachments', () => {
     await waitFor(() => expect(postsTo('/messages')).toHaveLength(1));
     expect(JSON.parse(String(postsTo('/messages')[0][1]?.body))).toEqual({ text: 'hold on', when: 'queue' });
     type('right now');
-    fireEvent.click(screen.getByRole('button', { name: 'When to deliver it' }));
+    fireEvent.click(screen.getByRole('button', { name: 'When this message enters' }));
     fireEvent.click(screen.getByRole('button', { name: /^Interrupt/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     await waitFor(() => expect(postsTo('/messages')).toHaveLength(2));

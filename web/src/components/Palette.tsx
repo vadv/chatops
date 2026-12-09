@@ -3,6 +3,7 @@
 import {
   Archive,
   ArchiveRestore,
+  Bell,
   Cpu,
   Download,
   Eye,
@@ -10,6 +11,7 @@ import {
   CalendarClock,
   Container,
   Folder,
+  HardDrive,
   Home,
   KeyRound,
   Link as LinkIcon,
@@ -39,14 +41,15 @@ import { cx } from '../lib/cx';
 import { fuzzy, pieces } from '../lib/fuzzy';
 import { PREF_THINKING } from '../lib/keys';
 import { prefs, usePref } from '../lib/prefs';
+import { wordsOf } from '../lib/searchWords';
 import { navigate, useRoute } from '../lib/router';
 import { allThreads, useStoreState, type State } from '../lib/store';
 import { openDock } from '../lib/terminals';
-import { openDocuments } from './hands/Documents';
+import { openRail } from '../lib/rail';
 import { openNewInjection } from './injections/Injections';
 import { runJob, toggleJob } from './injections/JobCard';
 
-type Group = 'Actions' | 'Threads' | 'Chats';
+type Group = 'Actions' | 'Threads' | 'Chats' | 'Settings';
 
 interface Item {
   id: string;
@@ -69,6 +72,8 @@ interface Hit {
 // ---- open/close ----------------------------------------------------------------------
 
 let open = false;
+/** What the opener had already typed: the rail's field and the palette are one search. */
+let seed = '';
 const listeners = new Set<() => void>();
 
 const emit = () => {
@@ -79,7 +84,8 @@ export const palette = {
   get open() {
     return open;
   },
-  show() {
+  show(asked = '') {
+    seed = asked;
     open = true;
     emit();
   },
@@ -165,10 +171,10 @@ function buildItems(state: State, path: string, showThinking: boolean): Item[] {
         id: 'files',
         group: 'Actions',
         label: 'Files of this chat',
-        hint: 'the workspace, in a panel beside the thread',
+        hint: 'the workspace, in the left column',
         keywords: 'files workspace tree documents memory scripts',
         icon: <Folder size={15} />,
-        run: () => openDocuments('files'),
+        run: () => openRail(thread.chat, 'files'),
         top: true,
       },
       {
@@ -177,7 +183,7 @@ function buildItems(state: State, path: string, showThinking: boolean): Item[] {
         label: 'Secrets of this chat',
         keywords: 'secrets keys env credentials',
         icon: <KeyRound size={15} />,
-        run: () => openDocuments('secrets'),
+        run: () => openRail(thread.chat, 'secrets'),
         top: true,
       },
       {
@@ -186,7 +192,7 @@ function buildItems(state: State, path: string, showThinking: boolean): Item[] {
         label: 'Containers of this chat',
         keywords: 'containers docker engine',
         icon: <Container size={15} />,
-        run: () => openDocuments('containers'),
+        run: () => openRail(thread.chat, 'containers'),
         top: true,
       },
       {
@@ -333,6 +339,117 @@ function buildItems(state: State, path: string, showThinking: boolean): Item[] {
   return items;
 }
 
+// ---- settings (§9.4) ---------------------------------------------------------------------
+
+function buildSettings(state: State, path: string): Item[] {
+  const [, page, id] = path.split('?')[0].split('/');
+  const thread = id && page === 't' ? state.threads[id] : undefined;
+  const chatId = page === 'c' ? id : thread?.chat;
+  const chat = chatId ? state.chats.find((c) => c.id === chatId) : undefined;
+
+  const out: Item[] = [
+    {
+      id: 'set-model',
+      keywords: wordsOf('set-model'),
+      group: 'Settings',
+      top: false,
+      label: 'Model server',
+      hint: `Admin › Models · ${state.providers?.providers.length ?? 0} saved`,
+      icon: <Cpu size={15} />,
+      run: () => navigate('/admin/model'),
+    },
+    {
+      id: 'set-prompts',
+      keywords: wordsOf('set-prompts'),
+      group: 'Settings',
+      top: false,
+      label: 'System prompts',
+      hint: `Admin › Prompts · ${state.prompts.length} saved`,
+      icon: <Sparkles size={15} />,
+      run: () => navigate('/admin/prompts'),
+    },
+    {
+      id: 'set-keys',
+      keywords: wordsOf('set-keys'),
+      group: 'Settings',
+      top: false,
+      label: 'Access keys',
+      hint: 'Admin › Keys',
+      icon: <KeyRound size={15} />,
+      run: () => navigate('/admin/keys'),
+    },
+    {
+      id: 'set-secrets',
+      keywords: wordsOf('set-secrets'),
+      group: 'Settings',
+      top: false,
+      label: 'Secrets',
+      hint: 'Admin › Secrets',
+      icon: <Sparkles size={15} />,
+      run: () => navigate('/admin/secrets'),
+    },
+    {
+      id: 'set-storage',
+      keywords: wordsOf('set-storage'),
+      group: 'Settings',
+      top: false,
+      label: 'Storage',
+      hint: 'Admin › Storage',
+      icon: <HardDrive size={15} />,
+      run: () => navigate('/admin/storage'),
+    },
+    {
+      id: 'set-notifications',
+      keywords: wordsOf('set-notifications'),
+      group: 'Settings',
+      top: false,
+      label: 'Notifications',
+      hint: 'Admin › Notifications · this browser',
+      icon: <Bell size={15} />,
+      run: () => navigate('/admin/notifications'),
+    },
+    {
+      id: 'set-appearance',
+      keywords: wordsOf('set-appearance'),
+      group: 'Settings',
+      top: false,
+      label: 'Appearance',
+      hint: 'Admin › Appearance · this browser',
+      icon: <Home size={15} />,
+      run: () => navigate('/admin/appearance'),
+    },
+  ];
+
+  // The chat's own settings only exist inside a chat, so they are offered only where they can be
+  // opened — otherwise the result leads somewhere with nothing to configure.
+  if (chat) {
+    out.unshift(
+      {
+        id: 'set-prompt',
+        keywords: wordsOf('set-prompt'),
+        group: 'Settings',
+        top: false,
+        label: 'Addition to the prompt',
+        hint: `${chat.title || 'Chat'} › Agent`,
+        icon: <Sparkles size={15} />,
+        run: () => navigate(`/c/${chat.id}?settings`),
+      },
+      {
+        id: 'set-mode',
+        keywords: wordsOf('set-mode'),
+        group: 'Settings',
+        top: false,
+        label: 'Mode and tools',
+        hint: `${chat.title || 'Chat'} › Mode and tools`,
+        icon: <Cpu size={15} />,
+        run: () => navigate(`/c/${chat.id}?settings`),
+      },
+    );
+  }
+
+  return out;
+}
+
 function search(items: Item[], query: string): Hit[] {
   const q = query.trim();
   if (!q) return items.filter((i) => i.top).map((item) => ({ item, score: 0, hits: [] }));
@@ -359,7 +476,7 @@ export function Palette() {
   const state = useStoreState();
   const route = useRoute();
   const [showThinking] = usePref(PREF_THINKING, true);
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(seed);
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -371,7 +488,10 @@ export function Palette() {
     requestAnimationFrame(() => inputRef.current?.focus());
   }, [isOpen]);
 
-  const items = useMemo(() => buildItems(state, route.path, showThinking), [state, route.path, showThinking]);
+  const items = useMemo(
+    () => [...buildItems(state, route.path, showThinking), ...buildSettings(state, route.path)],
+    [state, route.path, showThinking],
+  );
   const results = useMemo(() => search(items, query), [items, query]);
   useEffect(() => {
     setActive(0);

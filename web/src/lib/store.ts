@@ -238,6 +238,15 @@ export function threadsOf(state: State, chatId: string): ThreadMeta[] {
     .sort(byNewest);
 }
 
+/**
+ * The thread a chat opens on: the one the operator was last in, closed ones aside. A chat is a
+ * folder of sessions, so opening it should not mean choosing. Null when the chat has none.
+ */
+export function lastActiveThread(state: State, chatId: string): string | null {
+  const open = threadsOf(state, chatId).filter((t) => t.status !== 'closed');
+  return (open[0] ?? threadsOf(state, chatId)[0])?.id ?? null;
+}
+
 export function allThreads(threads: State['threads']): ThreadMeta[] {
   return Object.values(threads).sort(byNewest);
 }
