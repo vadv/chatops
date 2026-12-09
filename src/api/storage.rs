@@ -1,6 +1,6 @@
 //! What is costing disk: the trash and the files the operator dragged into chats.
 //!
-//! Nothing here deletes on its own: every route says what it will remove before it removes it.
+//! Deleting happens only when a route asks for it; the service never drops anything by itself.
 
 use std::sync::Arc;
 

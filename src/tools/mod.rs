@@ -1,6 +1,6 @@
 //! Tools the model can call. The registry is data — a name, a description, a JSON
-//! schema and an async function. Two today: the chat's persistent memory, and recall into the
-//! thread archive.
+//! schema and an async function. Three families today: the chat's persistent memory, recall into
+//! the thread archive, and folding the context.
 
 use std::{future::Future, sync::Arc, time::Duration};
 
