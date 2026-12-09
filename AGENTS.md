@@ -23,22 +23,14 @@ This has been broken before by re-rendering the transcript on every call. It is 
 6. **Budget relief is compaction only.** It moves the digest pointer (`digest_upto`) forward. No elide, no drop, no
    squeeze of anything already sent.
 7. **Masked at birth.** The entry is masked when written; `sweep()` is for the chat view.
-8. **Three logged rewrites exist**, and each keeps the prefix it did not touch byte-identical:
-   a version migration; a **mid-log hole** (a block with no entry while a later block has one —
-   the file is rendered anew in block order, `w` is not restarted); and the **tail placeholder**
-   written at load for an assistant whose calls are not all answered — found by shape, not by
-   the last block's position, because a crash between two results leaves the assistant short of
-   the tail — which is written *before* any notice appended after it. A legacy transcript with an
-   unpaired assistant in the middle is **reported, not repaired**: when the log already answers
-   its calls the load goes on and the file stays byte-identical, so the prefix the server holds
-   warm survives; the load refuses only when the log does not answer them, and the refusal names
-   the block on the thread's own page rather than leaving an empty one.
-
-   Repairing a mid-log gap by inserting placeholders would mean renumbering every later `seq`,
-   and `seq` is load-bearing three times over: it keys `artifacts.json` (`Manifest::items`),
-   names the artifact files (`results/{seq:08}.log`), and is printed inside the prompt itself
-   (`[r{seq} · tool · ok]`, `artifact_read("r{seq}")`). So it changes every later message and
-   costs the prefix it was meant to save. Do not "simplify" that refusal into a rewrite.
+8. **Three logged rewrites exist**, each keeping the prefix it did not touch byte-identical: a
+   version migration; a **mid-log hole** (the file is rendered anew in block order, `w` is not
+   restarted); and the **tail placeholder** for an assistant whose calls are not all answered,
+   found by shape rather than by the last block's position.
+9. **A mid-log unpaired assistant is reported, not repaired.** When the log already answers its
+   calls the load goes on and the file stays byte-identical; otherwise it refuses and names the
+   block. Inserting placeholders would renumber every later `seq`, and `seq` keys `artifacts.json`,
+   names the artifact files and is printed inside the prompt — so it costs the prefix it saves.
 
 ### Tests that hold the rule
 

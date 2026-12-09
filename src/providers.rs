@@ -1,14 +1,8 @@
 //! Where the models come from: one encrypted file, one entry per model server.
 //!
-//! Everything about models — endpoints, keys, windows, sampling — lives in a single file,
-//! `<data>/providers.age`, and the file is armored ciphertext from first byte to last. There is
-//! no plaintext form and no reader for one: a config that can be half-secret is a config where
-//! somebody has to keep remembering which of nine fields may be written in the open, and that
-//! bookkeeping is where credentials leak from.
-//!
-//! The consequence is that the admin UI is the only sane way in. Hand-editing a file you cannot
-//! read is not editing, so the checks below are strict and refuse rather than clamp: a silently
-//! corrected number looks like the operator's own choice.
+//! Endpoints, keys, windows and sampling all live in `<data>/providers.age`, armored
+//! ciphertext from first byte to last — there is no plaintext form and no reader for one.
+//! The admin UI is the way in, so the checks below refuse a bad value rather than clamp it.
 
 use crate::config::Secret;
 use crate::error::AppError;
@@ -196,9 +190,7 @@ impl ProviderConfig {
     }
 
     /// Which provider answers a thread: exactly the one its `ThreadMeta.provider` names.
-    /// No default, no fallback. A name that is gone is an error the operator fixes; asking
-    /// a different server on their behalf is how a thread ends up answering from somewhere
-    /// nobody chose.
+    /// No default and no fallback: a name that is gone is an error the operator fixes.
     pub fn resolve(&self, wanted: &str) -> Resolved {
         if let Some(provider) = self.find(wanted) {
             return Resolved::Found {
@@ -276,9 +268,8 @@ impl ProviderStore {
     }
 
     /// The saved config. No file is a fresh install and yields an empty config; a file that
-    /// exists and cannot be opened is an error, never an empty config. Starting empty over an
-    /// unreadable file would let the next save overwrite the only copy that can still be
-    /// recovered.
+    /// exists and cannot be opened is an error, never an empty config: a save over it would
+    /// overwrite the only copy that can still be recovered.
     pub async fn load(&self) -> Result<ProviderConfig, AppError> {
         let raw = match tokio::fs::read_to_string(&self.path).await {
             Ok(raw) => raw,

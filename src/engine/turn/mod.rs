@@ -295,9 +295,7 @@ pub(super) async fn build_context(
             return Ok(built);
         }
         // Over budget: fold whole turns, oldest first, keeping the newest few verbatim.
-        // Each round re-reads the digest pointer and the log; `keep` widens when no
-        // fold is possible at the current width, down to folding everything before the
-        // newest turn. What is left is one fold inside that turn, before its last step.
+        // `keep` widens when no fold is possible at the current width.
         if keep == 0 {
             let before = h.meta().digest_upto;
             let Some(to) = newest_turn_target(&h.blocks()).filter(|to| *to > before) else {
@@ -353,10 +351,9 @@ pub(super) async fn build_context(
     }
 }
 
-/// Where a fold may stop inside the newest turn: right before its last assistant block, so the
-/// turn's earlier steps — their calls and results — go into the digest and the last step stays
-/// verbatim. `None` when the turn has fewer than two assistant blocks: nothing of it can be
-/// folded without folding its only step.
+/// Where a fold may stop inside the newest turn: right before its last assistant block, so its
+/// earlier steps go into the digest and the last step stays verbatim. `None` when the turn has
+/// fewer than two assistant blocks.
 fn newest_turn_target(blocks: &[Block]) -> Option<u64> {
     let last_user = blocks.iter().rposition(|b| b.kind == Kind::User)?;
     let last_assistant = blocks.iter().rposition(|b| b.kind == Kind::Assistant)?;
@@ -375,10 +372,9 @@ fn newest_turn_target(blocks: &[Block]) -> Option<u64> {
     blocks[..last_assistant].iter().map(|b| b.seq).max()
 }
 
-/// Where to fold up to: the block just before the `keep`-th newest turn starts. `None`
-/// when there are not that many turns after the digest, or when that boundary would split an
-/// assistant from the results it asked for. `keep = 0` folds everything up to the newest turn,
-/// which is never split.
+/// Where to fold up to: the block before the `keep`-th newest turn starts. `None` when there are
+/// not that many turns after the digest, or when the boundary would split a call from its
+/// results.
 fn fold_target(blocks: &[Block], digest_upto: u64, keep: usize) -> Option<u64> {
     let starts: Vec<u64> = blocks
         .iter()
@@ -398,10 +394,9 @@ fn fold_target(blocks: &[Block], digest_upto: u64, keep: usize) -> Option<u64> {
         .filter(|b| b.seq < target)
         .map(|b| b.seq)
         .max()?;
-    // A fold may not stop right after an assistant that asked for tools: its results are the
-    // blocks that follow, so that boundary splits the pair and the next window would open on a
-    // tool result with no call in front of it. Only a transcript that lost a result looks like
-    // this, and then the boundary is passed over rather than folded.
+    // A fold may not stop right after an assistant that asked for tools: the next window would
+    // open on a tool result with no call in front of it. Only a transcript that lost a result
+    // looks like this, and then the boundary is passed over.
     let splits_a_pair = blocks
         .iter()
         .any(|b| b.seq == to && b.parts.iter().any(|p| p.kind == PartKind::Tool));

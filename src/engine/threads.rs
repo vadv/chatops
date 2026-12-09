@@ -39,10 +39,9 @@ impl App {
         let mut writer = Writer::open(&thread_file, &nonce).await?;
 
         // The service stopped mid-turn. Two repairs, in this order, both at the tail:
-        // 1. A block without its `end` marker is sealed (with `stop=interrupted` for an
-        //    assistant).
-        // 2. An assistant whose calls are not all answered gets a placeholder tool block per
-        //    missing call, so the model's request stays paired. The notice comes last.
+        // 1. A block without its `end` marker is sealed (with `stop=interrupted` for an assistant).
+        // 2. An assistant whose calls are not all answered gets a placeholder tool block per missing
+        //    call, so the request stays paired. The notice comes last.
         let mut cut = false;
         if let Some(last) = blocks.last()
             && !last.complete
@@ -61,10 +60,9 @@ impl App {
                 blocks[cut].attrs.insert("stop".into(), stop);
             }
         }
-        // A sealed assistant whose calls have no result is repaired whatever its recorded stop
-        // reason says: the missing result is what makes the request unsendable. It is found by
-        // shape rather than by position, because the crash may have landed some results before
-        // dying and left the unanswered assistant no longer the last block.
+        // Repaired whatever the recorded stop reason says: the missing result is what makes the
+        // request unsendable. Found by shape, not position — a crash may have landed some results
+        // before dying and left the unanswered assistant no longer the last block.
         let mut repaired = false;
         if let Some((at, missing)) = crate::wire::trailing_gap(&blocks) {
             let calls: Vec<Call> = blocks[at]
@@ -99,10 +97,9 @@ impl App {
         }
         writer.sync().await?;
 
-        // A queued message whose text already reached the transcript was delivered: the
-        // process can die after that append and before the drained queue is rewritten.
-        // Dropping it here is what stops a restart from running the same instruction twice,
-        // which in an act chat would mean carrying out real commands a second time.
+        // A queued message whose text reached the transcript was delivered: the process can die
+        // after that append and before the drained queue is rewritten. Dropping it here is what
+        // stops a restart from carrying out the same instruction twice.
         let delivered: std::collections::HashSet<String> = blocks
             .iter()
             .filter_map(|b| b.attrs.get("queued_id").and_then(Value::as_str))
@@ -115,8 +112,8 @@ impl App {
         // Rebuild or repair the artifact manifest and files from the transcript, then the
         // wire log from both. Order matters: placeholders written above must have manifest
         // items before their wire entries are rendered.
-        // A fresh masker, not the cached one: this runs at load, before the turn that may
-        // add secrets, and a cache entry built here would go stale without a bump.
+        // A fresh masker, not the cached one: this runs at load, before the turn that may add
+        // secrets, and a cache entry built here would go stale.
         let masker = self.fresh_masker(chat_id).await;
         let artifacts =
             crate::artifacts::ensure(&self.store, chat_id, thread_id, &blocks, &masker).await;
@@ -152,10 +149,9 @@ impl App {
         if let Some((from, to)) = report.migrated {
             tracing::warn!(thread = %thread_id, from, to, "wire log migrated");
         }
-        // The digest pointer on the wire is the `w` of the last folded entry. Computed from
-        // the log as it stands now — on first load, after a migration, or after a repair —
-        // so a thread that was compacted before the wire log existed does not send its
-        // digest and then every folded entry again.
+        // The digest pointer on the wire is the `w` of the last folded entry, taken from the log as
+        // it stands now: a thread compacted before the wire log existed must not send its digest and
+        // then every folded entry again.
         let digest_w = wire
             .iter()
             .filter(|e| e.seq <= meta.digest_upto)

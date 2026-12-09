@@ -21,10 +21,8 @@ const SNAPSHOT_BLOCKS: usize = 60;
 
 /// Why the running turn was asked to stop.
 ///
-/// Carried with the cancellation instead of guessed afterwards. Reading the front
-/// of the queue to work out what happened could not tell an interrupt from a Stop
-/// pressed a second before it, and the transcript recorded "Stopped by user." for
-/// both — a sentence that was, in one of those cases, not true.
+/// Recorded at cancel time: the queue front cannot tell an interrupt from a Stop pressed
+/// a moment earlier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StopReason {
     /// The operator pressed Stop.

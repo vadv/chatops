@@ -4,9 +4,9 @@ use super::*;
 
 impl Store {
     /// Every thread's stored state and how many messages it still holds undelivered.
-    /// Recovery needs the queue, not just the status: a message is accepted and persisted
-    /// while the thread is still idle, so a process that dies before the turn starts leaves
-    /// real work behind in a thread whose status says nothing is happening.
+    /// Recovery needs the queue, not just the status: a message is persisted while the thread is
+    /// still idle, so a crash before the turn starts leaves work in a thread whose status says
+    /// nothing is happening.
     pub async fn thread_states(&self, chat: &str) -> Vec<(ThreadMeta, usize)> {
         let version = self.version.load(Ordering::Relaxed);
         if let Some((at, cached)) = self.meta_cache().threads.get(chat).cloned()

@@ -338,9 +338,8 @@ impl Engine {
                 }),
                 // The engine's own capabilities, so that root inside is root and a stock
                 // image (`postgres` switching to its own user) starts as it should.
-                // no-new-privileges stays on the services; the agent's own container is the
-                // comfortable one: it works as the workspace's owner and sudo takes it to
-                // root, which the no-new-privileges flag would make impossible.
+                // no-new-privileges stays on the services; the agent's container works as the
+                // workspace's owner and sudo takes it to root, which that flag would block.
                 security_opt: Some(if spec.role == ROLE_WORKSPACE {
                     vec![]
                 } else {

@@ -194,20 +194,15 @@ impl ThreadMeta {
 
 /// When a message sent to a busy agent enters the conversation.
 ///
-/// Two verbs, not three modes. There is no "wait until the agent is free" option,
-/// because that is not a choice the operator can make: it is simply what already
-/// happens when the turn ends before the next step boundary. Offering it as a
-/// per-message switch meant offering a setting whose consequences nobody could
-/// predict or check after the fact.
+/// There is deliberately no "wait until the agent is free": that is not a choice, it is
+/// what already happens when a turn ends before the next step boundary.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Delivery {
     /// At the next step boundary, in the order it arrived — the default.
     ///
-    /// Aliases, not a migration: state files already on disk carry the old names,
-    /// and a queue record that fails to read takes the whole thread down with it,
-    /// because `load_thread` propagates the error. Both old names meant "put it in
-    /// the queue" as far as the operator could tell.
+    /// Aliases, not a migration: state files on disk carry the old names, and a queue
+    /// record that fails to read takes the whole thread down with it.
     #[default]
     #[serde(alias = "step")]
     #[serde(alias = "turn")]

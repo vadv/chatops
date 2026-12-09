@@ -81,10 +81,8 @@ pub fn image_prefix(chat: &str) -> String {
     format!("chat-{}:", slug(chat))
 }
 
-/// Whether a tag belongs to this chat. An image retagged under another chat's name is
-/// that chat's image now, even though its labels still name the chat that built it, so
-/// removing the first chat by every tag it can find would take the image away from the
-/// second one. A tag that is not ours is not ours to remove.
+/// Whether a tag belongs to this chat. An image retagged under another chat's name belongs to
+/// that chat now, so removing the first by every tag it can find would take it from the second.
 pub fn owns_tag(chat: &str, tag: &str) -> bool {
     tag.starts_with(&image_prefix(chat))
 }
@@ -280,10 +278,8 @@ impl Tail {
 // ---------------------------------------------------------------------------------------
 // The engine
 
-/// What a container gets. The engine is asked for exactly this and nothing more: no host
-/// path but the workspace, and no capability but the one that was asked for. The container
-/// is not a wall against the agent — it is where its work is kept tidy — so a device node
-/// goes to it as the agent named it.
+/// What a container gets. The engine is asked for exactly this and nothing more: no host path
+/// but the workspace, no capability but the one asked for.
 #[derive(Clone, Debug)]
 pub struct RunSpec {
     pub name: String,
@@ -565,10 +561,8 @@ pub(crate) fn file_owner(path: &Path) -> Option<(u32, u32)> {
     }
 }
 
-/// The chat's secrets as a tarball to unpack under `/run`: a `secrets/` directory of
-/// plain files, closed to everyone but the owner (0600) — what ssh and the other picky
-/// clients insist on. Root's own, unless the agent works as the workspace's owner:
-/// then the files are theirs, or the agent could not read its own secrets.
+/// The chat's secrets as a tarball to unpack under `/run`: a `secrets/` directory of plain files
+/// at 0600, owned by root — or by the workspace's owner, when the agent runs as that owner.
 pub fn secrets_archive(
     secrets: &[(String, Vec<u8>)],
     owner: Option<(u32, u32)>,
@@ -727,10 +721,8 @@ pub fn context_tarball(dir: &Path, never: &[&str], dockerfile: &str) -> Result<V
     archive.into_inner().map_err(|e| e.to_string())
 }
 
-/// Forgets a chat's docker objects when a test ends, however it ended: by assertion,
-/// by panic, or by an early return. A docker test that failed an assertion in the
-/// middle used to leave its containers behind, and `restart=unless-stopped` meant
-/// Docker started them again forever.
+/// Forgets a chat's docker objects when a test ends, however it ended. A test that failed an
+/// assertion used to leave containers behind, and `restart=unless-stopped` restarted them forever.
 #[cfg(test)]
 pub(crate) struct ForgetChat {
     host: String,
@@ -770,12 +762,9 @@ async fn forget(host: &str, chat: &str) -> Result<(), String> {
 impl Drop for ForgetChat {
     fn drop(&mut self) {
         let (host, chat) = (self.host.clone(), self.chat.clone());
-        // Drop cannot await, and the test's own runtime is already unwinding, so this
-        // runs on a thread with a runtime of its own — and waits for it, because a
-        // test binary that exits first would leave the very containers this exists to
-        // remove. The work is bounded, so an engine that hangs cannot hang the test
-        // binary with it, and every way this can fail is printed rather than left to
-        // look like a clean run.
+        // Drop cannot await and the test's runtime is already unwinding, so the removal runs on a
+        // thread of its own and is waited for: a test binary that exits first would leave the
+        // containers behind. Every failure is printed rather than look like a clean run.
         let spawned = std::thread::Builder::new()
             .name(format!("forget-chat-{chat}"))
             .spawn(move || {

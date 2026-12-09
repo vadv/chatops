@@ -165,9 +165,8 @@ export function ThreadView({ id }: { id: string }) {
   }, [id, seq]);
 
   // Whether the finished turn's reasoning stays open. Latched ONCE, at the turn's
-  // end, from where the reader then was — never from the scroll position afterwards:
-  // a reasoning block that opens or folds because the reader scrolled moves the very
-  // text under their eyes (this was the "a tick up throws me to the start" bug).
+  // end, from where the reader then was — never from the scroll position afterwards: a block that
+  // opens or folds because the reader scrolled moves the very text under their eyes.
   const [keepOpen, setKeepOpen] = useState(false);
   const wasRunning = useRef(false);
 
@@ -222,8 +221,8 @@ export function ThreadView({ id }: { id: string }) {
 
   const bare = state.blocks.length === 0;
   // Content that changes size after it is drawn (fonts swapping in, code block headers,
-  // images and lazy chunks landing) must not shove the view around: the bottom stays the
-  // bottom while the reader follows, and the row under their eyes stays put while they read.
+  // Content that changes size after it is drawn (fonts, code block headers, lazy chunks landing)
+  // must not shove the view around: the bottom stays the bottom while the reader follows.
   useEffect(() => {
     const el = scroller.current;
     const box = el?.firstElementChild;
@@ -245,9 +244,9 @@ export function ThreadView({ id }: { id: string }) {
   }, [bare, follow, rememberAnchor]);
 
   // Let go at the first sign of the reader leaving — a wheel tick up, a finger dragging
-  // down, a key, a hand on the scrollbar — before the next piece of the stream can pull
-  // the view back. The scroll event alone cannot tell: a trackpad moves the view in steps
-  // far smaller than any distance worth a threshold.
+  // Let go at the first sign of the reader leaving — a wheel tick, a drag, a key, a hand on the
+  // scrollbar — before the next piece of the stream pulls the view back. A scroll event cannot
+  // tell: a trackpad moves the view in steps far smaller than any distance worth a threshold.
   useEffect(() => {
     const el = scroller.current;
     if (!el) return;

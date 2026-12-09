@@ -1,16 +1,10 @@
 // The interface is English: one language for one team, and text nobody can grep for is text nobody
 // ever removes. This walks the sources and says where it found another alphabet.
 //
-// Typographic marks are welcome - the interface writes - . > and the key glyphs. What lands here by
-// accident is a label typed in the alphabet someone thinks in, and it survives precisely because no
-// one can search for it.
+// Typographic marks are welcome; what lands here by accident is a label in someone's alphabet,
+// and it survives precisely because nobody can search for it. A test may hold any text it needs.
 //
-// Tests are their own business: a test may hold any text it needs to prove a point, including sample
-// messages in the language of the problem they are about.
-//
-// The files come through vite's ?raw import rather than node's fs: this project's typecheck has no
-// @types/node, and the production build typechecks every file in src - including this one.
-
+// Files come through vite's ?raw import, not node's fs: the typecheck has no @types/node.
 import { expect, it } from 'vitest';
 
 const SOURCES = import.meta.glob('../**/*.{ts,tsx,css}', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;

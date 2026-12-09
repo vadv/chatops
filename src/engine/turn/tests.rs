@@ -1,10 +1,8 @@
 use super::*;
 use crate::engine::testkit::*;
 
-/// The wall clock must not sit in the system prompt. That block is the head of the
-/// cached prefix of every request: one changing second there and the model server
-/// re-reads the whole prompt — library text, chat note, memory index, digest — on every
-/// step of every turn, and the operator pays for the entire context each time.
+/// The system prompt is the head of every request's cached prefix: one changing second in it
+/// makes the server re-read the whole prompt on every step.
 #[tokio::test]
 async fn the_system_prompt_carries_no_clock() {
     let dir = tempfile::tempdir().unwrap();
@@ -233,11 +231,8 @@ async fn message_posted_during_a_turn_is_delivered_at_the_next_step_boundary() {
     assert!(h.queue().is_empty());
 }
 
-/// The invariant that was broken when the queue was drained by delivery mode: a
-/// message typed later could be taken ahead of one typed earlier, so the
-/// transcript order was not the order the operator typed. Nothing here mixes
-/// delivery classes any more, which is the point — this fails the moment anyone
-/// reintroduces a rule about *which* queued message goes first.
+/// Queued messages enter in arrival order whatever their delivery class. Fails the moment a
+/// rule about *which* message goes first comes back.
 #[tokio::test]
 async fn queued_messages_enter_the_transcript_in_the_order_they_were_sent() {
     let dir = tempfile::tempdir().unwrap();
@@ -517,10 +512,8 @@ async fn restart_seals_a_cut_block_and_resumes_undelivered_work() {
     assert!(disk.iter().all(|b| b.complete));
 }
 
-/// A crash between “the message reached the transcript” and “the drained queue was
-/// rewritten” must not ask the model the same thing twice: in an act chat a replay runs
-/// real commands again. Each block carries the queued id it came from, so recovery can
-/// tell a delivered message from one that never made it.
+/// A crash between "the message reached the transcript" and "the queue was rewritten" must not
+/// ask the model twice: each block carries the queued id it came from.
 #[tokio::test]
 async fn a_message_already_in_the_transcript_is_not_delivered_twice() {
     let dir = tempfile::tempdir().unwrap();
@@ -1628,10 +1621,8 @@ fn a_fold_never_stops_between_an_assistant_and_the_results_it_lost() {
     assert_eq!(fold_target(&blocks, 0, 1), Some(4));
 }
 
-/// The request follows what the digest says it covers. `digest_w` is only a mirror for the
-/// pages; while it was the window, a fold that died halfway (the model unreachable, the digest
-/// empty) left it behind, and every later step of that thread sent the summarised turns again —
-/// on the live service that was half of every prompt, until the next restart.
+/// The request follows the digest, not `digest_w`, which is only a mirror for the pages: a fold
+/// that died halfway used to leave it behind and resend the summarised turns.
 #[tokio::test]
 async fn the_window_follows_the_digest_pointer_and_not_the_wire_mirror() {
     let dir = tempfile::tempdir().unwrap();
@@ -1698,10 +1689,8 @@ async fn the_window_follows_the_digest_pointer_and_not_the_wire_mirror() {
     );
 }
 
-/// A transcript from before the wire log can hold an assistant whose tool results were lost: the
-/// placeholder the repair used to write went to the transcript tail while the wire entry had to
-/// sit next to its assistant, so the two files disagreed and the pairing rule broke. The load
-/// now refuses instead, naming the block.
+/// A transcript from before the wire log can hold an assistant whose results were lost. The load
+/// refuses and names the block; a placeholder would put the two files out of step again.
 #[tokio::test]
 async fn a_legacy_transcript_with_an_unpaired_assistant_in_the_middle_does_not_open() {
     let dir = tempfile::tempdir().unwrap();
@@ -1766,10 +1755,8 @@ async fn a_legacy_transcript_with_an_unpaired_assistant_in_the_middle_does_not_o
     assert!(e.message.contains("block #2"), "{}", e.message);
 }
 
-/// The service died inside the commit that writes a step's tool results: one result is on disk,
-/// the second is not. The unanswered assistant is then no longer the last block, so a repair
-/// that only looks at the tail would miss it — and the first message appended over the gap would
-/// turn it into a mid-log hole that no append can close. `trailing_gap` finds it by shape.
+/// The service died inside the commit writing a step's results: one is on disk, the second is
+/// not. `trailing_gap` finds the gap by shape, because the assistant is no longer the last block.
 #[tokio::test]
 async fn a_crash_between_two_tool_results_is_repaired_on_load() {
     let dir = tempfile::tempdir().unwrap();
@@ -1854,10 +1841,8 @@ async fn a_crash_between_two_tool_results_is_repaired_on_load() {
     );
 }
 
-/// A single turn can outgrow the window on its own — many retrieval pages, or a reasoning
-/// model's long thinking. Whole-turn folds cannot help; the fold then stops right before the
-/// turn's last step, so the earlier steps and their results go into the digest and the last step
-/// stays verbatim. One such fold per build: the next pass finds the same boundary and stops.
+/// A single turn can outgrow the window on its own. Whole-turn folds cannot help, so the fold
+/// stops before the turn's last step: earlier steps go to the digest, the last stays verbatim.
 #[tokio::test]
 async fn a_turn_too_big_on_its_own_folds_its_earlier_steps() {
     let dir = tempfile::tempdir().unwrap();

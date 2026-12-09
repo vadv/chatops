@@ -1,7 +1,6 @@
 //! Tools the model can call. The registry is data — a name, a description, a JSON
-//! schema and an async function — so ops tools (shell, ssh, kubectl, ...) plug in later.
-//!
-//! For now: the chat's persistent memory, and recall into the thread archive.
+//! schema and an async function. Two today: the chat's persistent memory, and recall into the
+//! thread archive.
 
 use std::{future::Future, sync::Arc, time::Duration};
 

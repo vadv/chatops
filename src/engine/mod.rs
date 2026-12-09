@@ -2,10 +2,8 @@
 //! events and may come and go while the work continues. The transcript file is the
 //! source of truth; in-memory state and the event stream are projections of it.
 //!
-//! A user message is *queued* first and enters the transcript the moment the model is
-//! about to see it — right away when the thread is idle, or at the next step boundary
-//! while a turn is running. That keeps the transcript a clean conversation that can be
-//! replayed into a model context as is.
+//! A user message is *queued* first and enters the transcript the moment the model is about to
+//! see it, so the transcript stays a conversation that can be replayed into a context as is.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -69,9 +67,8 @@ const FALLBACK_PROMPT: &str = "You are a helpful assistant.";
 
 /// Appended to the chat's own system prompt. Explains the parts of the context the
 /// service assembles, and how to reach the rest through tools.
-/// Nothing in here may vary from call to call: this block is the head of the cached prefix
-/// of every request, so one changing byte makes the server re-read the whole prompt. The
-/// wall clock belongs at the end of the request instead, where it costs a few tokens.
+/// Nothing here may vary between calls: this is the head of the cached prefix of every request.
+/// The wall clock belongs at the end, where it costs a few tokens.
 const RUNTIME: &str = "\
 ## Runtime
 
@@ -380,9 +377,8 @@ impl App {
                     .unwrap_or_else(|e| e.into_inner())
                     .insert(meta.id.clone(), chat.id.clone());
                 // A thread that was mid-turn needs recovering, and so does an idle one still
-                // holding accepted messages: the first message is persisted before any turn
-                // marks the thread running, so dying in between leaves work in an idle thread
-                // that status-based recovery would walk straight past.
+                // holding accepted messages: the first message is persisted before any turn marks
+                // the thread running, so dying in between leaves work status-based recovery walks past.
                 if meta.status == RUNNING || pending > 0 {
                     resume.push((meta.id.clone(), chat.id.clone()));
                 }

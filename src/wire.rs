@@ -1,10 +1,7 @@
 //! The model's view of one transcript block, rendered once.
 //!
-//! Every function here is a function of the block it is given and the manifest it is
-//! given, and of nothing else — not of the blocks after it, not of the budget, not of
-//! which turn is newest. That is what makes the wire log append-only: an entry is produced
-//! when its block completes, before any request that carries it, and is never produced
-//! again. See `docs/wire-log.md`.
+//! Every function here is a function of the block and the manifest, and of nothing else: an
+//! entry is produced when its block completes, before the request that carries it, never again.
 
 use crate::{
     artifacts::{self, Manifest},
@@ -127,9 +124,9 @@ fn render_call_dispatch(item: &artifacts::Item, seq: u64, thread: &str, args: &s
         1 => artifacts::render_call(item, seq, thread, args),
         other => {
             // A manifest written by another build — a newer deploy, or a rollback to an older
-            // binary. This runs on the load path, so panicking here would leave the thread
-            // unopenable; the call renders as its raw arguments, which is what a thread looked
-            // like before projections existed. Cost: one step's cache miss. Say it loudly.
+            // A manifest from another build. Panicking here would leave the thread unopenable on
+            // the load path, so the call renders as its raw arguments — what threads looked like
+            // before projections existed.
             tracing::error!(
                 seq,
                 thread,
@@ -552,15 +549,13 @@ pub fn find_unpaired(blocks: &[Block]) -> Vec<Unpaired> {
     found
 }
 
-/// The gap that appending can still repair: an assistant whose calls are not all answered, and
-/// which is the last block that is not a tool result, so nothing has landed past it yet. Returns
-/// its position and the call ids still missing — the crash may have written some results before
-/// dying, and only the rest need a placeholder.
+/// The gap appending can still repair: an assistant whose calls are not all answered, sitting
+/// at the tail with nothing appended past it. Returns its position and the calls still missing —
+/// a crash may have written some results before dying.
 ///
-/// `None` when the tail is paired, or when the gap sits in the middle of the log: there a newer
-/// message has already been appended over it and no append can close it. That one is `ensure`'s
-/// to report — repairing it would mean renumbering every later `seq`, which the artifact manifest,
-/// the artifact file names and the prompt text itself all key on (see AGENTS.md rule 8).
+/// `None` when the tail is paired, or when the gap is mid-log: a newer message already landed
+/// over it, and closing it would renumber every later `seq` (AGENTS.md rule 8). `ensure` reports
+/// that one instead.
 pub fn trailing_gap(blocks: &[Block]) -> Option<(usize, Vec<String>)> {
     let at = blocks.iter().rposition(|b| !matches!(b.kind, Kind::Tool))?;
     if blocks[at].kind != Kind::Assistant {
@@ -581,9 +576,8 @@ pub fn trailing_gap(blocks: &[Block]) -> Option<(usize, Vec<String>)> {
 }
 
 /// Whether the log already answers `u`: the assistant's entry is in the file, and every call it
-/// asked for has a tool result among the entries right after it. Then the model's view is
-/// coherent there, nothing has to be written for the lost results, and what it was sent stays
-/// byte-identical — the prefix the server has warm survives the load.
+/// asked for has a tool result among the entries right after it. Then nothing has to be written
+/// for the lost results, and what the model was sent stays byte-identical.
 fn log_answers(log: &[Line], u: &Unpaired) -> bool {
     let Some(i) = log.iter().position(|l| l.seq == u.assistant_seq) else {
         return false;
@@ -601,23 +595,20 @@ fn log_answers(log: &[Line], u: &Unpaired) -> bool {
 }
 /// Bring the wire file in line with the transcript. Two things, in order:
 ///
-/// 1. A partial trailing line (a crash mid-write) is physically truncated to the end of
-///    the last complete line. Nothing else is touched.
-/// 2. When any line carries another `WIRE_VERSION`, the whole file is rendered anew, once,
-///    with fresh `w`s. This is the only rewrite.
+/// 1. A partial trailing line (a crash mid-write) is truncated to the end of the last complete
+///    line. Nothing else is touched.
+/// 2. When any line carries another `WIRE_VERSION`, the whole file is rendered anew, once, with
+///    fresh `w`s. This is the only rewrite.
 ///
-/// Every renderable block with no line then gets one, appended in block order, `w` continuing
-/// from the file's last.
+/// Every renderable block with no line then gets one, appended in block order.
 ///
-/// A wire line whose block is gone stays as it is: the chat may have deleted the block, the
-/// model has seen the entry, and neither is rewritten. `build` sends it until a fold covers
-/// its seq; dropping one entry of a pair would break pairing.
+/// A wire line whose block is gone stays: the model has seen the entry, and dropping one entry
+/// of a pair would break pairing. `build` sends it until a fold covers its seq.
 ///
-/// An assistant with tool calls and no result in the transcript is reported, not repaired. When
-/// the log already answers those calls the load goes on and writes nothing; when it does not,
-/// the load refuses, because the only prompt it could send is one the provider rejects.
+/// An assistant with calls and no result is reported, not repaired: the log may already answer
+/// them, and if it does not, the only prompt left is one the provider rejects.
 ///
-/// Idempotent: a second run over an up-to-date file writes nothing.
+/// Idempotent: a second run writes nothing.
 pub async fn ensure<F>(
     path: &Path,
     blocks: &[Block],
@@ -635,13 +626,9 @@ where
         ..EnsureReport::default()
     };
 
-    // A transcript may hold an assistant whose tool results were lost to a cancel or a crash.
-    // Emitting it means a prompt the provider rejects: an assistant with calls no tool result
-    // answers. When the log already answers those calls, though, nothing is emitted for them —
-    // the entries the model was sent stay byte-identical — so the state is reported and the
-    // load goes on. Refusing there would lock the operator out of a thread that still works.
-    // Every one of them, not only the first: one answered gap must not vouch for another that is
-    // not, or the load goes on and sends the prompt the refusal was meant to prevent.
+    // An assistant whose calls have no result makes the provider reject the prompt. The log may
+    // still answer them from before the crash — then the file is left byte-identical, reported only.
+    // Every gap is checked: one answered gap says nothing about another.
     for u in find_unpaired(blocks) {
         if !log_answers(&existing, &u) {
             return Err(EnsureError::Unpaired {
@@ -731,8 +718,8 @@ where
 
     // Suffix repair: append what is missing, in block order. Orphans are left alone.
     //
-    // Dropping such a line here would answer the model one turn short and shift every entry after
-    // it. `read` already refuses a line that is not JSON; this is the role-and-shape half of that.
+    // An orphan is left alone: dropping it would answer the model one turn short and shift every
+    // entry after it.
     let mut entries: Vec<WireEntry> = Vec::with_capacity(existing.len());
     for l in &existing {
         let Some(m) = parse_msg(&l.msg) else {
@@ -996,10 +983,9 @@ mod ensure_tests {
         assert!(!p.exists());
     }
 
-    /// The production shape: a repair answered a lost result out of the tail of the transcript, so
-    /// the entry that answers it carries a tail `seq` in the middle of the file. The log already
-    /// answers the call, so the load goes on and writes nothing — what the server was sent stays
-    /// byte-identical and its warm prefix survives.
+    /// The production shape: a repair answered a lost result out of the transcript tail, so the
+    /// entry answering it carries a tail `seq` mid-file. The log answers the call, so the load
+    /// goes on and writes nothing.
     #[tokio::test]
     async fn a_lost_result_the_log_already_answers_loads_and_writes_nothing() {
         let (_d, p) = tmp().await;

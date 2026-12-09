@@ -151,11 +151,9 @@ export function ToolCard({
   waiting?: boolean;
 }) {
   // A running call has a result block that is not complete yet: the engine opens that block
-  // before the call runs, so it also carries the moment the call started. A call with no
-  // block at all was left behind by a process that died on it — the transcript kept the
-  // call and lost its result — and a block left incomplete with no turn in play is the same.
-  // Neither is waiting, and both used to spin forever: the elapsed time of a call with no
-  // result is always zero, so the stopwatch did not even move.
+  // before the call runs, so it also carries the moment the call started. A call with no block at
+  // all was left behind by a process that died on it, and an incomplete block with no turn in
+  // play is the same. Neither is waiting; both used to spin forever.
   const calling = streaming && turnRunning;
   const working = !!result && !result.complete && turnRunning;
   const live = calling || working;

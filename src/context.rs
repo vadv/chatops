@@ -10,11 +10,10 @@
 //! [service] Now ──────────── the clock, last
 //! ```
 //!
-//! Nothing here renders a block. Each wire entry was produced once, when its block
-//! completed (`crate::wire`), and is sent as it was produced, forever. That is what lets
-//! the server reuse its prefix cache from one call to the next: the only difference
-//! between two calls of a thread is what was appended since. Budget relief is compaction,
-//! which moves the digest forward — never a rewrite of what was sent.
+//! Nothing here renders a block: each wire entry was produced once, when its block completed
+//! (`crate::wire`), and is sent as it was produced. That is what keeps the server's prefix cache
+//! warm between calls. Budget relief is compaction only — it moves the digest forward and never
+//! rewrites what was sent.
 
 use crate::{llm::Msg, wire::WireEntry};
 
@@ -101,10 +100,8 @@ fn tally_of(messages: &[Msg]) -> Tally {
 /// Build the prompt: head, digest, every wire entry after the digest, tail, clock.
 pub fn build(ctx: &Ctx) -> Built {
     // Inclusive: `digest_upto` is the last block folded, so the log starts after its entry.
-    // The cut is by `w`, never by `seq`: `w` is the append order and is sorted by construction,
-    // while `seq` is correlation only, and one legacy repair left an entry carrying a tail seq in
-    // the middle of the file. A `seq` cut reads that entry as unfolded and starts the window on
-    // it — a tool result whose assistant the fold has already passed.
+    // The cut is by `w`, never by `seq`: `w` is the append order, `seq` is correlation only and
+    // one legacy repair left a tail `seq` in the middle of the file.
     // The same number the `ThreadMeta` mirror keeps, computed from the pointer we trust.
     let folded_w = ctx
         .wire

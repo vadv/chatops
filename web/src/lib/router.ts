@@ -1,9 +1,7 @@
 // A small history router.
 //
-// No view transitions, on purpose. Their update callback only runs at the next
-// rendering opportunity, so in a tab that is not painting (hidden, occluded) the
-// navigation itself would hang until it is. The URL and the screen must change
-// together, whatever the page is doing.
+// No view transitions, on purpose: their update callback only runs at the next rendering
+// opportunity, so in a tab that is not painting the navigation itself would hang.
 
 import { flushSync } from 'react-dom';
 import { useEffect, useMemo, useState } from 'react';

@@ -87,10 +87,8 @@ pub struct ProvidersPatch {
 impl ProviderPatch {
     /// A form row becomes a provider, keeping whatever key belongs to its endpoint.
     ///
-    /// A key belongs to a server, not to a label. Renaming a row keeps its credential; editing
-    /// its URL does not, so a stored key never travels to a host the operator did not save it
-    /// for. The browser holds no key to send back, which makes this the only place one survives
-    /// an edit.
+    /// A key belongs to a server, not to a label: renaming a row keeps its credential, editing its
+    /// URL drops it. The browser never holds a key, so this is the only place one survives an edit.
     fn into_provider(self, stored: &ProviderConfig) -> Provider {
         let base_url = self.base_url.trim().to_string();
         Provider {

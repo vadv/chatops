@@ -1,11 +1,9 @@
 //! Immutable tool-call and tool-result artifacts.
 //!
-//! Every tool block gets a call file (pretty JSON args) and a result file (masked output)
-//! under `chats/<chat>/artifacts/<thread>/`, plus a sidecar manifest at
-//! `threads/<thread>/artifacts.json`. The manifest records formatter inputs — not rendered
-//! text — so the projection stays byte-identical across restarts as long as
-//! [`PROJECTION_VERSION`] does not change. A new formatter version is an explicit cache
-//! reset, never a silent rewrite.
+//! Every tool block gets a call file (pretty JSON args) and a result file (masked output) under
+//! `chats/<chat>/artifacts/<thread>/`, plus a manifest at `threads/<thread>/artifacts.json`.
+//! The manifest records formatter inputs, not rendered text, so the projection stays
+//! byte-identical across restarts while [`PROJECTION_VERSION`] does not change.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -189,8 +187,7 @@ pub fn render_result(item: &Item, seq: u64, thread: &str, content: &str) -> Stri
 
 /// Render the assistant tool-call arguments projection for the model prompt.
 ///
-/// `cleaned_args` is the output of `llm::clean_args` for inline calls; it is ignored
-/// when the call is stubbed.
+/// `cleaned_args` is `llm::clean_args` for inline calls, and is ignored for a stubbed one.
 pub fn render_call(item: &Item, seq: u64, thread: &str, cleaned_args: &str) -> String {
     if item.call.inline {
         cleaned_args.to_string()
@@ -206,8 +203,6 @@ pub fn render_call(item: &Item, seq: u64, thread: &str, cleaned_args: &str) -> S
     }
 }
 
-// ---------------------------------------------------------------------------
-// Helpers for building items
 // ---------------------------------------------------------------------------
 // Migration / repair
 // ---------------------------------------------------------------------------
@@ -250,8 +245,8 @@ async fn write_artifact(path: &Path, bytes: &[u8]) {
 
 /// Rebuild or repair the artifact manifest and files from the transcript.
 ///
-/// Idempotent: existing files and manifest entries are left alone.  A crash between
-/// file creation and manifest save is repaired here.  Called once per `load_thread`.
+/// Idempotent: existing files and entries are left alone. A crash between file creation and
+/// manifest save is repaired here. Called once per `load_thread`.
 pub async fn ensure(
     store: &crate::store::Store,
     chat_id: &str,

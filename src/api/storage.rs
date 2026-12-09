@@ -1,8 +1,6 @@
 //! What is costing disk: the trash and the files the operator dragged into chats.
 //!
-//! Nothing here deletes on its own. The service puts things aside and leaves them; this is
-//! the one place where the operator says to let them go, and every route says what it will
-//! remove before it removes it.
+//! Nothing here deletes on its own: every route says what it will remove before it removes it.
 
 use std::sync::Arc;
 
