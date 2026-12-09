@@ -35,7 +35,7 @@ import { copyLink, deleteThread, exportThread, pointThreadAt, retryThread, toggl
 import { api, messageOf } from '../lib/api';
 import { cx } from '../lib/cx';
 import { isTyping } from '../lib/dom';
-import { leavesUpward, stickAfter } from '../lib/follow';
+import { leavesUpward, rowsBox, stickAfter } from '../lib/follow';
 import { duration, fullStamp, plural, timeOfDay } from '../lib/format';
 import { between, foldTurns, readNotice, runsOfNotices, timesToPrint, type Between } from '../lib/timeline';
 
@@ -343,7 +343,7 @@ export function ThreadView({ id }: { id: string }) {
   const anchor = useRef<{ row: Element; top: number } | null>(null);
   const rememberAnchor = useCallback(() => {
     const el = scroller.current;
-    const box = el?.firstElementChild;
+    const box = rowsBox(el);
     if (!el || !box) return;
     const base = el.getBoundingClientRect().top;
     for (const row of Array.from(box.children)) {
@@ -418,7 +418,7 @@ export function ThreadView({ id }: { id: string }) {
   // must not shove the view around: the bottom stays the bottom while the reader follows.
   useEffect(() => {
     const el = scroller.current;
-    const box = el?.firstElementChild;
+    const box = rowsBox(el);
     if (!el || !box || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
       if (stick.current) {

@@ -202,7 +202,8 @@ impl ProviderConfig {
                 "No provider is configured. Add one under Admin → Model before running a turn."
                     .to_string()
             } else {
-                "This thread has no provider chosen. Pick one for it under the composer.".to_string()
+                "This thread has no provider chosen. Pick one for it under the composer."
+                    .to_string()
             });
         }
         Resolved::Unresolved(format!(
