@@ -93,16 +93,23 @@ export function cacheShare(blocks: { kind: string; usage?: { input: number | nul
   return t.input > 0 ? { cached: t.cached, input: t.input } : null;
 }
 
-/** The cache ledger opened from the status line: the thread's totals and a per-turn strip of reuse,
- *  so the cold start, the warming and any sudden miss are visible rather than guessed from one number.
- *  Each column is one model call — its height the prompt size, its fill the share the server reused. */
+/** The cache ledger opened from the status line: the whole thread's totals, and a tick per model
+ *  call whose height is the share the server reused — the cold start, the warming and any sudden miss
+ *  read as a shape rather than a number to interpret. */
 export function CacheBreakdown({ blocks }: { blocks: { seq: number; kind: string; ms?: number; usage?: UsageLike }[] }) {
   const t = cacheTotals(blocks);
   if (t.turns === 0) return <p className="ctx-foot">No model call has reported its usage yet.</p>;
   const pct = Math.round((t.cached / t.input) * 100);
   const fresh = t.input - t.cached;
   const reads = blocks.filter((b) => b.kind === 'assistant' && b.usage?.input != null && b.usage.input > 0 && b.usage.cached != null);
-  const max = Math.max(1, ...reads.map((b) => b.usage!.input!));
+  const rows: [string, string][] = [
+    ['Sent', compact(t.input)],
+    ['Cached', compact(t.cached)],
+    ['Re-read', compact(fresh)],
+    ['Generated', compact(t.output)],
+    ['Time', duration(t.ms)],
+    ['Turns', t.cold > 0 ? `${t.turns} · ${t.cold} cold` : `${t.turns}`],
+  ];
   return (
     <>
       <div className="ctx-head">
@@ -113,31 +120,24 @@ export function CacheBreakdown({ blocks }: { blocks: { seq: number; kind: string
         <span style={{ width: `${pct}%` }} />
       </div>
       <dl className="cache-totals">
-        <div>
-          <dt>Sent</dt>
-          <dd className="num">{compact(t.input)}</dd>
-        </div>
-        <div>
-          <dt>Cached</dt>
-          <dd className="num">{compact(t.cached)}</dd>
-        </div>
-        <div>
-          <dt>Re-read</dt>
-          <dd className="num">{compact(fresh)}</dd>
-        </div>
-        <div>
-          <dt>Generated</dt>
-          <dd className="num">{compact(t.output)}</dd>
-        </div>
-        <div>
-          <dt>Time</dt>
-          <dd className="num">{duration(t.ms)}</dd>
-        </div>
-        <div>
-          <dt>Turns</dt>
-          <dd className="num">{t.cold > 0 ? `${t.turns} · ${t.cold} cold` : t.turns}</dd>
-        </div>
+        {rows.map(([label, value]) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd className="num">{value}</dd>
+          </div>
+        ))}
       </dl>
+      <div className="cache-strip">
+        {reads.map((b) => {
+          const u = b.usage!;
+          const share = Math.round((u.cached! / u.input!) * 100);
+          return (
+            <span key={b.seq} className="cache-col" data-tip={`#${b.seq} · ${compact(u.input!)} sent · ${share}% cached`}>
+              <span className="cache-hit" style={{ height: `${share}%` }} />
+            </span>
+          );
+        })}
+      </div>
       <div className="cache-legend">
         <span>
           <i className="hit" /> reused
@@ -145,28 +145,11 @@ export function CacheBreakdown({ blocks }: { blocks: { seq: number; kind: string
         <span>
           <i className="fresh" /> re-read
         </span>
-      </div>
-      <div className="cache-strip">
-        {reads.map((b) => {
-          const u = b.usage!;
-          const share = u.cached! / u.input!;
-          const h = Math.max(10, Math.round((u.input! / max) * 100));
-          return (
-            <span
-              key={b.seq}
-              className="cache-col"
-              style={{ height: `${h}%` }}
-              data-tip={`#${b.seq} · ${compact(u.input!)} sent · ${Math.round(share * 100)}% cached`}
-            >
-              <span className="cache-fresh" style={{ flexGrow: Math.max(0.0001, 1 - share) }} />
-              <span className="cache-hit" style={{ flexGrow: Math.max(0.0001, share) }} />
-            </span>
-          );
-        })}
+        <span className="cache-legend-note">one tick per call</span>
       </div>
       <p className="ctx-foot">
-        Totals across the thread; each column is one call, its fill the share reused. The first read is cold by nature; a later cold read
-        means the prefix was rewritten or the server evicted it. A best-effort cloud router misses sometimes on its own.
+        The first read is cold by nature; a later cold tick means the prefix was rewritten or the server evicted it. A best-effort cloud
+        router misses sometimes on its own.
       </p>
     </>
   );
@@ -278,7 +261,7 @@ export function StatusLine({
           label="What the prefix cache reused"
           drop="up"
           keepOpen
-          panelClassName="ctx-pop"
+          panelClassName="cache-pop"
           summary={
             <span className="sl-seg num" data-tip="The whole thread's prefix-cache reuse">
               cache {Math.round((cache.cached / cache.input) * 100)}%

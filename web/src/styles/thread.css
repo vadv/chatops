@@ -1169,21 +1169,23 @@
   color: var(--fg-3);
 }
 
-/* The cache ledger opened from the status line: the thread's totals, and a strip where each column
-   is one model call — its height the prompt size, its fill the share the server reused. */
+/* The cache ledger opened from the status line: a compact panel with the thread's totals as a
+   receipt, and a tick per model call whose height is the share the server reused. */
+.cache-pop {
+  width: 300px;
+  padding: var(--sp-3);
+}
 .cache-totals {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--sp-2) var(--sp-3);
+  grid-template-columns: 1fr auto;
+  gap: var(--sp-1) var(--sp-3);
   margin: 0 0 var(--sp-3);
 }
 .cache-totals > div {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+  display: contents;
 }
 .cache-totals dt {
-  font-size: var(--fs-1);
+  font-size: var(--fs-2);
   color: var(--fg-3);
 }
 .cache-totals dd {
@@ -1191,9 +1193,32 @@
   font-size: var(--fs-2);
   font-weight: 600;
   color: var(--fg-1);
+  text-align: right;
+}
+.cache-strip {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  height: 36px;
+  margin: 0 0 var(--sp-2);
+}
+.cache-col {
+  flex: 1 1 0;
+  min-width: 2px;
+  display: flex;
+  align-items: flex-end;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--bg-5);
+}
+.cache-hit {
+  width: 100%;
+  border-radius: 2px;
+  background: var(--acc);
 }
 .cache-legend {
   display: flex;
+  align-items: center;
   gap: var(--sp-3);
   margin: 0 0 var(--sp-1);
   font-size: var(--fs-1);
@@ -1213,29 +1238,12 @@
   background: var(--acc);
 }
 .cache-legend .fresh {
-  background: var(--fg-4);
-}
-.cache-strip {
-  display: flex;
-  align-items: flex-end;
-  gap: 2px;
-  height: 48px;
-  margin: 0 0 var(--sp-2);
-}
-.cache-col {
-  flex: 1 1 0;
-  min-width: 3px;
-  display: flex;
-  flex-direction: column;
-  border-radius: 2px;
-  overflow: hidden;
   background: var(--bg-5);
+  border: 1px solid var(--line-2);
 }
-.cache-fresh {
-  background: var(--fg-4);
-}
-.cache-hit {
-  background: var(--acc);
+.cache-legend-note {
+  margin-left: auto;
+  color: var(--fg-4);
 }
 
 /* An explicit model question stays above the composer and mirrors the push actions. */
