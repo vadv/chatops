@@ -55,9 +55,7 @@ export function Keys() {
       <div className="panel-head">
         <h2>Access keys</h2>
       </div>
-      <p className="panel-note">
-        Every key grants full access to everything. Keys that come from the environment are listed but cannot be revoked here.
-      </p>
+      <p className="panel-note">Every key grants full access. Environment keys are listed but can’t be revoked here.</p>
 
       <ul className="plain-list keys">
         {keys.map(({ key, source }) => (

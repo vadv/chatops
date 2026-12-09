@@ -153,7 +153,7 @@ pub(super) async fn compact_context(ctx: ToolCtx) -> ToolResult {
         .map_err(|e| e.message)?;
     h.request_compaction();
     Ok(
-        "Fold requested: this thread's oldest turns go into its digest at the end of this step. The newest three turns stay verbatim, and nothing in the transcript is deleted — only replaced by the digest for future requests."
+        "Fold requested: the oldest turns go into the digest at the end of this step. The newest three stay verbatim; nothing is deleted from the transcript."
             .to_string(),
     )
 }

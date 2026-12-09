@@ -286,9 +286,8 @@ export function Model() {
         <span className="panel-count">{cards.length}</span>
       </div>
       <p className="panel-note">
-        A provider is one server and one model. A thread picks its own server above its composer; the default is what a thread with no pick
-        of its own asks. Everything here is stored encrypted beside the threads. A key is never shown again, so leaving its field empty
-        keeps the saved one — only a typed key replaces it, and only an empty one removes it.
+        One server, one model. A thread picks its own above the composer; the default answers threads that pick none. Stored encrypted
+        beside the threads. A key is never shown again: leave the field empty to keep it, type to replace it, clear it to remove it.
       </p>
 
       {cards.length === 0 && <p className="inline-error">No providers yet — a thread has nothing to ask without one.</p>}
@@ -429,7 +428,7 @@ export function Model() {
                     </label>
                     <label
                       className="check-line tight"
-                      data-tip="On for cloud / llama.cpp / vLLM (prefix cache). Off for basalt (continuation cache): the volatile tail and clock fold into a head frozen for the turn, so the server reuses the conversation."
+                      data-tip="Off for basalt: the tail and clock fold into a head frozen for the turn, so the conversation stays cached."
                     >
                       <input type="checkbox" checked={c.volatile_tail} onChange={(e) => patch(c.id, { volatile_tail: e.target.checked })} />
                       Volatile tail (prefix-cache servers)
@@ -476,7 +475,7 @@ export function Model() {
                       {c.models && c.models.length > 0 && (
                         <>
                           <p className="panel-note">
-                            {c.models.length} model{c.models.length === 1 ? '' : 's'} on this server. Click one to use it.
+                            {c.models.length} model{c.models.length === 1 ? '' : 's'} on this server.
                           </p>
                           <div className="chips">
                             {c.models.map((m) => (
