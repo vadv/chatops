@@ -219,20 +219,27 @@ export const AssistantStep = memo(function AssistantStep({
           />
         );
       })}
-      {!live && <StepMeta block={block} prev={prev} />}
-      {!live && text.trim() && (
-        <IconButton
-          size="s"
-          label="Copy message"
-          icon={<Copy size={13} />}
-          className="step-copy"
-          onClick={() =>
-            void copyText(text).then(
-              () => toast('Copied', 'ok'),
-              () => toast('Could not copy', 'error'),
-            )
-          }
-        />
+      {/* The step's own row: what it cost, and the button that takes it away. Both were at the
+          step's right edge and both are 28px, so the floating copy button sat on the reasoning
+          chevron — same corner, same column. In a row of them they simply sit side by side. */}
+      {!live && (
+        <div className="step-foot">
+          <StepMeta block={block} prev={prev} />
+          {text.trim() && (
+            <IconButton
+              size="s"
+              label="Copy message"
+              icon={<Copy size={13} />}
+              className="step-copy"
+              onClick={() =>
+                void copyText(text).then(
+                  () => toast('Copied', 'ok'),
+                  () => toast('Could not copy', 'error'),
+                )
+              }
+            />
+          )}
+        </div>
       )}
     </div>
   );

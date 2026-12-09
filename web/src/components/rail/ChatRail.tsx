@@ -13,10 +13,10 @@ import { cx } from '../../lib/cx';
 import { countdown } from '../../lib/format';
 import { usePref } from '../../lib/prefs';
 import { navigate } from '../../lib/router';
-import { openDock, showLogs } from '../../lib/terminals';
+import { newShell, openDock, showLogs } from '../../lib/terminals';
 import type { State } from '../../lib/store';
 import type { ChatMeta, Container, Job, ShellInfo, ThreadMeta } from '../../lib/types';
-import { IconButton, RelTime, useNow } from '../ui';
+import { IconButton, Menu, RelTime, useNow } from '../ui';
 import { WorkspaceTree } from '../hands/WorkspaceTree';
 import { FileWindow } from '../hands/FileWindow';
 import { SecretValue } from './SecretValue';
@@ -250,7 +250,8 @@ export const ChatRail = memo(function ChatRail({
 
   const open = threads.filter((t) => t.status !== 'closed');
   const closed = threads.filter((t) => t.status === 'closed');
-  const running = containers?.filter((c) => c.state === 'running').length ?? 0;
+  const live = containers?.filter((c) => c.state === 'running') ?? [];
+  const running = live.length;
   const prompt = state.prompts.find((p) => p.id === chat.prompt);
 
   return (
@@ -285,6 +286,22 @@ export const ChatRail = memo(function ChatRail({
             />
           ))
         )}
+        {/* A shell is a shell *in a container*, so this asks which one — the same menu the dock's
+            + opens, for the reader who is looking here instead of down at the dock. */}
+        <div className="rail-block-note">
+          <Menu label="Add a shell" align="left" summary={<span className="rail-link">Add a shell…</span>}>
+            {live.length === 0 ? (
+              <div className="menu-note">The agent&apos;s container starts the first time it runs a command.</div>
+            ) : (
+              live.map((c) => (
+                <button key={c.id} type="button" className="menu-item" onClick={() => void newShell(chat.id, c.name)}>
+                  <TerminalSquare size={13} /> <span className="mono">{c.name}</span>
+                  {c.role === 'workspace' && <span className="badge">agent</span>}
+                </button>
+              ))
+            )}
+          </Menu>
+        </div>
       </Section>
 
       <Section chat={chat.id} id="jobs" label="Schedule" icon={<CalendarClock size={12} />} count={jobs.length}>

@@ -376,12 +376,24 @@
   }
 }
 
+/* The row the step ends on. It is `--h-row` tall — exactly the height of the copy button in it —
+   and the meta figures already filled it, so hosting the button here costs a step no height.
+   Floating it at the step's top-right instead put it in the reasoning head's corner: both are 28px
+   wide and both sat at `right: 0`, so the button covered the chevron that unfolds the reasoning. */
+.step-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  min-height: var(--h-row);
+}
+
+.step-foot .step-meta {
+  min-height: 0;
+}
+
 .step-copy {
-  position: absolute;
-  top: -12px;
-  right: 0;
   opacity: 0;
-  background: var(--bg-0);
   transition: opacity var(--t-1) var(--ease);
 }
 
