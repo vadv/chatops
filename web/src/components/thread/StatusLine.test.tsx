@@ -2,7 +2,7 @@
 // the window are split. Both are the numbers an operator acts on, so both are pinned.
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
-import { cacheShare, contextParts, modelState, StatusLine } from './StatusLine';
+import { CacheBreakdown, cacheShare, cacheTotals, contextParts, modelState, StatusLine } from './StatusLine';
 
 afterEach(cleanup);
 
@@ -65,6 +65,59 @@ describe('cacheShare', () => {
       cached: 8000,
       input: 10000,
     });
+  });
+});
+
+describe('cacheTotals', () => {
+  const a = (seq: number, input: number, cached: number, output = 0, ms = 0) => ({
+    seq,
+    kind: 'assistant',
+    ms,
+    usage: { input, cached, output },
+  });
+  it('sums sent, cached, generated and time across the turns', () => {
+    expect(cacheTotals([a(1, 10000, 0, 100, 500), a(2, 12000, 11000, 200, 700)])).toEqual({
+      input: 22000,
+      cached: 11000,
+      output: 300,
+      ms: 1200,
+      turns: 2,
+      cold: 0,
+    });
+  });
+  it('counts a cold read after the first, but not the natural cold start', () => {
+    const t = cacheTotals([a(1, 10000, 0), a(2, 12000, 11000), a(3, 13000, 1000)]);
+    expect(t.turns).toBe(3);
+    expect(t.cold).toBe(1);
+  });
+  it('is empty before any reading', () => {
+    expect(cacheTotals([{ seq: 1, kind: 'user' } as never])).toEqual({
+      input: 0,
+      cached: 0,
+      output: 0,
+      ms: 0,
+      turns: 0,
+      cold: 0,
+    });
+  });
+});
+
+describe('CacheBreakdown', () => {
+  const blocks = [
+    { seq: 1, kind: 'assistant', ms: 1000, usage: { input: 10000, cached: 0, output: 100 } },
+    { seq: 2, kind: 'assistant', ms: 2000, usage: { input: 12000, cached: 11000, output: 200 } },
+  ];
+  it('shows the thread totals and a column per call', () => {
+    const { container } = render(<CacheBreakdown blocks={blocks as never} />);
+    expect(screen.getByText('50% reused')).toBeInTheDocument();
+    expect(screen.getByText('Sent')).toBeInTheDocument();
+    expect(screen.getByText('Generated')).toBeInTheDocument();
+    expect(screen.getByText('Time')).toBeInTheDocument();
+    expect(container.querySelectorAll('.cache-col')).toHaveLength(2);
+  });
+  it('says so before any call reported', () => {
+    render(<CacheBreakdown blocks={[]} />);
+    expect(screen.getByText(/No model call/)).toBeInTheDocument();
   });
 });
 

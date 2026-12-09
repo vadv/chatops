@@ -4,7 +4,7 @@
 
 import { AlertTriangle, ChevronDown } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { compact } from '../../lib/format';
+import { compact, duration } from '../../lib/format';
 import { cx } from '../../lib/cx';
 import { navigate } from '../../lib/router';
 import { providerHealth } from '../../lib/signals';
@@ -57,21 +57,119 @@ export function contextParts(report: ContextReport | null, blocks: { kind: strin
   ];
 }
 
-/** The average share of the thread's prompts served from the prefix cache: total cached over total
- *  input across the assistant turns, or null before the first reply. A cloud router caches
- *  best-effort, so this reads as a calm average rather than a pass/fail on the last call. */
-export function cacheShare(blocks: { kind: string; usage?: { input: number | null; cached?: number | null } }[]) {
-  let cached = 0;
+type UsageLike = { input: number | null; output?: number | null; cached?: number | null };
+
+/** The whole thread's cache ledger: what was sent, reused, re-read, generated and how long it took,
+ *  summed over the assistant turns that carry a reading. `cold` counts the reads after the first that
+ *  came back mostly uncached — normal on a best-effort cloud router, a sign the prefix was rewritten or
+ *  evicted on a server that should keep it. */
+export type CacheTotals = { input: number; cached: number; output: number; ms: number; turns: number; cold: number };
+
+export function cacheTotals(blocks: { kind: string; ms?: number; usage?: UsageLike }[]): CacheTotals {
   let input = 0;
+  let cached = 0;
+  let output = 0;
+  let ms = 0;
+  let turns = 0;
+  let cold = 0;
   for (const b of blocks) {
     if (b.kind !== 'assistant') continue;
     const u = b.usage;
-    if (u && u.cached != null && u.input != null && u.input > 0) {
-      cached += u.cached;
-      input += u.input;
-    }
+    if (!u || u.input == null || u.input <= 0 || u.cached == null) continue;
+    turns += 1;
+    input += u.input;
+    cached += u.cached;
+    output += u.output ?? 0;
+    ms += b.ms ?? 0;
+    if (turns > 1 && u.cached < u.input * 0.9) cold += 1;
   }
-  return input > 0 ? { cached, input } : null;
+  return { input, cached, output, ms, turns, cold };
+}
+
+/** The average share of the thread's prompts served from the prefix cache, or null before the first
+ *  reply. A calm average over the whole thread, not a pass/fail on the last call. */
+export function cacheShare(blocks: { kind: string; usage?: { input: number | null; cached?: number | null } }[]) {
+  const t = cacheTotals(blocks);
+  return t.input > 0 ? { cached: t.cached, input: t.input } : null;
+}
+
+/** The cache ledger opened from the status line: the thread's totals and a per-turn strip of reuse,
+ *  so the cold start, the warming and any sudden miss are visible rather than guessed from one number.
+ *  Each column is one model call — its height the prompt size, its fill the share the server reused. */
+export function CacheBreakdown({ blocks }: { blocks: { seq: number; kind: string; ms?: number; usage?: UsageLike }[] }) {
+  const t = cacheTotals(blocks);
+  if (t.turns === 0) return <p className="ctx-foot">No model call has reported its usage yet.</p>;
+  const pct = Math.round((t.cached / t.input) * 100);
+  const fresh = t.input - t.cached;
+  const reads = blocks.filter((b) => b.kind === 'assistant' && b.usage?.input != null && b.usage.input > 0 && b.usage.cached != null);
+  const max = Math.max(1, ...reads.map((b) => b.usage!.input!));
+  return (
+    <>
+      <div className="ctx-head">
+        <span>Prefix cache</span>
+        <span className="num">{pct}% reused</span>
+      </div>
+      <div className="ctx-bar">
+        <span style={{ width: `${pct}%` }} />
+      </div>
+      <dl className="cache-totals">
+        <div>
+          <dt>Sent</dt>
+          <dd className="num">{compact(t.input)}</dd>
+        </div>
+        <div>
+          <dt>Cached</dt>
+          <dd className="num">{compact(t.cached)}</dd>
+        </div>
+        <div>
+          <dt>Re-read</dt>
+          <dd className="num">{compact(fresh)}</dd>
+        </div>
+        <div>
+          <dt>Generated</dt>
+          <dd className="num">{compact(t.output)}</dd>
+        </div>
+        <div>
+          <dt>Time</dt>
+          <dd className="num">{duration(t.ms)}</dd>
+        </div>
+        <div>
+          <dt>Turns</dt>
+          <dd className="num">{t.cold > 0 ? `${t.turns} · ${t.cold} cold` : t.turns}</dd>
+        </div>
+      </dl>
+      <div className="cache-legend">
+        <span>
+          <i className="hit" /> reused
+        </span>
+        <span>
+          <i className="fresh" /> re-read
+        </span>
+      </div>
+      <div className="cache-strip">
+        {reads.map((b) => {
+          const u = b.usage!;
+          const share = u.cached! / u.input!;
+          const h = Math.max(10, Math.round((u.input! / max) * 100));
+          return (
+            <span
+              key={b.seq}
+              className="cache-col"
+              style={{ height: `${h}%` }}
+              data-tip={`#${b.seq} · ${compact(u.input!)} sent · ${Math.round(share * 100)}% cached`}
+            >
+              <span className="cache-fresh" style={{ flexGrow: Math.max(0.0001, 1 - share) }} />
+              <span className="cache-hit" style={{ flexGrow: Math.max(0.0001, share) }} />
+            </span>
+          );
+        })}
+      </div>
+      <p className="ctx-foot">
+        Totals across the thread; each column is one call, its fill the share reused. The first read is cold by nature; a later cold read
+        means the prefix was rewritten or the server evicted it. A best-effort cloud router misses sometimes on its own.
+      </p>
+    </>
+  );
 }
 
 export function StatusLine({
@@ -176,9 +274,20 @@ export function StatusLine({
       )}
 
       {cache && (
-        <span className="sl-seg num" data-tip="Average share of this thread's prompts the server served from its prefix cache">
-          cache {Math.round((cache.cached / cache.input) * 100)}%
-        </span>
+        <Menu
+          label="What the prefix cache reused"
+          drop="up"
+          keepOpen
+          panelClassName="ctx-pop"
+          summary={
+            <span className="sl-seg num" data-tip="The whole thread's prefix-cache reuse">
+              cache {Math.round((cache.cached / cache.input) * 100)}%
+              <ChevronDown size={10} className="chev" />
+            </span>
+          }
+        >
+          <CacheBreakdown blocks={blocks} />
+        </Menu>
       )}
 
       {agentTitle && chat && (

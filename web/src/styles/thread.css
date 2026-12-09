@@ -1169,6 +1169,75 @@
   color: var(--fg-3);
 }
 
+/* The cache ledger opened from the status line: the thread's totals, and a strip where each column
+   is one model call — its height the prompt size, its fill the share the server reused. */
+.cache-totals {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--sp-2) var(--sp-3);
+  margin: 0 0 var(--sp-3);
+}
+.cache-totals > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cache-totals dt {
+  font-size: var(--fs-1);
+  color: var(--fg-3);
+}
+.cache-totals dd {
+  margin: 0;
+  font-size: var(--fs-2);
+  font-weight: 600;
+  color: var(--fg-1);
+}
+.cache-legend {
+  display: flex;
+  gap: var(--sp-3);
+  margin: 0 0 var(--sp-1);
+  font-size: var(--fs-1);
+  color: var(--fg-3);
+}
+.cache-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+.cache-legend i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+.cache-legend .hit {
+  background: var(--acc);
+}
+.cache-legend .fresh {
+  background: var(--fg-4);
+}
+.cache-strip {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 48px;
+  margin: 0 0 var(--sp-2);
+}
+.cache-col {
+  flex: 1 1 0;
+  min-width: 3px;
+  display: flex;
+  flex-direction: column;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--bg-5);
+}
+.cache-fresh {
+  background: var(--fg-4);
+}
+.cache-hit {
+  background: var(--acc);
+}
+
 /* An explicit model question stays above the composer and mirrors the push actions. */
 .question-card {
   width: calc(100% - 32px);
