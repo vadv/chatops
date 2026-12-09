@@ -1315,17 +1315,6 @@
   text-transform: uppercase;
 }
 
-.settings-sheet .field-row {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-1);
-}
-
-.settings-sheet .field-row .input {
-  flex: 1;
-  min-width: 0;
-}
-
 /* What takes the chat away is the one thing on the sheet that is not a setting. */
 .settings-sheet .danger {
   padding-top: var(--sp-4);

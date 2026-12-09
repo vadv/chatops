@@ -207,6 +207,19 @@ select.input {
   gap: var(--sp-1);
 }
 
+/* A field whose control is not alone on its line: the input and the button beside it. Without
+   this the <span> stays inline, the input takes the whole line, and the button wraps under it. */
+.field-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.field-row .input {
+  flex: 1;
+  min-width: 0;
+}
+
 .field-label {
   font-size: var(--fs-2);
   font-weight: 600;
