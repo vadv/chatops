@@ -6,7 +6,9 @@ import { key } from './api';
 export interface StreamHandlers {
   onEvent: (event: unknown) => void;
   onOpen?: () => void;
-  onFail?: (message: string) => void;
+  /** `terminal` when the service answered with a reason of its own: the same request would
+   *  answer the same way, so retrying would only hide it. */
+  onFail?: (message: string, terminal?: boolean) => void;
 }
 
 /** The service pings an idle stream every 15s. Three of those without a byte means the socket is
@@ -47,7 +49,17 @@ export function openStream(path: string, handlers: StreamHandlers): () => void {
           handlers.onFail?.('not-found');
           return;
         }
-        if (!res.ok || !res.body) throw new Error(`stream failed (${res.status})`);
+        if (!res.ok || !res.body) {
+          // A thread that cannot be loaded answers 500 with a message naming the block. That is
+          // not a blip: reopening it a thousand times says the same thing, and a spinner forever
+          // reads as an empty thread rather than a broken one.
+          const reason = await serviceError(res);
+          if (reason) {
+            handlers.onFail?.(reason, true);
+            return;
+          }
+          throw new Error(`stream failed (${res.status})`);
+        }
         attempt = 0;
         handlers.onOpen?.();
         beat();
@@ -69,6 +81,16 @@ export function openStream(path: string, handlers: StreamHandlers): () => void {
     lifecycle.closed = true;
     controller?.abort();
   };
+}
+
+/** The service's own error message, when it answered with one; `null` for a bare status. */
+async function serviceError(res: Response): Promise<string | null> {
+  try {
+    const body = (await res.json()) as { error?: { message?: string } };
+    return body.error?.message ?? null;
+  } catch {
+    return null;
+  }
 }
 
 async function pump(body: ReadableStream<Uint8Array>, onEvent: (event: unknown) => void, beat: () => void) {

@@ -475,7 +475,11 @@ export function ThreadView({ id }: { id: string }) {
           )}
 
           <div className="scroller" ref={scroller} onScroll={onScroll}>
-            {empty && state.connection !== 'live' ? (
+            {empty && state.connection === 'failed' ? (
+              <div className="thread-wait failed" role="alert">
+                <TriangleAlert size={15} /> <span>{state.error ?? 'This thread could not be opened.'}</span>
+              </div>
+            ) : empty && state.connection !== 'live' ? (
               <div className="thread-wait" role="status">
                 <Spinner /> <span className="shimmer">Opening thread…</span>
               </div>

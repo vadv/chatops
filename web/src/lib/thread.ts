@@ -10,7 +10,7 @@ import { openStream } from './sse';
 import { toast } from './toasts';
 import type { Block, Part, PendingQuestion, Queued, ThreadMeta } from './types';
 
-export type Connection = 'connecting' | 'live' | 'reconnecting';
+export type Connection = 'connecting' | 'live' | 'reconnecting' | 'failed';
 
 export interface ThreadState {
   meta: ThreadMeta | null;
@@ -122,8 +122,12 @@ export class ThreadStore {
     if (this.close) return;
     this.close = openStream(`/threads/${this.id}/stream`, {
       onEvent: (event) => this.apply(event as Event),
-      onOpen: () => this.set({ connection: 'live', error: null }),
-      onFail: (message) => this.set({ connection: 'reconnecting', error: message }),
+      // Not `live` yet: the socket being open says nothing about the transcript. Every
+      // connection starts with a snapshot, and that is what makes the thread live — calling it
+      // live here shows an empty thread for the moment the snapshot is still in flight.
+      onOpen: () => this.set({ error: null }),
+      onFail: (message, terminal) =>
+        this.set({ connection: terminal ? 'failed' : 'reconnecting', error: message }),
     });
   }
 

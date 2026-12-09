@@ -65,6 +65,14 @@
   font-size: 13px;
 }
 
+/* The reason a thread would not open is a sentence, not a label: it has to wrap and stay
+   readable rather than sit on one line next to its icon. */
+.thread-wait.failed {
+  align-items: center;
+  text-align: center;
+  line-height: 1.5;
+}
+
 /* ---- timeline ----------------------------------------------------------------------- */
 
 .timeline {
