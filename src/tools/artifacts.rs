@@ -215,7 +215,7 @@ async fn artifact_read(ctx: ToolCtx, args: Value) -> ToolResult {
 }
 
 async fn artifact_grep(ctx: ToolCtx, args: Value) -> ToolResult {
-    let query = required(&args, "query")?;
+    let query = required(&args, "query")?.to_string();
     let explicit_thread = arg(&args, "thread_id");
     let thread_id = explicit_thread
         .map(str::to_string)
@@ -237,7 +237,9 @@ async fn artifact_grep(ctx: ToolCtx, args: Value) -> ToolResult {
     // `max` hits happen to belong to other tools.
     let tool_filter = arg(&args, "tool").map(str::to_string);
     let manifests = std::cell::RefCell::new(std::collections::HashMap::<String, Manifest>::new());
-    let tool_of = |path: &str| -> Option<String> {
+    let chat_id = ctx.chat_id.clone();
+    let app = ctx.app.clone();
+    let tool_of = move |path: &str| -> Option<String> {
         let mut parts = path.split('/');
         let thread = parts.next()?;
         parts.next()?; // results | calls
@@ -245,16 +247,26 @@ async fn artifact_grep(ctx: ToolCtx, args: Value) -> ToolResult {
         let mut cache = manifests.borrow_mut();
         let m = cache.entry(thread.to_string()).or_insert_with(|| {
             Manifest::load(&artifacts::manifest_path(
-                &ctx.app.store.thread_dir_path(&ctx.chat_id, thread),
+                &app.store.thread_dir_path(&chat_id, thread),
             ))
         });
         m.lookup(seq).map(|i| i.tool.clone())
     };
-    let in_tool = |path: &str| match tool_filter.as_deref() {
+    // The walk and its filter move into the blocking task, while the "No matches" line below
+    // still names the tool: the message keeps its own copy.
+    let walked_filter = tool_filter.clone();
+    let in_tool = move |path: &str| match walked_filter.as_deref() {
         None => true,
         Some(tf) => tool_of(path).is_some_and(|t| t == tf),
     };
-    let lines = crate::search::grep(&root, query, under.as_deref(), Some(&in_tool), 200)?;
+    // The walk reads every artifact it can reach, so it runs off the async worker: a grep over
+    // a few hundred MB of `container_exec` output must not hold up every request on that worker.
+    let pattern = query.clone();
+    let lines = tokio::task::spawn_blocking(move || {
+        crate::search::grep(&root, &pattern, under.as_deref(), Some(&in_tool), 200)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
 
     if lines.is_empty() {
         let scope = match tool_filter.as_deref() {
