@@ -552,6 +552,35 @@ pub fn find_unpaired(blocks: &[Block]) -> Vec<Unpaired> {
     found
 }
 
+/// The gap that appending can still repair: an assistant whose calls are not all answered, and
+/// which is the last block that is not a tool result, so nothing has landed past it yet. Returns
+/// its position and the call ids still missing — the crash may have written some results before
+/// dying, and only the rest need a placeholder.
+///
+/// `None` when the tail is paired, or when the gap sits in the middle of the log: there a newer
+/// message has already been appended over it and no append can close it. That one is `ensure`'s
+/// to report, and the logged rewrite in `load_thread` is the only thing that can repair it.
+pub fn trailing_gap(blocks: &[Block]) -> Option<(usize, Vec<String>)> {
+    let at = blocks
+        .iter()
+        .rposition(|b| !matches!(b.kind, Kind::Tool))?;
+    if blocks[at].kind != Kind::Assistant {
+        return None;
+    }
+    let answered: Vec<&str> = blocks[at + 1..]
+        .iter()
+        .filter_map(|t| t.call.as_ref())
+        .map(|c| c.id.as_str())
+        .collect();
+    let missing: Vec<String> = blocks[at]
+        .tool_calls()
+        .iter()
+        .map(|(c, _)| c.id.clone())
+        .filter(|id| !answered.contains(&id.as_str()))
+        .collect();
+    (!missing.is_empty()).then_some((at, missing))
+}
+
 /// Whether the log already answers `u`: the assistant's entry is in the file, and every call it
 /// asked for has a tool result among the entries right after it. Then the model's view is
 /// coherent there, nothing has to be written for the lost results, and what it was sent stays

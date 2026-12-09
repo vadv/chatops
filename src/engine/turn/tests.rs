@@ -1766,6 +1766,97 @@ async fn a_legacy_transcript_with_an_unpaired_assistant_in_the_middle_does_not_o
     assert!(e.message.contains("block #2"), "{}", e.message);
 }
 
+/// The service died inside the commit that writes a step's tool results: one result is on disk,
+/// the second is not. The unanswered assistant is then no longer the last block, so a repair
+/// that only looks at the tail would miss it — and the first message appended over the gap would
+/// turn it into a mid-log hole that no append can close. `trailing_gap` finds it by shape.
+#[tokio::test]
+async fn a_crash_between_two_tool_results_is_repaired_on_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests(dir.path()).await;
+    let chat = app
+        .store
+        .create_chat_with("Partial", "default", crate::store::MODE_ACT, vec![])
+        .await
+        .unwrap();
+    let meta = crate::store::ThreadMeta {
+        id: ids::ulid(),
+        chat: chat.id.clone(),
+        title: "Partial".into(),
+        status: IDLE.into(),
+        created: ids::now_rfc3339(),
+        updated: ids::now_rfc3339(),
+        digest_upto: 0,
+        digest_w: 0,
+        last_error: None,
+        waiting_for_user: None,
+        provider: "mock".into(),
+    };
+    let nonce = ids::nonce();
+    app.store.create_thread(&meta, &nonce).await.unwrap();
+
+    let ts = ids::now_rfc3339();
+    let call = |id: &str| transcript::Call {
+        id: id.into(),
+        name: "memory_list".into(),
+    };
+    let mut a = Block::assistant(2, &ts, "mock");
+    a.complete = true;
+    for id in ["c1", "c2"] {
+        a.parts.push(transcript::Part {
+            kind: transcript::PartKind::Tool,
+            text: "{}".into(),
+            call: Some(call(id)),
+            ms: None,
+        });
+    }
+    a.attrs.insert("stop".into(), json!("tool_calls"));
+    // The first result landed; the crash took the second.
+    let r1 = Block::tool(3, &ts, call("c1"));
+    {
+        let mut w = transcript::Writer::open(&app.store.thread_file(&chat.id, &meta.id), &nonce)
+            .await
+            .unwrap();
+        w.simple(&Block::user(1, &ts, "one"));
+        w.begin(&a);
+        for id in ["c1", "c2"] {
+            w.part_begin(
+                "call",
+                Some(&json!({ "id": id, "name": "memory_list" })),
+            );
+            w.push("{}");
+            w.part_end("call", None);
+        }
+        w.end(Some(&json!({ "stop": "tool_calls" })));
+        w.simple(&r1);
+        w.sync().await.unwrap();
+    }
+
+    let h = app
+        .load_thread(&chat.id, &meta.id)
+        .await
+        .expect("the thread opened");
+    let blocks = h.inner.lock().unwrap().blocks.clone();
+    let placeholders: Vec<&Block> = blocks
+        .iter()
+        .filter(|b| b.kind == Kind::Tool)
+        .filter(|b| b.attrs.get("code").and_then(|v| v.as_str()) == Some("interrupted"))
+        .collect();
+    assert_eq!(
+        placeholders.len(),
+        1,
+        "exactly the missing call gets a placeholder"
+    );
+    assert_eq!(
+        placeholders[0].attrs.get("call").and_then(|v| v.as_str()),
+        Some("c2")
+    );
+    assert!(
+        crate::wire::find_unpaired(&blocks).is_empty(),
+        "the repaired transcript leaves no gap for `ensure` to report"
+    );
+}
+
 /// A single turn can outgrow the window on its own — many retrieval pages, or a reasoning
 /// model's long thinking. Whole-turn folds cannot help; the fold then stops right before the
 /// turn's last step, so the earlier steps and their results go into the digest and the last step

@@ -41,10 +41,8 @@ impl App {
         // The service stopped mid-turn. Two repairs, in this order, both at the tail:
         // 1. A block without its `end` marker is sealed (with `stop=interrupted` for an
         //    assistant).
-        // 2. An assistant with tool calls that has no result for them — sealed before
-        //    the crash or just sealed above — gets a placeholder tool block per call, so
-        //    the model's request stays paired. The notice comes last.
-        let mut pending: Option<usize> = None;
+        // 2. An assistant whose calls are not all answered gets a placeholder tool block per
+        //    missing call, so the model's request stays paired. The notice comes last.
         let mut cut = false;
         if let Some(last) = blocks.last()
             && !last.complete
@@ -62,25 +60,18 @@ impl App {
             if let Some(stop) = interrupted {
                 blocks[cut].attrs.insert("stop".into(), stop);
             }
-            if blocks[cut].kind == Kind::Assistant && !blocks[cut].tool_calls().is_empty() {
-                pending = Some(cut);
-            }
         }
         // A sealed assistant whose calls have no result is repaired whatever its recorded stop
-        // reason says: the missing result is what makes the request unsendable.
-        if pending.is_none()
-            && let Some(last) = blocks.last()
-            && last.kind == Kind::Assistant
-            && !last.tool_calls().is_empty()
-        {
-            pending = Some(blocks.len() - 1);
-        }
+        // reason says: the missing result is what makes the request unsendable. It is found by
+        // shape rather than by position, because the crash may have landed some results before
+        // dying and left the unanswered assistant no longer the last block.
         let mut repaired = false;
-        if let Some(idx) = pending {
-            let calls: Vec<Call> = blocks[idx]
+        if let Some((at, missing)) = crate::wire::trailing_gap(&blocks) {
+            let calls: Vec<Call> = blocks[at]
                 .tool_calls()
                 .into_iter()
                 .map(|(c, _)| c)
+                .filter(|c| missing.contains(&c.id))
                 .collect();
             let first = blocks.last().map_or(1, |b| b.seq + 1);
             for (i, call) in calls.into_iter().enumerate() {
