@@ -1735,3 +1735,149 @@ async fn a_legacy_transcript_with_an_unpaired_assistant_in_the_middle_does_not_o
     assert!(e.message.contains(&meta.id), "{}", e.message);
     assert!(e.message.contains("block #2"), "{}", e.message);
 }
+
+/// A single turn can outgrow the window on its own — many retrieval pages, or a reasoning
+/// model's long thinking. Whole-turn folds cannot help; the fold then stops right before the
+/// turn's last step, so the earlier steps and their results go into the digest and the last step
+/// stays verbatim. One such fold per build: the next pass finds the same boundary and stops.
+#[tokio::test]
+async fn a_turn_too_big_on_its_own_folds_its_earlier_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests(dir.path()).await;
+    let chat = app
+        .store
+        .create_chat_with("Long", "default", crate::store::MODE_ACT, vec![])
+        .await
+        .unwrap();
+    let h = app.create_thread(&chat.id, None).await.unwrap();
+    let mut provider = app
+        .providers()
+        .await
+        .providers
+        .into_iter()
+        .find(|p| p.mock)
+        .expect("the mock provider");
+    provider.context_window = 8_192;
+    provider.max_output_tokens = 1_024;
+    let model = app.model(&provider);
+
+    // Each result alone is larger than the whole budget, so no window of this turn fits.
+    let big = "y".repeat(24_000);
+    let ts = ids::now_rfc3339();
+    let call = |id: &str| transcript::Call {
+        id: id.into(),
+        name: "memory_list".into(),
+    };
+    let step = |seq: u64, id: &str| {
+        let mut a = Block::assistant(seq, &ts, "mock");
+        a.complete = true;
+        a.parts.push(transcript::Part {
+            kind: transcript::PartKind::Tool,
+            text: "{}".into(),
+            call: Some(call(id)),
+            ms: None,
+        });
+        a.attrs.insert("stop".into(), json!("tool_calls"));
+        a
+    };
+    let result = |seq: u64, id: &str| {
+        let mut t = Block::tool(seq, &ts, call(id));
+        t.output = big.clone();
+        t.complete = true;
+        t.attrs.insert("ok".into(), json!(true));
+        t.attrs.insert("ms".into(), json!(1));
+        t
+    };
+    let ask = |id: &str| crate::llm::ToolCall {
+        id: id.into(),
+        name: "memory_list".into(),
+        args: "{}".into(),
+    };
+    let entries = vec![
+        (1, Msg::User("look".into())),
+        (
+            2,
+            Msg::Assistant {
+                content: String::new(),
+                reasoning: None,
+                tool_calls: vec![ask("c1")],
+            },
+        ),
+        (
+            3,
+            Msg::Tool {
+                call_id: "c1".into(),
+                content: big.clone(),
+            },
+        ),
+        (
+            4,
+            Msg::Assistant {
+                content: String::new(),
+                reasoning: None,
+                tool_calls: vec![ask("c2")],
+            },
+        ),
+        (
+            5,
+            Msg::Tool {
+                call_id: "c2".into(),
+                content: big.clone(),
+            },
+        ),
+    ];
+    {
+        let mut inner = h.lock();
+        inner.blocks = vec![
+            Block::user(1, &ts, "look"),
+            step(2, "c1"),
+            result(3, "c1"),
+            step(4, "c2"),
+            result(5, "c2"),
+        ];
+        inner.wire = entries
+            .into_iter()
+            .enumerate()
+            .map(|(i, (seq, msg))| crate::wire::WireEntry {
+                w: i as u64 + 1,
+                seq,
+                msg,
+            })
+            .collect();
+    }
+
+    let built = tokio::time::timeout(
+        Duration::from_secs(20),
+        build_context(&app, &h, model.as_ref(), &provider),
+    )
+    .await
+    .expect("the build returns")
+    .unwrap();
+    assert!(
+        h.meta().digest_upto >= 3,
+        "the first step and its result went into the digest: {:?}",
+        h.meta()
+    );
+    assert!(
+        !built
+            .messages
+            .iter()
+            .any(|m| matches!(m, Msg::Tool { call_id, .. } if call_id == "c1")),
+        "the folded step's result is still in the window"
+    );
+    assert!(
+        built
+            .messages
+            .iter()
+            .any(|m| matches!(m, Msg::Tool { call_id, .. } if call_id == "c2")),
+        "the last step's result stays verbatim"
+    );
+    // The second build finds the same boundary and returns instead of folding again.
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        build_context(&app, &h, model.as_ref(), &provider),
+    )
+    .await
+    .expect("the second build returns")
+    .unwrap();
+}

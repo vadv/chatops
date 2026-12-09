@@ -297,10 +297,32 @@ pub(super) async fn build_context(
         // Over budget: fold whole turns, oldest first, keeping the newest few verbatim.
         // Each round re-reads the digest pointer and the log; `keep` widens when no
         // fold is possible at the current width, down to folding everything before the
-        // newest turn. When even that is not enough, the turn runs on what there is.
+        // newest turn. What is left is one fold inside that turn, before its last step.
         if keep == 0 {
-            tracing::warn!(thread = %h.id, tokens = built.tokens, budget = provider.prompt_budget(), "context over budget with nothing left to fold");
-            return Ok(built);
+            let before = h.meta().digest_upto;
+            let Some(to) = newest_turn_target(&h.blocks()).filter(|to| *to > before) else {
+                tracing::warn!(thread = %h.id, tokens = built.tokens, budget = provider.prompt_budget(), "context over budget with nothing left to fold");
+                return Ok(built);
+            };
+            phase(app, h, "compacting");
+            if let Err(e) = compact(app, h, model, provider, before + 1, to).await {
+                tracing::warn!(thread = %h.id, error = %e, "compaction failed");
+                notice(
+                    app,
+                    h,
+                    "error",
+                    &format!("Could not fold older blocks into the digest: {e}"),
+                )
+                .await
+                .ok();
+                return Ok(built);
+            }
+            if h.meta().digest_upto == before {
+                tracing::warn!(thread = %h.id, tokens = built.tokens, budget = provider.prompt_budget(), "context over budget; the fold inside the newest turn moved nothing");
+                return Ok(built);
+            }
+            // The pointer moved, so the next pass rebuilds; it finds the same `to` and stops.
+            continue;
         }
         let before = h.meta().digest_upto;
         let Some(to) = fold_target(&h.blocks(), before, keep) else {
@@ -329,6 +351,28 @@ pub(super) async fn build_context(
             keep -= 1;
         }
     }
+}
+
+/// Where a fold may stop inside the newest turn: right before its last assistant block, so the
+/// turn's earlier steps — their calls and results — go into the digest and the last step stays
+/// verbatim. `None` when the turn has fewer than two assistant blocks: nothing of it can be
+/// folded without folding its only step.
+fn newest_turn_target(blocks: &[Block]) -> Option<u64> {
+    let last_user = blocks.iter().rposition(|b| b.kind == Kind::User)?;
+    let last_assistant = blocks.iter().rposition(|b| b.kind == Kind::Assistant)?;
+    // The first step of the turn is its last: there is nothing before it to fold.
+    if last_assistant < last_user + 2 {
+        return None;
+    }
+    let first_assistant = blocks[last_user + 1..]
+        .iter()
+        .position(|b| b.kind == Kind::Assistant)?;
+    // Only one step in this turn.
+    if last_assistant < last_user + 1 + first_assistant + 1 {
+        return None;
+    }
+    // The block right before the last step.
+    blocks[..last_assistant].iter().map(|b| b.seq).max()
 }
 
 /// Where to fold up to: the block just before the `keep`-th newest turn starts. `None`

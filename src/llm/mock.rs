@@ -27,14 +27,21 @@ impl ChatModel for MockProvider {
                     .map(str::to_string)
             })
             .collect();
-        // Where are we in the script: tool results delivered since the last user message.
-        let step = req
-            .messages
-            .iter()
-            .rev()
-            .take_while(|m| !matches!(m, Msg::User(_)))
-            .filter(|m| matches!(m, Msg::Tool { .. }))
-            .count();
+        // Where are we in the script: tool results delivered since the operator's last message.
+        // A `[system]` notice is the service talking, not a new turn. With none of the operator's
+        // messages in the request, the turn's start sits in the digest (a fold inside the turn):
+        // the script's tool steps are over and the reply finishes the turn.
+        let is_operator = |m: &Msg| matches!(m, Msg::User(t) if !t.starts_with("[system]"));
+        let step = if req.messages.iter().any(is_operator) {
+            req.messages
+                .iter()
+                .rev()
+                .take_while(|m| !is_operator(m))
+                .filter(|m| matches!(m, Msg::Tool { .. }))
+                .count()
+        } else {
+            usize::MAX
+        };
         let question: String = req
             .messages
             .iter()
