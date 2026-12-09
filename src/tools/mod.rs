@@ -367,6 +367,18 @@ pub fn build() -> Registry {
         },
         |ctx, args| async move { thread_read(ctx, args).await },
     );
+    r.register(
+        ToolSpec {
+            name: "compact_context",
+            category: "thread",
+            read_only: false,
+            always: false,
+            timeout: None,
+            description: "Fold this thread's oldest turns into its digest now. Its context window is about to run out and the fold is what frees room: the oldest whole turns are replaced by a summary the thread keeps reading, the newest three turns stay verbatim. Nothing is deleted from the transcript. Use it when you can tell the old part of the conversation is no longer needed verbatim — not on every step: a fold costs a model call and loses detail.",
+            parameters: obj(&[], &[]),
+        },
+        |ctx, _args| async move { compact_context(ctx).await },
+    );
     crate::containers::register(&mut r);
     crate::search::register(&mut r);
     crate::web::register(&mut r);
@@ -441,6 +453,7 @@ pub fn build() -> Registry {
             Ok("The notification was handed to browsers with Agent message enabled.".into())
         },
     );
+    artifacts::register(&mut r);
     r
 }
 pub(crate) fn obj(fields: &[(&str, &str, &str)], required: &[&str]) -> Value {
@@ -549,7 +562,8 @@ fn snippet(line: &str, re: &regex::Regex, max_chars: usize) -> String {
 
 // What the children need of each other, kept inside this module.
 use memory::{memory_delete, memory_list, memory_read, memory_write};
-use thread::{thread_list, thread_read, thread_search};
+mod artifacts;
+use thread::{compact_context, thread_list, thread_read, thread_search};
 
 mod memory;
 mod thread;

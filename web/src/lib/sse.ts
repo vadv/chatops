@@ -9,6 +9,11 @@ export interface StreamHandlers {
   onFail?: (message: string) => void;
 }
 
+/** The service pings an idle stream every 15s. Three of those without a byte means the socket is
+ *  gone and no one will ever say so: a connection black-holed by a proxy, or one a laptop slept
+ *  through, just waits, and the screen keeps showing whatever it last learned. */
+const SILENCE_LIMIT = 45_000;
+
 export function openStream(path: string, handlers: StreamHandlers): () => void {
   const lifecycle = { closed: false };
   let attempt = 0;
@@ -17,6 +22,17 @@ export function openStream(path: string, handlers: StreamHandlers): () => void {
   async function run() {
     while (!lifecycle.closed) {
       controller = new AbortController();
+      // The watchdog aborts a quiet connection, which is the same shape as any other failure: the
+      // loop below waits out the backoff and opens a fresh one.
+      let quiet = false;
+      let silence: ReturnType<typeof setTimeout> | undefined;
+      const beat = () => {
+        clearTimeout(silence);
+        silence = setTimeout(() => {
+          quiet = true;
+          controller?.abort();
+        }, SILENCE_LIMIT);
+      };
       try {
         const k = key.get();
         const res = await fetch(`/api${path}`, {
@@ -34,11 +50,14 @@ export function openStream(path: string, handlers: StreamHandlers): () => void {
         if (!res.ok || !res.body) throw new Error(`stream failed (${res.status})`);
         attempt = 0;
         handlers.onOpen?.();
-        await pump(res.body, handlers.onEvent);
-        if (!closed) handlers.onFail?.('The server closed the stream');
+        beat();
+        await pump(res.body, handlers.onEvent, beat);
+        if (!lifecycle.closed) handlers.onFail?.('The server closed the stream');
       } catch (err) {
-        if (lifecycle.closed || controller.signal.aborted) return;
-        handlers.onFail?.(err instanceof Error ? err.message : 'stream failed');
+        if (lifecycle.closed) return;
+        handlers.onFail?.(quiet ? 'The stream went quiet' : err instanceof Error ? err.message : 'stream failed');
+      } finally {
+        clearTimeout(silence);
       }
       if (lifecycle.closed) return;
       await sleep(Math.min(15_000, 400 * 2 ** attempt++) * (0.6 + Math.random() * 0.8));
@@ -52,13 +71,14 @@ export function openStream(path: string, handlers: StreamHandlers): () => void {
   };
 }
 
-async function pump(body: ReadableStream<Uint8Array>, onEvent: (event: unknown) => void) {
+async function pump(body: ReadableStream<Uint8Array>, onEvent: (event: unknown) => void, beat: () => void) {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buf = '';
   for (;;) {
     const { value, done } = await reader.read();
     if (done) return;
+    beat();
     // Normalize line endings; a lone trailing \r waits for the next chunk.
     buf = (buf + decoder.decode(value, { stream: true })).replace(/\r\n/g, '\n');
     for (let cut = buf.indexOf('\n\n'); cut >= 0; cut = buf.indexOf('\n\n')) {

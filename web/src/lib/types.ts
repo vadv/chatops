@@ -38,8 +38,9 @@ export interface ProviderRow {
 }
 
 export interface ProviderConfig {
-  /** The provider a thread with no choice of its own asks; null when there is none. */
-  default: string | null;
+  /** The server the new-thread form preselects; "" when nothing is preselected. It answers no
+   *  thread on its own — every thread carries its own `provider`. */
+  default: string;
   providers: Provider[];
 }
 
@@ -188,8 +189,9 @@ export interface ThreadMeta {
   chat: string;
   title: string;
   status: ThreadStatus;
-  /** The named server this thread asks; nothing means the service's own endpoint. */
-  provider?: string | null;
+  /** The named server this thread asks, and the only one it can ask. "" means nobody chose:
+   *  the thread refuses to run rather than asking whatever the service prefers. */
+  provider?: string;
   /** What the running turn is busy with; absent when idle. */
   phase?: string | null;
   created: string;
@@ -292,6 +294,13 @@ export interface ShellInfo {
   exited: boolean;
 }
 
+/** What a requested fold did: where the digest now reaches, and its size. */
+export interface FoldReport {
+  folded_upto: number;
+  digest_w: number;
+  digest_tokens: number;
+}
+
 /** What the next prompt of a thread will hold: the composer's context readout. Tokens are the builder's estimate. */
 export interface ContextReport {
   /** The model's context window, as configured. */
@@ -300,9 +309,11 @@ export interface ContextReport {
   budget: number;
   reply: number;
   estimated: number;
-  /** Seq of the first block that is in the window verbatim. */
-  from: number;
+  /** Seq of the first block sent after the digest. */
+  window_from: number;
   digest_upto: number;
+  /** The prompt is larger than the budget and nothing older could be folded. */
+  over_budget: boolean;
   /** Input tokens of the newest model call, as the model server counted them. */
   reported: number | null;
   parts: Record<'instructions' | 'tools' | 'digest' | 'user' | 'assistant' | 'reasoning' | 'calls' | 'results', number>;

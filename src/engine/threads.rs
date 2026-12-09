@@ -32,11 +32,24 @@ impl App {
         thread_id: &str,
     ) -> Result<Arc<ThreadHandle>, AppError> {
         let (nonce, mut blocks) = self.store.read_transcript(chat_id, thread_id).await?;
-        let (meta, queue) = self.store.read_thread_state(chat_id, thread_id).await?;
-        let mut writer = Writer::open(&self.store.thread_file(chat_id, thread_id), &nonce).await?;
+        let (mut meta, queue) = self.store.read_thread_state(chat_id, thread_id).await?;
+        let thread_file = self.store.thread_file(chat_id, thread_id);
+        // A transcript-only writer for the repair below; the real one, with the wire log,
+        // is opened once the transcript is consistent and `wire::ensure` has run.
+        let mut writer = Writer::open(&thread_file, &nonce).await?;
 
-        // A block without its `end` marker means the process died mid-turn: seal it.
-        if blocks.last().is_some_and(|b| !b.complete) {
+        // The service stopped mid-turn. Two repairs, in this order, both at the tail:
+        // 1. A block without its `end` marker is sealed (with `stop=interrupted` for an
+        //    assistant).
+        // 2. An assistant with tool calls that has no result for them — sealed before
+        //    the crash or just sealed above — gets a placeholder tool block per call, so
+        //    the model's request stays paired. The notice comes last.
+        let mut pending: Option<usize> = None;
+        let mut cut = false;
+        if let Some(last) = blocks.last()
+            && !last.complete
+        {
+            cut = true;
             let cut = blocks.len() - 1;
             if let Some(label) = blocks[cut].open_part {
                 writer.part_end(label, None);
@@ -49,12 +62,47 @@ impl App {
             if let Some(stop) = interrupted {
                 blocks[cut].attrs.insert("stop".into(), stop);
             }
-            let notice = Block::system(
-                blocks[cut].seq + 1,
-                ids::now_rfc3339(),
-                "interrupted",
-                "Interrupted: the service stopped while this turn was running.",
-            );
+            if blocks[cut].kind == Kind::Assistant && !blocks[cut].tool_calls().is_empty() {
+                pending = Some(cut);
+            }
+        }
+        // A sealed assistant whose calls have no result is repaired whatever its recorded stop
+        // reason says: the missing result is what makes the request unsendable.
+        if pending.is_none()
+            && let Some(last) = blocks.last()
+            && last.kind == Kind::Assistant
+            && !last.tool_calls().is_empty()
+        {
+            pending = Some(blocks.len() - 1);
+        }
+        let mut repaired = false;
+        if let Some(idx) = pending {
+            let calls: Vec<Call> = blocks[idx]
+                .tool_calls()
+                .into_iter()
+                .map(|(c, _)| c)
+                .collect();
+            let first = blocks.last().map_or(1, |b| b.seq + 1);
+            for (i, call) in calls.into_iter().enumerate() {
+                let mut ph = Block::tool(first + i as u64, ids::now_rfc3339(), call);
+                ph.output = "The service stopped before the tool ran.".into();
+                ph.complete = true;
+                ph.attrs.insert("ok".into(), json!(false));
+                ph.attrs.insert("ms".into(), json!(0));
+                ph.attrs.insert("code".into(), json!("interrupted"));
+                writer.tool_result(&ph);
+                blocks.push(ph);
+            }
+            repaired = true;
+        }
+        if cut || repaired {
+            let seq = blocks.last().map_or(1, |b| b.seq + 1);
+            let text = if repaired {
+                "Interrupted: the service stopped while tools were running."
+            } else {
+                "Interrupted: the service stopped while this turn was running."
+            };
+            let notice = Block::system(seq, ids::now_rfc3339(), "interrupted", text);
             writer.simple(&notice);
             blocks.push(notice);
         }
@@ -73,6 +121,65 @@ impl App {
             .into_iter()
             .filter(|q| !delivered.contains(&q.id))
             .collect();
+        // Rebuild or repair the artifact manifest and files from the transcript, then the
+        // wire log from both. Order matters: placeholders written above must have manifest
+        // items before their wire entries are rendered.
+        // A fresh masker, not the cached one: this runs at load, before the turn that may
+        // add secrets, and a cache entry built here would go stale without a bump.
+        let masker = self.fresh_masker(chat_id).await;
+        let artifacts =
+            crate::artifacts::ensure(&self.store, chat_id, thread_id, &blocks, &masker).await;
+        let wire_path = self
+            .store
+            .thread_dir_path(chat_id, thread_id)
+            .join("wire.jsonl");
+        let thread_id_owned = thread_id.to_string();
+        let (wire, report) = crate::wire::ensure(&wire_path, &blocks, |b| match b.kind {
+            Kind::User | Kind::System => Some(crate::wire::user(b, &masker)),
+            Kind::Assistant => crate::wire::assistant(
+                b,
+                &masker,
+                &crate::wire::WireCtx {
+                    thread_id: &thread_id_owned,
+                    artifacts: &artifacts,
+                },
+            ),
+            Kind::Tool => Some(crate::wire::tool(
+                b,
+                &masker,
+                &crate::wire::WireCtx {
+                    thread_id: &thread_id_owned,
+                    artifacts: &artifacts,
+                },
+            )),
+        })
+        .await
+        .map_err(|e| {
+            tracing::error!(thread = %thread_id, error = %e, "wire log cannot be made consistent");
+            AppError::internal(format!("thread {thread_id}: {e}"))
+        })?;
+        if let Some((from, to)) = report.migrated {
+            tracing::warn!(thread = %thread_id, from, to, "wire log migrated");
+        }
+        // The digest pointer on the wire is the `w` of the last folded entry. Computed from
+        // the log as it stands now — on first load, after a migration, or after a repair —
+        // so a thread that was compacted before the wire log existed does not send its
+        // digest and then every folded entry again.
+        let digest_w = wire
+            .iter()
+            .filter(|e| e.seq <= meta.digest_upto)
+            .map(|e| e.w)
+            .max()
+            .unwrap_or(0);
+        if digest_w != meta.digest_w {
+            meta.digest_w = digest_w;
+            let queue_vec: Vec<Queued> = queue.clone().into_iter().collect();
+            self.store.write_thread_state(&meta, &queue_vec).await?;
+        }
+        if report.appended > 0 {
+            tracing::info!(thread = %thread_id, appended = report.appended, "wire log repaired");
+        }
+        let writer = Writer::open_with_wire(&thread_file, &nonce, Some(&wire_path)).await?;
         let (tx, _) = broadcast::channel(EVENT_CAPACITY);
         let handle = Arc::new(ThreadHandle {
             id: thread_id.to_string(),
@@ -86,6 +193,10 @@ impl App {
                 stop_reason: None,
                 phase: None,
                 tx,
+                artifacts,
+                wire,
+                poisoned: false,
+                compact_requested: false,
             }),
             gate: AsyncMutex::new(()),
             writer: AsyncMutex::new(writer),
@@ -116,9 +227,12 @@ impl App {
             created: now.clone(),
             updated: now,
             digest_upto: 0,
+            digest_w: 0,
             last_error: None,
             waiting_for_user: None,
-            provider: None,
+            // What the new-thread form had preselected becomes this thread's own choice right
+            // here: from now on only `meta.provider` decides where its turns go.
+            provider: self.providers.read().await.default.clone(),
         };
         self.store.create_thread(&meta, &ids::nonce()).await?;
         let h = self.load_thread(chat_id, &meta.id).await?;
@@ -455,16 +569,20 @@ impl App {
         }
         if let Some(provider) = provider {
             let wanted = provider.trim();
-            // An empty name means "follow the service default again", and that is stored as
-            // nothing, never as an empty string a later reader would have to guess about.
-            let wanted = (!wanted.is_empty()).then(|| wanted.to_string());
-            if let Some(name) = &wanted
-                && !self.providers().await.names().contains(name)
-            {
-                return Err(AppError::bad_request(format!("no such provider: {name}")));
+            // A thread names exactly one provider, so "no provider" is not a choice an operator
+            // can make by clearing the field.
+            if wanted.is_empty() {
+                return Err(AppError::bad_request(
+                    "a thread must name one provider; pick one for it in the composer",
+                ));
+            }
+            if !self.providers().await.names().iter().any(|n| n == wanted) {
+                return Err(AppError::bad_request(format!(
+                    "provider `{wanted}` no longer exists; choose another"
+                )));
             }
             let mut inner = h.lock();
-            inner.meta.provider = wanted;
+            inner.meta.provider = wanted.to_string();
             inner.meta.updated = ids::now_rfc3339();
             emit_status(&mut inner);
         }
@@ -495,6 +613,15 @@ impl App {
         self.store
             .trash(&self.store.thread_dir_path(&h.chat_id, &h.id))
             .await?;
+        // Artifacts live outside the thread dir; trash them too.
+        let artifacts_dir = self
+            .store
+            .chat_dir(&h.chat_id)
+            .join("artifacts")
+            .join(&h.id);
+        if artifacts_dir.exists() {
+            let _ = self.store.trash(&artifacts_dir).await;
+        }
         self.bus
             .send(json!({ "type": "thread_deleted", "data": { "id": h.id, "chat": h.chat_id } }));
         if let Some(question) = pending {

@@ -18,6 +18,10 @@ pub fn grep(
     root: &Path,
     query: &str,
     under: Option<&str>,
+    // When set, only paths this accepts are opened. A caller that filters by WHICH FILE a hit
+    // may come from (an artifact's tool, say) has to say so here: filtering the returned lines
+    // instead reports "no matches" as soon as `max` fills with other files' hits.
+    only: Option<&dyn Fn(&str) -> bool>,
     max: usize,
 ) -> Result<Vec<Line>, String> {
     let re = regex::RegexBuilder::new(query)
@@ -31,6 +35,9 @@ pub fn grep(
     let mut out = Vec::new();
     for path in files.keys() {
         if under.is_some_and(|u| path != u && !path.starts_with(&format!("{u}/"))) {
+            continue;
+        }
+        if only.is_some_and(|f| !f(path.as_str())) {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(root.join(path)) else {

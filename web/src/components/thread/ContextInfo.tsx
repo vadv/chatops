@@ -2,8 +2,9 @@
 // one setup button — and, opened, which pieces of the next prompt take the room.
 
 import { useEffect, useRef, useState } from 'react';
-import { api } from '../../lib/api';
+import { api, messageOf } from '../../lib/api';
 import { compact } from '../../lib/format';
+import { toast } from '../../lib/toasts';
 import type { ContextReport } from '../../lib/types';
 
 type Piece = keyof ContextReport['parts'];
@@ -78,8 +79,23 @@ export function ContextRing({ report }: { report: ContextReport | null }) {
 }
 
 /** The numbers behind the ring: the share, the bar, and which pieces of the prompt take the room. */
-export function ContextBreakdown({ report }: { report: ContextReport | null }) {
+export function ContextBreakdown({ report, thread }: { report: ContextReport | null; thread: string }) {
+  const [folding, setFolding] = useState(false);
+  const [folded, setFolded] = useState('');
   if (!report) return;
+  // The same fold the engine runs when the window runs out. The numbers refresh on their own:
+  // a fold appends a notice block, and the last block is what re-reads them.
+  async function fold() {
+    setFolding(true);
+    try {
+      const r = await api.fold(thread);
+      setFolded(`Folded through #${r.folded_upto}; the digest is now ${compact(r.digest_tokens)} tokens.`);
+    } catch (err) {
+      toast(messageOf(err), 'error');
+    } finally {
+      setFolding(false);
+    }
+  }
   const share = shareOf(report);
   const biggest = Math.max(1, ...Object.values(report.parts));
   return (
@@ -107,6 +123,14 @@ export function ContextBreakdown({ report }: { report: ContextReport | null }) {
           );
         })}
       </ul>
+      <div className="ctx-fold">
+        <button type="button" className="btn btn-ghost btn-s" disabled={folding} onClick={() => void fold()}>
+          {folding ? 'Folding…' : 'Fold now'}
+        </button>
+        <span className="ctx-fold-note">
+          {folded || 'Move the oldest turns into the digest now. The newest three turns stay verbatim.'}
+        </span>
+      </div>
       <p className="ctx-foot">
         An estimate of the next prompt; {compact(report.reply)} tokens are kept free for the reply
         {report.reported != null && `; the last one was ${compact(report.reported)} as the model server counted them`}. As the window fills

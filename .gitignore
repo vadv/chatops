@@ -1,6 +1,7 @@
 /target/
 .idea
-/docs
+/docs/*
+!/docs/*.md
 /web/node_modules/
 /web/dist/
 /data/

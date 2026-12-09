@@ -85,19 +85,14 @@ pub(super) fn register(r: &mut Registry) {
             "workspace_write",
             "workspace",
             false,
-            "Create a file in the workspace (up to 256 KiB), replacing it only with \
-             `overwrite: true`. Folders on the way are made. This is how a Dockerfile, a \
-             script or a memory note gets written; `memory_write` is the same thing with \
+            "Create or replace a file in the workspace (up to 256 KiB). An existing file is \
+             replaced, keeping its mode. Folders on the way are made. This is how a Dockerfile, \
+             a script or a memory note gets written; `memory_write` is the same thing with \
              the notes' conventions.",
             obj(
                 &[
                     ("path", "string", "Relative to the workspace."),
                     ("content", "string", "The whole file."),
-                    (
-                        "overwrite",
-                        "boolean",
-                        "Replace an existing file, keeping its mode.",
-                    ),
                     (
                         "executable",
                         "boolean",
@@ -110,17 +105,13 @@ pub(super) fn register(r: &mut Registry) {
         |ctx: ToolCtx, args: Value| async move {
             let path = required(&args, "path")?;
             let content = raw_required(&args, "content")?;
-            let overwrite = args
-                .get("overwrite")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
             let executable = args
                 .get("executable")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let written = workspace_of(&ctx)
                 .await?
-                .write_bytes(path, content.as_bytes(), overwrite, executable)
+                .write_bytes(path, content.as_bytes(), true, executable)
                 .await
                 .map_err(shown)?;
             // What is on disk, not what was asked: a silent non-write cannot read as success.

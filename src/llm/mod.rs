@@ -39,7 +39,7 @@ pub enum Msg {
     },
 }
 impl Msg {
-    fn to_json(&self) -> Value {
+    pub(crate) fn to_json(&self) -> Value {
         match self {
             Msg::System(text) => json!({ "role": "system", "content": text }),
             Msg::User(text) => json!({ "role": "user", "content": text }),
@@ -73,6 +73,7 @@ impl Msg {
     }
 
     /// Size in bytes, for token estimates.
+    #[allow(dead_code)]
     pub fn chars(&self) -> usize {
         match self {
             Msg::System(t) | Msg::User(t) => t.len(),

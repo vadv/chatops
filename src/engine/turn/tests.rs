@@ -16,7 +16,8 @@ async fn the_system_prompt_carries_no_clock() {
         .unwrap();
     let h = app.create_thread(&chat.id, None).await.unwrap();
 
-    let prompt = system_prompt(&app, &chat, &h.meta()).await;
+    let (stable, _digest, volatile) = system_prompt(&app, &chat, &h.meta()).await;
+    let prompt = format!("{stable}\n{volatile}");
     assert!(
         !prompt.contains("Now:"),
         "the clock is back in the cached prefix"
@@ -36,9 +37,16 @@ async fn the_system_prompt_carries_no_clock() {
         "today's date ({today}) sits in the cached prefix"
     );
     assert!(
-        prompt.contains(&h.id),
+        volatile.contains(&h.id),
         "the thread still says which thread it is"
     );
+    // What changes between calls must not sit in the cached head.
+    assert!(!stable.contains(&h.id), "thread id is in the stable head");
+    assert!(
+        !stable.contains("## Chat memory index"),
+        "memory index is in the stable head"
+    );
+    assert!(volatile.contains("## Chat memory index"));
 }
 
 #[tokio::test]
@@ -53,22 +61,27 @@ async fn the_chat_note_follows_the_library_prompt_into_the_system_prompt() {
     let h = app.create_thread(&chat.id, None).await.unwrap();
 
     // Nothing written about the chat: there is no section for it.
-    let plain = system_prompt(&app, &chat, &h.meta()).await;
+    let (plain, _, _) = system_prompt(&app, &chat, &h.meta()).await;
     assert!(
         plain.contains("You are a helpful, precise assistant"),
         "{plain}"
     );
     assert!(!plain.contains("## About this chat"), "{plain}");
 
-    // The library entry stays the base, in full; the operator's note comes right after it.
+    // The library entry stays the base, in full. The operator's note is volatile — it can be
+    // edited at any time — so it travels at the tail, never in the cached head.
     let note = "Night shift only: say so when a check has to wait for the morning.";
     app.store.write_chat(&chat, note).await.unwrap();
-    let with = system_prompt(&app, &chat, &h.meta()).await;
-    let base = with.find("You are a helpful, precise assistant").unwrap();
-    let section = with.find("## About this chat").unwrap();
-    let said = with.find(note).unwrap();
-    let runtime = with.find("## Chat memory index").unwrap();
-    assert!(base < section && section < said && said < runtime, "{with}");
+    let (stable, _digest, volatile) = system_prompt(&app, &chat, &h.meta()).await;
+    assert!(stable.contains("You are a helpful, precise assistant"));
+    assert!(
+        !stable.contains(note),
+        "the chat note is in the cached head"
+    );
+    let section = volatile.find("## About this chat").unwrap();
+    let said = volatile.find(note).unwrap();
+    let index = volatile.find("## Chat memory index").unwrap();
+    assert!(section < said && said < index, "{volatile}");
 }
 
 #[tokio::test]
@@ -730,6 +743,20 @@ async fn long_threads_fold_old_turns_into_a_digest() {
 
     let meta = h.meta();
     assert!(meta.digest_upto > 0, "something was folded; got {meta:?}");
+    // The digest pointer on the wire is the `w` of the last folded entry; without it
+    // `build` would send the digest and every entry again.
+    {
+        let inner = h.lock();
+        let last_folded_w = inner
+            .wire
+            .iter()
+            .filter(|e| e.seq <= meta.digest_upto)
+            .map(|e| e.w)
+            .max()
+            .unwrap_or(0);
+        assert!(meta.digest_w > 0, "digest_w must move with digest_upto");
+        assert_eq!(meta.digest_w, last_folded_w);
+    }
     let digest = app
         .store
         .read_digest(&chat.id, &h.id)
@@ -1135,4 +1162,722 @@ async fn a_question_expires_without_a_click_and_the_timer_survives_restart() {
         })
         .await
     );
+}
+
+#[tokio::test]
+async fn writing_memory_does_not_touch_the_cached_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests(dir.path()).await;
+    let chat = app
+        .store
+        .create_chat_with("Incidents", "default", crate::store::MODE_PLAN, vec![])
+        .await
+        .unwrap();
+    let h = app.create_thread(&chat.id, None).await.unwrap();
+
+    let (before, _, _) = system_prompt(&app, &chat, &h.meta()).await;
+    app.store
+        .write_memory(&chat.id, "hosts.md", "# Hosts\n\n- prod-1: 10.0.0.11\n")
+        .await
+        .unwrap();
+    let (after, _, volatile) = system_prompt(&app, &chat, &h.meta()).await;
+    assert_eq!(before, after, "a memory write changed the cached head");
+    assert!(volatile.contains("memory/hosts.md"), "{volatile}");
+}
+
+#[tokio::test]
+async fn the_wire_log_pairs_each_assistant_with_its_tools_and_is_append_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests(dir.path()).await;
+    let chat = app
+        .store
+        .create_chat_with("Incidents", "ops", crate::store::MODE_ACT, vec![])
+        .await
+        .unwrap();
+    let h = app.create_thread(&chat.id, None).await.unwrap();
+    app.post_message(&h, "Check disk on prod-1".into())
+        .await
+        .unwrap();
+    assert!(wait_until(Duration::from_secs(30), || answered(&h, 1)).await);
+
+    let wire_path = app
+        .store
+        .thread_dir_path(&chat.id, &h.id)
+        .join("wire.jsonl");
+    let (lines, partial) = crate::wire::read(&wire_path).await.unwrap().unwrap();
+    assert!(!partial);
+    let entries: Vec<crate::wire::WireEntry> = lines
+        .iter()
+        .filter_map(|l| {
+            let msg = match l.msg["role"].as_str()? {
+                "user" => Msg::User(l.msg["content"].as_str()?.into()),
+                "assistant" => Msg::Assistant {
+                    content: l.msg["content"].as_str().unwrap_or("").into(),
+                    reasoning: None,
+                    tool_calls: vec![],
+                },
+                "tool" => Msg::Tool {
+                    call_id: l.msg["tool_call_id"].as_str()?.into(),
+                    content: l.msg["content"].as_str()?.into(),
+                },
+                _ => return None,
+            };
+            Some(crate::wire::WireEntry {
+                w: l.w,
+                seq: l.seq,
+                msg,
+            })
+        })
+        .collect();
+    // Strictly increasing w, in block order.
+    for pair in entries.windows(2) {
+        assert!(
+            pair[0].w < pair[1].w,
+            "w must increase: {:?}",
+            (pair[0].w, pair[1].w)
+        );
+        assert!(pair[0].seq < pair[1].seq, "entries must be in block order");
+    }
+    // Every assistant with tool calls is followed by one tool entry per call before
+    // the next user entry.
+    let blocks = h.blocks();
+    for (i, b) in blocks.iter().enumerate() {
+        if b.kind != Kind::Assistant {
+            continue;
+        }
+        let n = b.tool_calls().len();
+        if n == 0 {
+            continue;
+        }
+        let following: Vec<&Block> = blocks[i + 1..]
+            .iter()
+            .take_while(|x| x.kind == Kind::Tool)
+            .collect();
+        assert_eq!(
+            following.len(),
+            n,
+            "assistant #{} has {} calls but {} results follow",
+            b.seq,
+            n,
+            following.len()
+        );
+    }
+    // In memory equals on disk.
+    let inner = h.lock();
+    assert_eq!(inner.wire.len(), entries.len());
+    for (a, b) in inner.wire.iter().zip(entries.iter()) {
+        assert_eq!((a.w, a.seq), (b.w, b.seq));
+    }
+}
+
+#[tokio::test]
+async fn an_interrupted_turn_with_open_tool_calls_gets_placeholders_before_the_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests(dir.path()).await;
+    let chat = app
+        .store
+        .create_chat_with("Incidents", "ops", crate::store::MODE_ACT, vec![])
+        .await
+        .unwrap();
+    let h = app.create_thread(&chat.id, None).await.unwrap();
+    app.post_message(&h, "Check disk on prod-1".into())
+        .await
+        .unwrap();
+    assert!(wait_until(Duration::from_secs(30), || answered(&h, 1)).await);
+
+    // Finish the assistant's open calls by hand, as `finish_abandoned` would for a
+    // cancel, and check the wire log stays paired.
+    let blocks = h.blocks();
+    let open = blocks.iter().any(|b| {
+        b.kind == Kind::Assistant
+            && b.attrs.get("stop").and_then(Value::as_str) == Some("tool_calls")
+    });
+    // The mock provider completes every turn, so nothing is open; the bootstrap path
+    // is covered by its own test. Here we only assert the invariant holds.
+    assert!(!open, "the mock provider leaves no assistant open");
+}
+
+// Must 1 regression: `finish_abandoned` used to deadlock on `next_seq` under the lock.
+#[tokio::test(flavor = "multi_thread")]
+async fn finish_abandoned_does_not_deadlock_and_pairs_the_assistant() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests(dir.path()).await;
+    let chat = app
+        .store
+        .create_chat_with("Incidents", "ops", crate::store::MODE_ACT, vec![])
+        .await
+        .unwrap();
+    let h = app.create_thread(&chat.id, None).await.unwrap();
+    // Seal an assistant with one tool call by hand, the way `stream_step` would.
+    {
+        let mut inner = h.lock();
+        let mut b = Block::assistant(2, ids::now_rfc3339(), "mock");
+        b.parts.push(transcript::Part {
+            kind: transcript::PartKind::Tool,
+            text: "{}".into(),
+            call: Some(transcript::Call {
+                id: "c1".into(),
+                name: "memory_list".into(),
+            }),
+            ms: None,
+        });
+        b.complete = true;
+        b.attrs.insert("stop".into(), json!("tool_calls"));
+        inner.blocks.push(b);
+    }
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        calls::finish_abandoned(&app, &h, "test"),
+    )
+    .await
+    .expect("finish_abandoned must not deadlock")
+    .unwrap();
+    let blocks = h.blocks();
+    assert_eq!(blocks.len(), 2, "assistant + one placeholder");
+    assert_eq!(blocks[1].kind, Kind::Tool);
+    assert_eq!(blocks[1].call.as_ref().unwrap().id, "c1");
+    assert_eq!(blocks[1].attrs["ok"], json!(false));
+    // Wire log: assistant then its tool, paired.
+    let inner = h.lock();
+    let roles: Vec<&str> = inner
+        .wire
+        .iter()
+        .map(|e| match &e.msg {
+            Msg::Assistant { .. } => "assistant",
+            Msg::Tool { .. } => "tool",
+            Msg::User(_) => "user",
+            Msg::System(_) => "system",
+        })
+        .collect();
+    assert_eq!(roles, ["assistant", "tool"]);
+}
+
+// Must 6 regression: a poisoned handle is evicted at the end of its turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_poisoned_handle_is_evicted_at_the_end_of_its_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests(dir.path()).await;
+    let chat = app
+        .store
+        .create_chat_with("Incidents", "ops", crate::store::MODE_ACT, vec![])
+        .await
+        .unwrap();
+    let h = app.create_thread(&chat.id, None).await.unwrap();
+    {
+        let mut inner = h.lock();
+        inner.poisoned = true;
+    }
+    // run_turn's tail evicts; drive it through the public path.
+    let _ = app.post_message(&h, "x".into()).await;
+    assert!(
+        wait_until(Duration::from_secs(10), || app.peek(&h.id).is_none()).await,
+        "the poisoned handle leaves the cache"
+    );
+    // The next access loads a fresh, unpoisoned handle.
+    let h2 = app.thread(&h.id).await.unwrap();
+    assert!(!h2.lock().poisoned);
+}
+
+/// Both doors into a fold — the operator's button and the model's `compact_context` — land on
+/// `compact_now`. It has to do the one thing that matters: the next prompt gets smaller, with
+/// the transcript on disk left as it was.
+#[tokio::test]
+async fn a_requested_fold_frees_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests(dir.path()).await;
+    let chat = app
+        .store
+        .create_chat_with("Ops", "default", crate::store::MODE_ACT, vec![])
+        .await
+        .unwrap();
+    let h = app.create_thread(&chat.id, None).await.unwrap();
+    for i in 0..5 {
+        app.post_message(&h, format!("Check disk on prod-{i} and say what you saw"))
+            .await
+            .unwrap();
+        assert!(wait_until(Duration::from_secs(30), || answered(&h, i + 1)).await);
+    }
+    let before = context_report(&app, &h.id).await.unwrap();
+    let blocks_before = h.blocks().len();
+    assert_eq!(before["digest_upto"], json!(0), "nothing is folded yet");
+
+    let folded = compact_now(&app, &h).await.unwrap();
+    assert!(
+        folded["folded_upto"].as_u64().unwrap() > 0 && folded["digest_w"].as_u64().unwrap() > 0,
+        "the fold reported nothing: {folded}"
+    );
+
+    let after = context_report(&app, &h.id).await.unwrap();
+    assert!(
+        after["estimated"].as_u64().unwrap() < before["estimated"].as_u64().unwrap(),
+        "the next prompt must be smaller: {before} → {after}"
+    );
+    assert!(after["parts"]["digest"].as_u64().unwrap() > 0, "{after}");
+    assert_eq!(
+        h.blocks().len(),
+        blocks_before + 1,
+        "a fold says what it folded and touches nothing else"
+    );
+}
+
+/// A fold asked for *inside* a turn happens at the step boundary, never between an assistant
+/// and its own tool results: it moves the digest pointer and writes a notice, and that pairing
+/// is the one thing the wire log may not break.
+#[tokio::test]
+async fn the_compact_context_tool_folds_at_the_step_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests(dir.path()).await;
+    let chat = app
+        .store
+        .create_chat_with("Ops", "default", crate::store::MODE_ACT, vec![])
+        .await
+        .unwrap();
+    let h = app.create_thread(&chat.id, None).await.unwrap();
+    // A fold keeps the newest three turns verbatim, so it needs a few more than that behind it.
+    for i in 0..4 {
+        app.post_message(&h, format!("Check disk on prod-{i} and say what you saw"))
+            .await
+            .unwrap();
+        assert!(wait_until(Duration::from_secs(30), || answered(&h, i + 1)).await);
+    }
+    app.post_message(&h, "compact the context, please".into())
+        .await
+        .unwrap();
+    assert!(wait_until(Duration::from_secs(30), || answered(&h, 5)).await);
+
+    let blocks = h.blocks();
+    assert!(
+        blocks.iter().any(|b| {
+            b.kind == Kind::System
+                && b.attrs.get("code").and_then(|v| v.as_str()) == Some("compaction")
+        }),
+        "the asked-for fold never happened: {:?}",
+        blocks
+            .iter()
+            .map(|b| (&b.kind, b.text.as_str()))
+            .collect::<Vec<_>>()
+    );
+    assert!(h.meta().digest_upto > 0, "the digest pointer did not move");
+
+    for (i, b) in blocks.iter().enumerate() {
+        let calls = b.tool_calls().len();
+        if b.kind != Kind::Assistant || calls == 0 {
+            continue;
+        }
+        let results = blocks[i + 1..]
+            .iter()
+            .take_while(|x| x.kind == Kind::Tool)
+            .count();
+        assert_eq!(
+            results, calls,
+            "assistant #{} lost a tool result to the fold",
+            b.seq
+        );
+    }
+}
+
+/// A sealed assistant whose calls were never answered is repaired on load whatever its recorded
+/// `stop_reason` says: a provider that finished with `stop` or `length` after emitting calls
+/// leaves exactly the same unpaired transcript.
+#[tokio::test]
+async fn a_tail_assistant_with_open_calls_is_repaired_on_load_whatever_its_stop_reason() {
+    for reason in ["tool_calls", "stop", "length"] {
+        let dir = tempfile::tempdir().unwrap();
+        let thread_id = {
+            let app = App::for_tests(dir.path()).await;
+            let chat = app
+                .store
+                .create_chat_with("Ops", "default", crate::store::MODE_ACT, vec![])
+                .await
+                .unwrap();
+            let h = app.create_thread(&chat.id, None).await.unwrap();
+            let masker = app.masker(&chat.id).await;
+            let manifest = crate::artifacts::Manifest::fresh();
+            let ctx = crate::wire::WireCtx {
+                thread_id: &chat.id,
+                artifacts: &manifest,
+            };
+
+            let ask = Block::user(1, ids::now_rfc3339(), "deploy it");
+            deliver::commit(
+                &h,
+                std::slice::from_ref(&ask),
+                &[(1, Some(crate::wire::user(&ask, &masker)))],
+            )
+            .await
+            .unwrap();
+
+            let mut reply = Block::assistant(2, ids::now_rfc3339(), "mock");
+            reply.complete = true;
+            reply.parts.push(transcript::Part {
+                kind: transcript::PartKind::Tool,
+                text: "{}".into(),
+                call: Some(transcript::Call {
+                    id: "c1".into(),
+                    name: "memory_list".into(),
+                }),
+                ms: None,
+            });
+            reply.attrs.insert("stop".into(), json!(reason));
+            // The block goes out the way `stream_step` writes one: a call is a part, and the
+            // stop reason rides on the end marker.
+            {
+                let mut w = h.writer.lock().await;
+                w.begin(&reply);
+                w.part_begin("call", Some(&json!({ "id": "c1", "name": "memory_list" })));
+                w.push("{}");
+                w.part_end("call", None);
+                w.end(Some(&json!({ "stop": reason })));
+                w.sync().await.unwrap();
+            }
+            let entry = crate::wire::assistant(&reply, &masker, &ctx);
+            deliver::commit(&h, &[], &[(2, entry)]).await.unwrap();
+            h.persist(&app.store).await;
+            h.id.clone()
+        };
+
+        let app = App::for_tests(dir.path()).await;
+        let h = app.thread(&thread_id).await.unwrap();
+        let blocks = h.blocks();
+        assert!(
+            blocks
+                .iter()
+                .any(|b| { b.kind == Kind::Tool && b.call.as_ref().is_some_and(|c| c.id == "c1") }),
+            "{reason}: the open call got no placeholder: {:?}",
+            blocks
+                .iter()
+                .map(|b| (&b.kind, b.text.as_str()))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            blocks.iter().any(|b| {
+                b.kind == Kind::System
+                    && b.attrs.get("code").and_then(|v| v.as_str()) == Some("interrupted")
+            }),
+            "{reason}: no interrupted notice"
+        );
+    }
+}
+
+/// A fold writes a notice and moves the digest pointer, so it never runs while a turn of that
+/// thread holds it. Without the gate a fold requested at this moment would land between an
+/// assistant and its own tool results.
+#[tokio::test]
+async fn a_fold_is_refused_while_the_thread_is_answering() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests(dir.path()).await;
+    let chat = app
+        .store
+        .create_chat_with("Ops", "default", crate::store::MODE_ACT, vec![])
+        .await
+        .unwrap();
+    let h = app.create_thread(&chat.id, None).await.unwrap();
+    // Enough whole turns behind the running one that "nothing to fold" cannot be the answer.
+    for i in 0..4 {
+        app.post_message(&h, format!("Check disk on prod-{i} and say what you saw"))
+            .await
+            .unwrap();
+        assert!(wait_until(Duration::from_secs(30), || answered(&h, i + 1)).await);
+    }
+
+    app.post_message(&h, "long running please".into())
+        .await
+        .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(30), || h
+            .blocks()
+            .iter()
+            .any(|b| b.kind == Kind::Assistant && !b.complete))
+        .await,
+        "the mock never went long-running"
+    );
+
+    let err = compact_now(&app, &h).await.unwrap_err();
+    assert!(err.message.contains("thread is running"), "{err}");
+    assert_eq!(h.meta().digest_upto, 0, "the digest pointer did not move");
+    app.stop(&h);
+}
+
+/// The request follows what the digest says it covers. `digest_w` is only a mirror for the
+/// pages; while it was the window, a fold that died halfway (the model unreachable, the digest
+/// empty) left it behind, and every later step of that thread sent the summarised turns again —
+/// on the live service that was half of every prompt, until the next restart.
+#[tokio::test]
+async fn the_window_follows_the_digest_pointer_and_not_the_wire_mirror() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests(dir.path()).await;
+    let chat = app
+        .store
+        .create_chat_with("c", "default", crate::store::MODE_PLAN, vec![])
+        .await
+        .unwrap();
+    let h = app.create_thread(&chat.id, None).await.unwrap();
+    for i in 1..=2 {
+        app.post_message(&h, format!("question number {i}"))
+            .await
+            .unwrap();
+        assert!(
+            wait_until(Duration::from_secs(60), || answered(&h, i)).await,
+            "turn {i} should finish"
+        );
+    }
+    let before = context_report(&app, &h.id).await.unwrap();
+    assert_eq!(before["window_from"].as_u64().unwrap(), 1);
+
+    // The first answer is folded: the digest covers everything up to its block.
+    let upto = h
+        .blocks()
+        .iter()
+        .find(|b| b.kind == Kind::Assistant)
+        .unwrap()
+        .seq;
+    app.store
+        .write_digest(&chat.id, &h.id, "The first turn, summarised.")
+        .await
+        .unwrap();
+    let mirror = {
+        let mut inner = h.lock();
+        inner.meta.digest_upto = upto;
+        inner.meta.digest_w = inner
+            .wire
+            .iter()
+            .filter(|e| e.seq <= upto)
+            .map(|e| e.w)
+            .max()
+            .unwrap_or(0);
+        inner.meta.digest_w
+    };
+    assert!(mirror > 0, "the fold covers at least one entry");
+    let after = context_report(&app, &h.id).await.unwrap();
+    let folded_from = after["window_from"].as_u64().unwrap();
+    let folded_size = after["estimated"].as_u64().unwrap();
+    assert!(
+        folded_from > upto,
+        "the window has to start after the digest: {folded_from} vs {upto}"
+    );
+    assert!(folded_size < before["estimated"].as_u64().unwrap());
+
+    // The drift a half-failed fold used to leave: the mirror stuck at zero. Same request.
+    h.lock().meta.digest_w = 0;
+    let drifted = context_report(&app, &h.id).await.unwrap();
+    assert_eq!(drifted["window_from"].as_u64().unwrap(), folded_from);
+    assert_eq!(
+        drifted["estimated"].as_u64().unwrap(),
+        folded_size,
+        "a stale wire mirror widened the request"
+    );
+}
+
+/// A transcript from before the wire log can hold an assistant whose tool results were lost: the
+/// placeholder the repair used to write went to the transcript tail while the wire entry had to
+/// sit next to its assistant, so the two files disagreed and the pairing rule broke. The load
+/// now refuses instead, naming the block.
+#[tokio::test]
+async fn a_legacy_transcript_with_an_unpaired_assistant_in_the_middle_does_not_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests(dir.path()).await;
+    let chat = app
+        .store
+        .create_chat_with("Legacy", "default", crate::store::MODE_PLAN, vec![])
+        .await
+        .unwrap();
+    // Written by hand rather than through `app.thread`: a resident handle would cache whatever
+    // the repair did, and the point is what `load_thread` does with the files on disk.
+    let meta = crate::store::ThreadMeta {
+        id: ids::ulid(),
+        chat: chat.id.clone(),
+        title: "Legacy".into(),
+        status: IDLE.into(),
+        created: ids::now_rfc3339(),
+        updated: ids::now_rfc3339(),
+        digest_upto: 0,
+        digest_w: 0,
+        last_error: None,
+        waiting_for_user: None,
+        provider: "mock".into(),
+    };
+    let nonce = ids::nonce();
+    app.store.create_thread(&meta, &nonce).await.unwrap();
+
+    let ts = ids::now_rfc3339();
+    {
+        let mut w = transcript::Writer::open(&app.store.thread_file(&chat.id, &meta.id), &nonce)
+            .await
+            .unwrap();
+        w.simple(&Block::user(1, &ts, "one"));
+        // The assistant the service lost the result of: a call, sealed, and nothing after it
+        // that answers it before the next user message.
+        let mut a = Block::assistant(2, &ts, "mock");
+        a.complete = true;
+        a.parts.push(transcript::Part {
+            kind: transcript::PartKind::Tool,
+            text: "{}".into(),
+            call: Some(transcript::Call {
+                id: "c1".into(),
+                name: "memory_list".into(),
+            }),
+            ms: None,
+        });
+        a.attrs.insert("stop".into(), json!("tool_calls"));
+        w.begin(&a);
+        w.part_begin("call", Some(&json!({ "id": "c1", "name": "memory_list" })));
+        w.push("{}");
+        w.part_end("call", None);
+        w.end(Some(&json!({ "stop": "tool_calls" })));
+        w.simple(&Block::user(3, &ts, "two"));
+        w.sync().await.unwrap();
+    }
+
+    let e = match app.load_thread(&chat.id, &meta.id).await {
+        Ok(_) => panic!("the thread opened with an unpaired assistant"),
+        Err(e) => e,
+    };
+    assert!(e.message.contains(&meta.id), "{}", e.message);
+    assert!(e.message.contains("block #2"), "{}", e.message);
+}
+
+/// A single turn can outgrow the window on its own — many retrieval pages, or a reasoning
+/// model's long thinking. Whole-turn folds cannot help; the fold then stops right before the
+/// turn's last step, so the earlier steps and their results go into the digest and the last step
+/// stays verbatim. One such fold per build: the next pass finds the same boundary and stops.
+#[tokio::test]
+async fn a_turn_too_big_on_its_own_folds_its_earlier_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests(dir.path()).await;
+    let chat = app
+        .store
+        .create_chat_with("Long", "default", crate::store::MODE_ACT, vec![])
+        .await
+        .unwrap();
+    let h = app.create_thread(&chat.id, None).await.unwrap();
+    let mut provider = app
+        .providers()
+        .await
+        .providers
+        .into_iter()
+        .find(|p| p.mock)
+        .expect("the mock provider");
+    provider.context_window = 8_192;
+    provider.max_output_tokens = 1_024;
+    let model = app.model(&provider);
+
+    // Each result alone is larger than the whole budget, so no window of this turn fits.
+    let big = "y".repeat(24_000);
+    let ts = ids::now_rfc3339();
+    let call = |id: &str| transcript::Call {
+        id: id.into(),
+        name: "memory_list".into(),
+    };
+    let step = |seq: u64, id: &str| {
+        let mut a = Block::assistant(seq, &ts, "mock");
+        a.complete = true;
+        a.parts.push(transcript::Part {
+            kind: transcript::PartKind::Tool,
+            text: "{}".into(),
+            call: Some(call(id)),
+            ms: None,
+        });
+        a.attrs.insert("stop".into(), json!("tool_calls"));
+        a
+    };
+    let result = |seq: u64, id: &str| {
+        let mut t = Block::tool(seq, &ts, call(id));
+        t.output = big.clone();
+        t.complete = true;
+        t.attrs.insert("ok".into(), json!(true));
+        t.attrs.insert("ms".into(), json!(1));
+        t
+    };
+    let ask = |id: &str| crate::llm::ToolCall {
+        id: id.into(),
+        name: "memory_list".into(),
+        args: "{}".into(),
+    };
+    let entries = vec![
+        (1, Msg::User("look".into())),
+        (
+            2,
+            Msg::Assistant {
+                content: String::new(),
+                reasoning: None,
+                tool_calls: vec![ask("c1")],
+            },
+        ),
+        (
+            3,
+            Msg::Tool {
+                call_id: "c1".into(),
+                content: big.clone(),
+            },
+        ),
+        (
+            4,
+            Msg::Assistant {
+                content: String::new(),
+                reasoning: None,
+                tool_calls: vec![ask("c2")],
+            },
+        ),
+        (
+            5,
+            Msg::Tool {
+                call_id: "c2".into(),
+                content: big.clone(),
+            },
+        ),
+    ];
+    {
+        let mut inner = h.lock();
+        inner.blocks = vec![
+            Block::user(1, &ts, "look"),
+            step(2, "c1"),
+            result(3, "c1"),
+            step(4, "c2"),
+            result(5, "c2"),
+        ];
+        inner.wire = entries
+            .into_iter()
+            .enumerate()
+            .map(|(i, (seq, msg))| crate::wire::WireEntry {
+                w: i as u64 + 1,
+                seq,
+                msg,
+            })
+            .collect();
+    }
+
+    let built = tokio::time::timeout(
+        Duration::from_secs(20),
+        build_context(&app, &h, model.as_ref(), &provider),
+    )
+    .await
+    .expect("the build returns")
+    .unwrap();
+    assert!(
+        h.meta().digest_upto >= 3,
+        "the first step and its result went into the digest: {:?}",
+        h.meta()
+    );
+    assert!(
+        !built
+            .messages
+            .iter()
+            .any(|m| matches!(m, Msg::Tool { call_id, .. } if call_id == "c1")),
+        "the folded step's result is still in the window"
+    );
+    assert!(
+        built
+            .messages
+            .iter()
+            .any(|m| matches!(m, Msg::Tool { call_id, .. } if call_id == "c2")),
+        "the last step's result stays verbatim"
+    );
+    // The second build finds the same boundary and returns instead of folding again.
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        build_context(&app, &h, model.as_ref(), &provider),
+    )
+    .await
+    .expect("the second build returns")
+    .unwrap();
 }

@@ -45,6 +45,17 @@ pub(crate) struct Inner {
     /// What the running turn is busy with; `None` when idle.
     pub phase: Option<String>,
     pub(super) tx: broadcast::Sender<Event>,
+    /// Immutable tool-artifact projection manifest for this thread.
+    pub artifacts: crate::artifacts::Manifest,
+    /// The model's view, one entry per renderable block, in wire order. Append-only;
+    /// `context::build` only reads it. See `docs/wire-log.md`.
+    pub wire: Vec<crate::wire::WireEntry>,
+    /// Set when a completion path failed to sync. Every operation on this handle refuses
+    /// until it is evicted at the end of the failing turn.
+    pub poisoned: bool,
+    /// `compact_context` asked for a fold. The turn performs it at its next step boundary —
+    /// see `request_compaction` — so a notice never lands between an assistant and its results.
+    pub compact_requested: bool,
 }
 
 /// A resident thread: its transcript, the queue of undelivered messages and the
@@ -61,6 +72,12 @@ pub struct ThreadHandle {
 impl ThreadHandle {
     pub(super) fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Ask for a fold. Nothing is folded here: the running turn does it at its next step
+    /// boundary, and a fold it never reached is done by the next turn.
+    pub fn request_compaction(&self) {
+        self.lock().compact_requested = true;
     }
 
     /// Live events. Subscribe before taking a [`snapshot`](Self::snapshot) to miss nothing.

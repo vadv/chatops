@@ -53,14 +53,17 @@ mod turn;
 
 pub use thread::ThreadHandle;
 pub(super) use thread::{Inner, StopReason, emit, emit_status};
-pub use turn::{context_report, human_len};
+pub use turn::{compact_now, context_report, human_len};
 
 /// Events buffered per subscriber before it is told to resync.
 const EVENT_CAPACITY: usize = 16_384;
 const MAX_MESSAGE: usize = 256 * 1024;
 /// Transcript text handed to the model in one digest update.
 const COMPACT_SLICE: usize = 24_000;
-const MAX_COMPACT_ROUNDS: usize = 4;
+
+/// Turns a fold leaves verbatim at the tail — the same width for the automatic fold and
+/// for a requested one, so a button press is not a different policy.
+const COMPACT_KEEP: usize = 3;
 
 const FALLBACK_PROMPT: &str = "You are a helpful assistant.";
 
@@ -71,8 +74,6 @@ const FALLBACK_PROMPT: &str = "You are a helpful assistant.";
 /// wall clock belongs at the end of the request instead, where it costs a few tokens.
 const RUNTIME: &str = "\
 ## Runtime
-
-Chat `{chat_id}` — {chat_title}. Thread `{thread_id}` — {thread_title}.
 
 {mode}
 
@@ -349,6 +350,10 @@ impl App {
             keys: None,
             docker_host: None,
             secrets_key: key,
+            #[cfg(debug_assertions)]
+            dev_check: false,
+            #[cfg(debug_assertions)]
+            dev_check_provider: None,
         };
         let mut providers = ProviderStore::new(cfg.providers_path(), cfg.secrets_path())
             .load()
@@ -357,7 +362,7 @@ impl App {
         if providers.providers.is_empty() {
             // A test directory with nothing in it still has to answer. A test that wants a
             // server of its own writes one into the store before it opens the app.
-            providers.default = Some("mock".into());
+            providers.default = "mock".into();
             providers.providers.push(mock_provider());
         }
         let app = App::new(cfg, store, keys, providers);
@@ -439,14 +444,13 @@ impl App {
     /// has to use the server the turn itself is talking to: an image handed to another provider
     /// is a credential sent to a host nobody asked for it to go to.
     pub async fn resolve_thread(&self, id: &str) -> Resolved {
-        let wanted = self.peek(id).and_then(|h| h.meta().provider);
-        self.resolve(wanted.as_deref()).await
+        let wanted = self.peek(id).map(|h| h.meta().provider).unwrap_or_default();
+        self.resolve(&wanted).await
     }
 
-    /// Which model answers a thread naming `provider`, and what the operator has to be told
-    /// about it: a thread naming a server that has gone answers from the default and says so;
-    /// with nothing to answer from, the refusal names the file to fix.
-    pub async fn resolve(&self, provider: Option<&str>) -> Resolved {
+    /// Which model answers a thread: the provider it names, and only that. A name that is
+    /// gone, or no name at all, is a refusal whose text says what the operator has to pick.
+    pub async fn resolve(&self, provider: &str) -> Resolved {
         self.providers.read().await.resolve(provider)
     }
 
@@ -545,7 +549,7 @@ mod tests {
             app.patch_thread(&h, None, None, Some("second".into()))
                 .await
                 .unwrap();
-            assert_eq!(h.meta().provider.as_deref(), Some("second"));
+            assert_eq!(h.meta().provider, "second");
             assert!(
                 app.patch_thread(&h, None, None, Some("ghost".into()))
                     .await
@@ -553,11 +557,14 @@ mod tests {
                 "an unknown provider must be refused, not stored"
             );
 
-            // Back to the service default.
-            app.patch_thread(&h, None, None, Some("".into()))
-                .await
-                .unwrap();
-            assert_eq!(h.meta().provider, None);
+            // Un-choosing is not a thing: a thread that names nothing has no server to ask,
+            // so an empty patch is refused instead of being stored as "follow the default".
+            assert!(
+                app.patch_thread(&h, None, None, Some("".into()))
+                    .await
+                    .is_err(),
+                "a thread must name exactly one provider"
+            );
             app.patch_thread(&h, None, None, Some("second".into()))
                 .await
                 .unwrap();
@@ -567,8 +574,8 @@ mod tests {
         let app = App::for_tests(dir.path()).await;
         let h = app.thread(&thread_id).await.unwrap();
         assert_eq!(
-            h.meta().provider.as_deref(),
-            Some("second"),
+            h.meta().provider,
+            "second",
             "the choice survives the restart"
         );
     }
@@ -591,33 +598,26 @@ mod tests {
         small.max_output_tokens = 1_024;
         providers.providers.push(small);
         app.save_providers(providers).await.unwrap();
-        let default_model = app
-            .providers()
-            .await
-            .default_provider()
-            .unwrap()
+        let stored = app.providers().await;
+        let default_model = stored
+            .find(&stored.default)
+            .expect("the test config preselects a provider")
             .model
             .clone();
 
         let h = app.create_thread(&chat.id, None).await.unwrap();
-        let Resolved::Found {
-            provider: follow,
-            note,
-        } = app.resolve(None).await
-        else {
-            panic!("the default provider must answer");
+        // Creation copies the form's preselection into the thread, and from then on that name
+        // is the only thing that can answer it.
+        assert_eq!(h.meta().provider, "mock", "a new thread carries a choice");
+        let Resolved::Found { provider: own } = app.resolve(&h.meta().provider).await else {
+            panic!("the thread's own provider must answer");
         };
-        assert_eq!(follow.model, default_model, "no choice means the default");
-        assert!(note.is_none());
+        assert_eq!(own.model, default_model, "and it answers the thread");
 
         app.patch_thread(&h, None, None, Some("small".into()))
             .await
             .unwrap();
-        let Resolved::Found {
-            provider: own,
-            note,
-        } = app.resolve(h.meta().provider.as_deref()).await
-        else {
+        let Resolved::Found { provider: own } = app.resolve(&h.meta().provider).await else {
             panic!("a configured provider must answer");
         };
         assert_eq!(own.model, "tiny", "the thread asks its own server");
@@ -625,24 +625,112 @@ mod tests {
         assert_eq!(own.context_window, 8_192, "with that server's window");
         assert_eq!(own.max_output_tokens, 1_024);
         assert_eq!(own.prompt_budget(), 8_192 - 1_024 - 512);
-        assert!(note.is_none());
 
-        // The server is removed from under the thread.
+        // The server is removed from under the thread: it refuses, and nothing else answers.
         let mut cleared = app.providers().await;
         cleared.providers.retain(|p| p.name != "small");
         app.save_providers(cleared).await.unwrap();
-        let Resolved::Found {
-            provider: back,
-            note,
-        } = app.resolve(Some("small")).await
-        else {
-            panic!("the default must take over");
+        let Resolved::Unresolved(said) = app.resolve(&h.meta().provider).await else {
+            panic!("a vanished provider must not be swapped for another");
         };
-        let said = note.expect("a vanished provider must be reported, not swapped silently");
         assert!(said.contains("small"), "{said}");
+    }
+
+    /// A turn has to prove which server it asked, not only `resolve` it. The model a reply
+    /// carries is the one the request was made with.
+    #[tokio::test]
+    async fn a_turn_is_answered_by_the_provider_its_thread_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::for_tests(dir.path()).await;
+        let chat = app
+            .store
+            .create_chat_with("Ops", "default", crate::store::MODE_PLAN, vec![])
+            .await
+            .unwrap();
+        let mut providers = app.providers().await;
+        providers
+            .providers
+            .push(provider("second", "mock", "model-of-second"));
+        app.save_providers(providers).await.unwrap();
+
+        let h = app.create_thread(&chat.id, None).await.unwrap();
+        app.patch_thread(&h, None, None, Some("second".into()))
+            .await
+            .unwrap();
+        app.post_message(&h, "hello".into()).await.unwrap();
+        assert!(wait_until(Duration::from_secs(30), || answered(&h, 1)).await);
+
+        let blocks = h.blocks();
+        let model = blocks
+            .iter()
+            .rev()
+            .find_map(|b| {
+                (b.kind == crate::transcript::Kind::Assistant)
+                    .then(|| b.attrs.get("model").and_then(|v| v.as_str()))
+                    .flatten()
+            })
+            .expect("an assistant reply in the transcript");
         assert_eq!(
-            back.model, default_model,
-            "and it falls back to the default"
+            model, "model-of-second",
+            "the thread was answered by the provider it names, not by the service's preference"
+        );
+    }
+
+    /// What a thread naming its own server is for: when that name stops existing, the turn
+    /// stops. A reply from another configured server would look exactly like a normal answer,
+    /// which is the failure nobody notices.
+    #[tokio::test]
+    async fn a_thread_whose_provider_vanished_refuses_its_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::for_tests(dir.path()).await;
+        let chat = app
+            .store
+            .create_chat_with("Ops", "default", crate::store::MODE_PLAN, vec![])
+            .await
+            .unwrap();
+        let h = app.create_thread(&chat.id, None).await.unwrap();
+        let own = h.meta().provider.clone();
+        assert!(!own.is_empty(), "a new thread carries a choice");
+
+        let mut cleared = app.providers().await;
+        cleared.providers.retain(|p| p.name != own);
+        cleared.default = String::new();
+        app.save_providers(cleared).await.unwrap();
+
+        app.post_message(&h, "hello".into()).await.unwrap();
+        for _ in 0..500 {
+            let said = h.blocks().iter().any(|b| {
+                b.kind == crate::transcript::Kind::System
+                    && b.attrs.get("code").and_then(|v| v.as_str()) == Some("provider")
+            });
+            if said {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        let blocks = h.blocks();
+        assert!(
+            blocks.iter().any(|b| {
+                b.kind == crate::transcript::Kind::System
+                    && b.attrs.get("code").and_then(|v| v.as_str()) == Some("provider")
+                    && b.text.contains(&own)
+            }),
+            "the thread names the provider that is gone: {:?}",
+            blocks
+                .iter()
+                .map(|b| (&b.kind, b.text.as_str()))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            !blocks
+                .iter()
+                .any(|b| b.kind == crate::transcript::Kind::Assistant),
+            "another server did not answer in its place"
+        );
+        assert!(
+            context_report(&app, &h.id).await.is_err(),
+            "and the context readout refuses too, rather than promising another window"
         );
     }
 

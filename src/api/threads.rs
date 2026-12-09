@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    engine::{App, Posted, ThreadHandle, context_report},
+    engine::{App, Posted, ThreadHandle, compact_now, context_report},
     error::ApiResult,
     ids,
     store::ThreadMeta,
@@ -160,8 +160,8 @@ pub struct ThreadPatch {
     pub title: Option<String>,
     #[serde(default)]
     pub status: Option<String>,
-    /// Which named provider this thread should talk to. An empty string puts it back on the
-    /// service default; absent leaves the choice as it is.
+    /// The one provider this thread answers from. Clearing it is not a choice: an empty or an
+    /// unknown name is refused. Absent leaves the choice as it is.
     #[serde(default)]
     pub provider: Option<String>,
 }
@@ -201,6 +201,16 @@ pub async fn context(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     Ok(Json(context_report(&app, &id).await?))
+}
+
+/// Fold the oldest turns into the digest now, instead of waiting for the window to run out.
+/// Refused with 409 while a turn of this thread is running.
+pub async fn compact(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let h = app.thread(&id).await?;
+    Ok(Json(compact_now(&app, &h).await?))
 }
 
 /// A clean, human-oriented rendering of the thread.

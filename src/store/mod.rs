@@ -152,16 +152,29 @@ pub struct ThreadMeta {
     /// Last block seq folded into the digest. Blocks above it live in the context window only.
     #[serde(default)]
     pub digest_upto: u64,
+    /// The `w` of the last wire entry folded into the digest; the wire log is read from
+    /// the entry after it. 0 when nothing is folded. Written with `digest_upto`.
+    #[serde(default)]
+    pub digest_w: u64,
     #[serde(default)]
     pub last_error: Option<String>,
     /// The explicit question from `wait_for_user`; absent during ordinary idle. Cleared when
     /// the next turn starts, so it cannot survive the operator's answer into a later turn.
     #[serde(default)]
     pub waiting_for_user: Option<PendingQuestion>,
-    /// Which named provider this thread talks to; None follows the service default. It lives
-    /// with the thread so the next turn, and the next restart, ask the same server.
-    #[serde(default)]
-    pub provider: Option<String>,
+    /// The one provider this thread's turns ask. Empty means nobody chose yet, which refuses a
+    /// turn rather than asking the service's preference.
+    #[serde(default, deserialize_with = "stored_provider")]
+    pub provider: String,
+}
+
+/// Older state files hold `"provider": null`, which also means "nobody chose yet". Reading it as
+/// empty keeps the thread loadable: the refusal belongs to its turn, not to opening the file.
+fn stored_provider<'de, D>(d: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
 }
 
 impl ThreadMeta {
@@ -694,9 +707,10 @@ mod tests {
             created: now.clone(),
             updated: now,
             digest_upto: 0,
+            digest_w: 0,
             last_error: None,
             waiting_for_user: None,
-            provider: None,
+            provider: String::new(),
         };
         store.create_thread(&meta, "NONCE12345").await.unwrap();
 
@@ -783,6 +797,34 @@ mod tests {
         );
     }
 
+    /// Threads written before the field existed, and threads written while it was an `Option`,
+    /// both have to open. The refusal belongs to the turn, not to reading the thread.
+    #[test]
+    fn a_state_file_that_names_no_provider_reads_as_empty() {
+        let base = || {
+            json!({
+                "id": "T",
+                "chat": "C",
+                "title": "",
+                "status": "idle",
+                "created": "2026-01-01T00:00:00Z",
+                "updated": "2026-01-01T00:00:00Z"
+            })
+        };
+        let absent = base();
+        let mut null = base();
+        null["provider"] = json!(null);
+        let mut named = base();
+        named["provider"] = json!("ollama");
+
+        for raw in [absent, null] {
+            let meta: ThreadMeta = serde_json::from_value(raw).unwrap();
+            assert!(meta.provider.is_empty(), "an unchosen provider is empty");
+        }
+        let meta: ThreadMeta = serde_json::from_value(named).unwrap();
+        assert_eq!(meta.provider, "ollama", "a named one is kept");
+    }
+
     #[test]
     fn a_relative_root_becomes_absolute() {
         // The engine will not mount a relative folder, and `--data-dir data` is the norm.
@@ -849,9 +891,10 @@ mod tests {
             created: crate::ids::now_rfc3339(),
             updated: crate::ids::now_rfc3339(),
             digest_upto: 0,
+            digest_w: 0,
             last_error: None,
             waiting_for_user: None,
-            provider: None,
+            provider: String::new(),
         };
         store.create_thread(&meta, "nonce").await.unwrap();
         let listed = store.list_threads(&chat.id).await;
@@ -993,9 +1036,10 @@ port 7878
             created: now.clone(),
             updated: now,
             digest_upto: 0,
+            digest_w: 0,
             last_error: None,
             waiting_for_user: None,
-            provider: None,
+            provider: String::new(),
         };
         store.create_thread(&meta, "NONCE12345").await.unwrap();
 

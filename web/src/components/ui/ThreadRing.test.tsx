@@ -15,7 +15,7 @@ const thread = (id: string, patch: Partial<ThreadMeta> = {}): ThreadMeta => ({
   queue: [],
   blocks: 0,
   last_seq: 40,
-  provider: null,
+  provider: '',
   ...patch,
 });
 const arcs = (container: HTMLElement) =>

@@ -132,11 +132,28 @@ fn render_block(b: &Block, cap: usize) -> String {
             let ms = b.attrs.get("ms").and_then(Value::as_u64).unwrap_or(0);
             let name = b.call.as_ref().map(|c| c.name.as_str()).unwrap_or("?");
             let status = if ok { "ok" } else { "error" };
+            let pointer = format!("r{} · artifact_read(\"r{}\")", b.seq, b.seq);
             format!(
-                "[#{} tool {name} {status} {ms}ms]\n{}\n\n",
+                "[#{} tool {name} {status} {ms}ms] {}\n{}\n\n",
                 b.seq,
+                pointer,
                 cap_chars(&b.output, cap)
             )
         }
     }
+}
+
+/// Ask for this thread's oldest turns to be folded into its digest. The fold itself happens in
+/// the turn that ran this call, at its next step boundary.
+pub(super) async fn compact_context(ctx: ToolCtx) -> ToolResult {
+    let h = ctx
+        .app
+        .thread(&ctx.thread_id)
+        .await
+        .map_err(|e| e.message)?;
+    h.request_compaction();
+    Ok(
+        "Fold requested: this thread's oldest turns go into its digest at the end of this step. The newest three turns stay verbatim, and nothing in the transcript is deleted — only replaced by the digest for future requests."
+            .to_string(),
+    )
 }

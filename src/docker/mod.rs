@@ -43,6 +43,7 @@ pub const ROLE_SERVICE: &str = "service";
 
 /// Where a chat's files appear inside every container that gets them.
 pub const WORKSPACE_MOUNT: &str = "/workspace";
+pub const ARTIFACTS_MOUNT: &str = "/chat/artifacts";
 /// Where a container's secrets appear, as plain files named after them (the archive in
 /// `secrets_archive` is unpacked under `/run`, which is where this lives).
 pub const SECRETS_DIR: &str = "/run/secrets";
@@ -295,6 +296,8 @@ pub struct RunSpec {
     pub ports: Vec<u32>,
     /// The chat's directory, at `/workspace`.
     pub workspace: Option<PathBuf>,
+    /// Read-only mount of the chat's tool artifacts at `/chat/artifacts`.
+    pub artifacts: Option<PathBuf>,
     /// `(name, contents)`, written plain to `/run/secrets/<name>` before the start.
     pub secrets: Vec<(String, Vec<u8>)>,
     /// `(engine volume, where it is mounted)`: data that outlives the container.

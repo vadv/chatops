@@ -119,10 +119,11 @@ pub fn register(r: &mut Registry) {
                 .clamp(1, 200) as usize;
             let root = ctx.app.store.workspace_dir(&ctx.chat_id);
             let pattern = query.clone();
-            let hits =
-                tokio::task::spawn_blocking(move || grep(&root, &pattern, under.as_deref(), max))
-                    .await
-                    .map_err(|e| e.to_string())??;
+            let hits = tokio::task::spawn_blocking(move || {
+                grep(&root, &pattern, under.as_deref(), None, max)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
             if hits.is_empty() {
                 return Ok(format!("No line matches `{query}`."));
             }

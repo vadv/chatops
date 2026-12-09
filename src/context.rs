@@ -1,54 +1,51 @@
-//! Context construction: the transcript is the archive, the prompt is a bounded view over it.
+//! Context construction: the model's view is the wire log, read.
 //!
 //! ```text
-//! system prompt ─┬─ prompt library entry (the chat's system prompt)
-//!                ├─ runtime notes (now, ids, how memory and the digest work)
-//!                ├─ chat memory index
-//!                └─ thread digest ─── rolling summary of the folded-away part
-//! recent turns ──── verbatim blocks that fit the budget, oldest first
+//! system prompt (stable) ─┬─ prompt library entry (the chat's system prompt)
+//!                         ├─ runtime notes (how memory and the digest work)
+//!                         └─ tool sections
+//! thread digest ──────────── rolling summary of the folded-away part
+//! wire entries ───────────── every block since the digest, as written at completion
+//! volatile tail ──────────── ids, titles, chat note, memory index
+//! [service] Now ──────────── the clock, last
 //! ```
 //!
-//! When older turns fall out of the window before the digest covers them, `Built::uncovered`
-//! tells the engine which blocks to fold into the digest first. If the newest turn alone is
-//! too big, the builder escalates through levels — elide old tool results, drop older
-//! reasoning, shed the oldest steps, shrink remaining tool results — without ever touching
-//! the archive on disk.
+//! Nothing here renders a block. Each wire entry was produced once, when its block
+//! completed (`crate::wire`), and is sent as it was produced, forever. That is what lets
+//! the server reuse its prefix cache from one call to the next: the only difference
+//! between two calls of a thread is what was appended since. Budget relief is compaction,
+//! which moves the digest forward — never a rewrite of what was sent.
 
-use crate::{
-    llm::{Msg, ToolCall},
-    transcript::{Block, Kind},
-};
-
-/// In the newest turn, tool results older than this many are the first to be elided.
-const KEEP_RECENT_TOOL_RESULTS: usize = 3;
-/// Tool results above this size are sent head + tail with a pointer to the archive.
-const MAX_TOOL_RESULT: usize = 12_000;
+use crate::{llm::Msg, wire::WireEntry};
 
 pub struct Ctx<'a> {
+    /// The stable head. Names no thread, chat, note, file, or time.
     pub system: String,
-    pub blocks: &'a [Block],
-    /// Last block seq already folded into the digest.
+    /// The whole wire log, in wire order.
+    pub wire: &'a [WireEntry],
+    /// Blocks up to this transcript seq are folded into the digest, so their entries are not
+    /// sent. The window comes from this pointer, never from `ThreadMeta::digest_w`: a fold that
+    /// leaves that mirror behind sends the whole folded history again on every step.
     pub digest_upto: u64,
-    pub budget_tokens: usize,
-    /// Wall clock for this call. It goes at the end of the request, never in the system
-    /// prompt: a timestamp at the front changes every second, and a changed prefix means
-    /// the server re-reads the whole prompt from scratch on every single call.
+    /// The digest text, or the line that says nothing is folded yet.
+    pub digest: String,
+    /// Ids, titles, the chat note, the memory index. Changes often; sent last.
+    pub volatile: String,
+    /// Wall clock. Last, so a changed second costs nothing before it.
     pub now: String,
+    pub budget_tokens: usize,
 }
 
 pub struct Built {
     pub messages: Vec<Msg>,
-    /// Estimated size of the whole prompt, in tokens.
+    /// Estimated size of the whole prompt, in tokens, every message counted.
     pub tokens: usize,
-    /// Where those tokens went, by what carries them.
+    /// `tokens > budget_tokens`. The engine compacts on this; `build` never squeezes.
+    pub over_budget: bool,
+    /// Where the tokens went, by what carries them.
     pub tally: Tally,
-    /// Seq of the first block that is in the window verbatim.
+    /// Transcript seq of the first entry included.
     pub window_from: u64,
-    /// Inclusive block range that is neither in the window nor in the digest.
-    pub uncovered: Option<(u64, u64)>,
-    /// How hard the builder had to squeeze: 0 as is · 1 old tool results elided ·
-    /// 2 older reasoning dropped · 3 oldest steps shed · 4 kept tool results shrunk.
-    pub level: usize,
 }
 
 /// The prompt's tokens by what carries them — the readout of what the context holds.
@@ -71,706 +68,283 @@ pub fn estimate(text: &str) -> usize {
     text.len().div_ceil(3)
 }
 
-pub fn build(ctx: &Ctx) -> Built {
-    let mut built = assemble(ctx);
-    // The volatile line goes last. Everything before it — system prompt, digest, the whole
-    // transcript — stays byte-identical call after call, which is what lets the server reuse
-    // its prefix cache instead of re-reading tens of thousands of tokens every step.
-    if !ctx.now.is_empty() {
-        let line = format!("[service] Now: {} (UTC).", ctx.now);
-        built.tokens += estimate(&line) + 8;
-        built.tally.system += estimate(&line) + 8;
-        // A system message, not a user one: the operator's own words are what the transcript
-        // shows as theirs, and a service line must not impersonate one. Anything that reads
-        // the request from the end (the mock provider counts tool results back to the last
-        // user turn) keeps working only while the tail is not a user message.
-        built.messages.push(Msg::System(line));
+const PER_MESSAGE: usize = 8;
+
+fn tally_of(messages: &[Msg]) -> Tally {
+    let mut t = Tally::default();
+    for m in messages {
+        match m {
+            Msg::System(text) => t.system += estimate(text) + PER_MESSAGE,
+            Msg::User(text) => t.user += estimate(text) + PER_MESSAGE,
+            Msg::Assistant {
+                content,
+                reasoning,
+                tool_calls,
+            } => {
+                let text = estimate(content);
+                let thought = reasoning.as_deref().map_or(0, estimate);
+                let calls = tool_calls
+                    .iter()
+                    .map(|c| estimate(&c.args) + 12)
+                    .sum::<usize>();
+                let n = text + thought + calls + PER_MESSAGE;
+                t.assistant += text;
+                t.reasoning += thought;
+                t.calls += n - text - thought;
+            }
+            Msg::Tool { content, .. } => t.results += estimate(content) + PER_MESSAGE,
+        }
     }
-    built
+    t
 }
 
-fn assemble(ctx: &Ctx) -> Built {
-    // A turn starts at every user message; leading service notices join the first turn.
-    let mut starts: Vec<usize> = ctx
-        .blocks
-        .iter()
-        .enumerate()
-        .filter(|(_, b)| b.kind == Kind::User)
-        .map(|(i, _)| i)
-        .collect();
-    if starts.first().is_some_and(|&i| i > 0) {
-        starts.insert(0, 0);
+/// Build the prompt: head, digest, every wire entry after the digest, tail, clock.
+pub fn build(ctx: &Ctx) -> Built {
+    // Inclusive: `digest_upto` is the last block folded, so the log starts after its entry.
+    // Entries are in wire order, which is block order, so they are sorted by `seq` as well.
+    let from = ctx.wire.partition_point(|e| e.seq <= ctx.digest_upto);
+    let mut messages = Vec::with_capacity(ctx.wire.len() - from + 4);
+    messages.push(Msg::System(ctx.system.clone()));
+    messages.push(Msg::System(format!("## Thread digest\n\n{}", ctx.digest)));
+    messages.extend(ctx.wire[from..].iter().map(|e| e.msg.clone()));
+    messages.push(Msg::System(ctx.volatile.clone()));
+    if !ctx.now.is_empty() {
+        messages.push(Msg::System(format!("[service] Now: {} (UTC).", ctx.now)));
     }
-    let turns = starts.len();
-
-    // The newest turn is always in; older ones join while they fit whole.
-    let mut avail = ctx.budget_tokens.saturating_sub(estimate(&ctx.system) + 16);
-    let mut first = turns.saturating_sub(1);
-    if turns > 0 {
-        avail = avail.saturating_sub(group_tokens(&ctx.blocks[starts[turns - 1]..]));
-        while first > 0 {
-            let older = group_tokens(&ctx.blocks[starts[first - 1]..starts[first]]);
-            if older > avail {
-                break;
-            }
-            avail -= older;
-            first -= 1;
-        }
-    }
-
-    let from = starts.get(first).copied().unwrap_or(0);
-    let window = &ctx.blocks[from..];
-    let window_from = window.first().map_or(0, |b| b.seq);
-    let uncovered = (ctx.digest_upto + 1 < window_from).then(|| (ctx.digest_upto, window_from - 1));
-
-    // Steps (assistant messages) of the newest turn can be shed as a last resort.
-    let newest_from = ctx
-        .blocks
-        .iter()
-        .rposition(|b| b.kind == Kind::User)
-        .unwrap_or(0);
-    let steps = ctx.blocks[newest_from..]
-        .iter()
-        .filter(|b| b.kind == Kind::Assistant)
-        .count();
-    let sheddable = 0..steps.saturating_sub(1);
-
-    // Escalation order: elide old results → drop old reasoning → shrink kept results →
-    // shed steps → shed steps and shrink. The narrative of the turn is kept as long as possible.
-    let mut tightest: Option<(Vec<Msg>, usize, usize, Tally)> = None;
-    let candidates = (0..3)
-        .map(|level| (level, 0))
-        .chain(std::iter::once((4, 0)))
-        .chain(sheddable.clone().map(|drop| (3, drop)))
-        .chain(sheddable.map(|drop| (4, drop)));
-    for (level, drop) in candidates {
-        let (messages, tokens, tally) = render(ctx, window, level, drop);
-        if tokens <= ctx.budget_tokens {
-            return Built {
-                messages,
-                tokens,
-                window_from,
-                uncovered,
-                level,
-                tally,
-            };
-        }
-        tightest = Some((messages, tokens, level, tally));
-    }
-    // Nothing fit even at the last level: send the smallest thing we have.
-    let (messages, tokens, level, tally) = tightest.unwrap_or_else(|| {
-        let system = estimate(&ctx.system) + 8;
-        (
-            vec![Msg::System(ctx.system.clone())],
-            system,
-            4,
-            Tally {
-                system,
-                ..Tally::default()
-            },
-        )
-    });
+    // The tally and the total are one number, not two: the whole prompt is what the six parts
+    // carry, so a message is counted once.
+    let tally = tally_of(&messages);
+    let tokens =
+        tally.system + tally.user + tally.assistant + tally.reasoning + tally.calls + tally.results;
     Built {
         messages,
         tokens,
-        window_from,
-        uncovered,
-        level,
+        over_budget: tokens > ctx.budget_tokens,
         tally,
+        window_from: ctx.wire.get(from).map_or(0, |e| e.seq),
     }
-}
-
-fn group_tokens(blocks: &[Block]) -> usize {
-    blocks.iter().map(|b| block_tokens(b) + 8).sum()
-}
-
-fn block_tokens(b: &Block) -> usize {
-    match b.kind {
-        Kind::User | Kind::System => estimate(&b.text),
-        Kind::Assistant => {
-            estimate(&b.text())
-                + estimate(&b.thinking())
-                + b.tool_calls()
-                    .iter()
-                    .map(|(_, a)| estimate(a) + 12)
-                    .sum::<usize>()
-        }
-        Kind::Tool => estimate(&project(&b.output, b.seq, MAX_TOOL_RESULT)),
-    }
-}
-
-fn resolve_open(
-    msgs: &mut Vec<Msg>,
-    open: &mut Vec<String>,
-    tokens: &mut usize,
-    tally: &mut Tally,
-) {
-    // Tool results must directly follow the assistant message that asked for them.
-    for call_id in open.drain(..) {
-        put(
-            msgs,
-            tokens,
-            tally,
-            |t| &mut t.results,
-            Msg::Tool {
-                call_id,
-                content: "[no result: the turn was interrupted before this tool returned]".into(),
-            },
-        );
-    }
-}
-
-/// One message in: its tokens go to the tally as a whole.
-fn put(
-    msgs: &mut Vec<Msg>,
-    tokens: &mut usize,
-    tally: &mut Tally,
-    to: fn(&mut Tally) -> &mut usize,
-    msg: Msg,
-) {
-    let n = msg.chars().div_ceil(3) + 4;
-    *tokens += n;
-    *to(tally) += n;
-    msgs.push(msg);
-}
-
-fn render(ctx: &Ctx, window: &[Block], level: usize, drop: usize) -> (Vec<Msg>, usize, Tally) {
-    let cap = if level == 4 {
-        MAX_TOOL_RESULT / 4
-    } else {
-        MAX_TOOL_RESULT
-    };
-    let mut msgs: Vec<Msg> = vec![Msg::System(ctx.system.clone())];
-    let mut tokens = estimate(&ctx.system) + 8;
-    let mut tally = Tally {
-        system: tokens,
-        ..Tally::default()
-    };
-
-    let newest_from = window
-        .iter()
-        .rposition(|b| b.kind == Kind::User)
-        .unwrap_or(0);
-    let last_assistant = window.iter().rposition(|b| b.kind == Kind::Assistant);
-    let tool_blocks: Vec<usize> = window
-        .iter()
-        .enumerate()
-        .filter(|(_, b)| b.kind == Kind::Tool)
-        .map(|(i, _)| i)
-        .collect();
-    let keep_tools_from = tool_blocks.len().saturating_sub(KEEP_RECENT_TOOL_RESULTS);
-
-    let mut step = 0usize; // assistant messages seen in the newest turn
-    let mut dropped: Vec<String> = Vec::new(); // call ids belonging to shed steps
-    let mut open: Vec<String> = Vec::new(); // tool calls still awaiting a result
-
-    for (i, b) in window.iter().enumerate() {
-        let in_newest = i >= newest_from;
-        match b.kind {
-            Kind::User => {
-                resolve_open(&mut msgs, &mut open, &mut tokens, &mut tally);
-                let mut text = match b.attrs.get("job_name").and_then(serde_json::Value::as_str) {
-                    Some(name) => format!(
-                        "[a scheduled injection called \"{name}\", not typed by the user] {}",
-                        b.text
-                    ),
-                    None => b.text.clone(),
-                };
-                // The model has no eyes: the message names what was attached.
-                if let Some(files) = b
-                    .attrs
-                    .get("attachments")
-                    .and_then(serde_json::Value::as_array)
-                    && !files.is_empty()
-                {
-                    let names: Vec<&str> =
-                        files.iter().filter_map(serde_json::Value::as_str).collect();
-                    text = format!("[attached: {}] {}", names.join(", "), text);
-                }
-                put(
-                    &mut msgs,
-                    &mut tokens,
-                    &mut tally,
-                    |t| &mut t.user,
-                    Msg::User(text),
-                );
-            }
-            Kind::System => {
-                resolve_open(&mut msgs, &mut open, &mut tokens, &mut tally);
-                put(
-                    &mut msgs,
-                    &mut tokens,
-                    &mut tally,
-                    |t| &mut t.user,
-                    Msg::User(format!("[system] {}", b.text)),
-                );
-            }
-            Kind::Assistant => {
-                // A reply that never completed carries nothing the model needs.
-                if b.failed() && b.tool_calls().is_empty() {
-                    continue;
-                }
-                let calls = b.tool_calls();
-                if level >= 3 && in_newest && step < drop {
-                    step += 1;
-                    dropped.extend(calls.iter().map(|(c, _)| c.id.clone()));
-                    if step == drop {
-                        resolve_open(&mut msgs, &mut open, &mut tokens, &mut tally);
-                        put(
-                            &mut msgs,
-                            &mut tokens,
-                            &mut tally,
-                            |t| &mut t.user,
-                            Msg::User(format!(
-                                "[{drop} earlier step(s) of this turn were dropped from the context to \
-                             fit the window; use thread_read to see them]"
-                            )),
-                        );
-                    }
-                    continue;
-                }
-                resolve_open(&mut msgs, &mut open, &mut tokens, &mut tally);
-                // Reasoning is only replayed within the turn the model is still in.
-                let reasoning = (in_newest && (level < 2 || Some(i) == last_assistant))
-                    .then(|| b.thinking())
-                    .filter(|r| !r.is_empty());
-                let tool_calls = calls
-                    .into_iter()
-                    .map(|(call, args)| {
-                        open.push(call.id.clone());
-                        ToolCall {
-                            id: call.id,
-                            name: call.name,
-                            args,
-                        }
-                    })
-                    .collect();
-                // One message, three kinds of content: its tokens are shared out by their size.
-                let reasoning_bytes = reasoning.as_ref().map_or(0, |r| r.len());
-                let msg = Msg::Assistant {
-                    content: b.text(),
-                    reasoning,
-                    tool_calls,
-                };
-                let n = msg.chars().div_ceil(3) + 4;
-                let all = msg.chars().max(1);
-                let text = n.saturating_mul(b.text().len()) / all;
-                let thought = n.saturating_mul(reasoning_bytes) / all;
-                tally.assistant += text;
-                tally.reasoning += thought;
-                tally.calls += n - text - thought;
-                tokens += n;
-                msgs.push(msg);
-                if in_newest {
-                    step += 1;
-                }
-            }
-            Kind::Tool => {
-                let Some(call) = &b.call else { continue };
-                if dropped.contains(&call.id) {
-                    continue;
-                }
-                let rank = tool_blocks.iter().position(|&t| t == i).unwrap_or(0);
-                let elide = level >= 1 && in_newest && rank < keep_tools_from;
-                let content = if elide {
-                    format!(
-                        "[result elided to save context: {} chars; block #{}; use thread_read to see it]",
-                        b.output.len(),
-                        b.seq
-                    )
-                } else {
-                    project(&b.output, b.seq, cap)
-                };
-                open.retain(|id| id != &call.id);
-                put(
-                    &mut msgs,
-                    &mut tokens,
-                    &mut tally,
-                    |t| &mut t.results,
-                    Msg::Tool {
-                        call_id: call.id.clone(),
-                        content,
-                    },
-                );
-            }
-        }
-    }
-    resolve_open(&mut msgs, &mut open, &mut tokens, &mut tally);
-    (msgs, tokens, tally)
-}
-
-/// Head + tail of a large tool output, with a pointer back to the archive.
-fn project(output: &str, seq: u64, cap: usize) -> String {
-    if output.len() <= cap {
-        return output.to_string();
-    }
-    let mut head = cap * 2 / 3;
-    while !output.is_char_boundary(head) {
-        head -= 1;
-    }
-    let mut tail_start = output.len() - cap / 3;
-    while !output.is_char_boundary(tail_start) {
-        tail_start += 1;
-    }
-    format!(
-        "{}\n…[{} chars omitted; full output is in the transcript, block #{seq}; use thread_read]…\n{}",
-        &output[..head],
-        tail_start - head,
-        &output[tail_start..]
-    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transcript::{Call, Part, PartKind};
-    use serde_json::json;
 
-    const TS: &str = "2026-11-30T10:00:00.000Z";
-
-    fn user(seq: u64, text: &str) -> Block {
-        Block::user(seq, TS, text)
+    fn entry(w: u64, seq: u64, msg: Msg) -> WireEntry {
+        WireEntry { w, seq, msg }
     }
 
-    fn say(seq: u64, text: &str) -> Block {
-        let mut b = Block::assistant(seq, TS, "m");
-        b.complete = true;
-        b.parts.push(Part {
-            kind: PartKind::Text,
-            text: text.into(),
-            call: None,
-            ms: None,
-        });
-        b
-    }
-
-    fn call(seq: u64, id: &str) -> Block {
-        let mut b = Block::assistant(seq, TS, "m");
-        b.complete = true;
-        b.parts.push(Part {
-            kind: PartKind::Tool,
-            text: "{}".into(),
-            call: Some(Call {
-                id: id.into(),
-                name: "t".into(),
-            }),
-            ms: None,
-        });
-        b
-    }
-
-    fn result(seq: u64, id: &str, output: &str) -> Block {
-        let mut b = Block::tool(
-            seq,
-            TS,
-            Call {
-                id: id.into(),
-                name: "t".into(),
-            },
-        );
-        b.output = output.into();
-        b.complete = true;
-        b
-    }
-
-    /// One user message followed by `n` tool steps with the given result sizes.
-    fn tool_turn(sizes: &[usize]) -> Vec<Block> {
-        let mut blocks = vec![user(1, "q")];
-        for (i, size) in sizes.iter().enumerate() {
-            let seq = 2 + (i as u64) * 2;
-            let id = format!("c{i}");
-            blocks.push(call(seq, &id));
-            blocks.push(result(seq + 1, &id, &"y".repeat(*size)));
-        }
-        blocks
-    }
-
-    fn ctx(blocks: &[Block], budget: usize) -> Ctx<'_> {
-        Ctx {
-            system: "sys".into(),
-            blocks,
-            digest_upto: 0,
-            budget_tokens: budget,
-            now: String::new(),
-        }
-    }
-
-    fn ctx_at<'b>(blocks: &'b [Block], budget: usize, now: &str) -> Ctx<'b> {
-        Ctx {
-            system: "sys".into(),
-            blocks,
-            digest_upto: 0,
-            budget_tokens: budget,
-            now: now.into(),
-        }
-    }
-
-    /// Everything except the closing clock line must be byte-identical between two calls.
-    /// That is what lets a model server reuse its prefix cache: one changing byte near the
-    /// head makes it re-read the whole prompt from scratch on every step of every turn, and
-    /// the operator pays for the entire context each time.
+    /// The window follows the block pointer, not the wire numbering. Entries folded into the
+    /// digest stay out of the request however they are numbered: when `digest_w` was the guide,
+    /// a fold that left it behind sent the whole history again on every later step.
     #[test]
-    fn only_the_closing_clock_line_moves_between_calls() {
-        let blocks = tool_turn(&[40, 40]);
-        let a = build(&ctx_at(&blocks, 4_096, "2026-12-03T21:00:00+00:00"));
-        let b = build(&ctx_at(&blocks, 4_096, "2026-12-03T21:00:07+00:00"));
-
-        let head = |m: &[Msg]| match m.first() {
-            Some(Msg::System(s)) => s.clone(),
-            other => panic!("no system prompt: {other:?}"),
-        };
-        assert_eq!(
-            head(&a.messages),
-            head(&b.messages),
-            "the head of the cached prefix must not move"
+    fn folded_entries_stay_out_when_the_wire_numbering_is_ahead_of_the_pointer() {
+        let wire = [
+            entry(900, 1, Msg::User("a".into())),
+            entry(901, 2, Msg::User("b".into())),
+            entry(902, 3, Msg::User("c".into())),
+        ];
+        let b = build(&ctx(&wire, 2, 1_000));
+        assert!(
+            b.messages
+                .iter()
+                .all(|m| m.content() != "a" && m.content() != "b"),
+            "folded entries were sent again"
         );
-
-        let last = |m: &[Msg]| match m.last() {
-            Some(Msg::System(s)) => s.clone(),
-            other => panic!("no closing line: {other:?}"),
-        };
-        let ta = last(&a.messages);
-        let tb = last(&b.messages);
-        assert!(ta.contains("21:00:00"), "{ta}");
-        assert!(tb.contains("21:00:07"), "{tb}");
-
-        // The clock is the only difference, and it sits last: everything before it, the
-        // system prompt and the whole transcript, is the same request byte for byte.
-        let body = |m: &[Msg]| format!("{:?}", &m[..m.len() - 1]);
-        assert_eq!(body(&a.messages), body(&b.messages));
+        assert!(b.messages.iter().any(|m| m.content() == "c"));
+        assert_eq!(b.window_from, 3);
     }
 
-    fn roles(messages: &[Msg]) -> Vec<&'static str> {
-        messages
-            .iter()
-            .map(|m| match m {
+    fn ctx<'a>(wire: &'a [WireEntry], digest_upto: u64, budget: usize) -> Ctx<'a> {
+        Ctx {
+            system: "sys".into(),
+            wire,
+            digest_upto,
+            digest: "_(nothing folded)_".into(),
+            volatile: "[service] Thread T".into(),
+            now: "2026-01-01T00:00:00Z".into(),
+            budget_tokens: budget,
+        }
+    }
+
+    #[test]
+    fn the_shape_is_head_digest_entries_tail_clock() {
+        let wire = [
+            entry(1, 1, Msg::User("one".into())),
+            entry(
+                2,
+                2,
+                Msg::Assistant {
+                    content: "two".into(),
+                    reasoning: None,
+                    tool_calls: vec![],
+                },
+            ),
+        ];
+        let b = build(&ctx(&wire, 0, 1_000));
+        let roles: Vec<&str> = b.messages.iter().map(|m| m.role()).collect();
+        assert_eq!(
+            roles,
+            ["system", "system", "user", "assistant", "system", "system"]
+        );
+        assert!(b.messages[1].content().contains("nothing folded"));
+        assert!(b.messages[4].content().contains("Thread T"));
+        assert!(b.messages[5].content().starts_with("[service] Now:"));
+    }
+
+    #[test]
+    fn the_digest_pointer_is_inclusive() {
+        let wire = [
+            entry(1, 1, Msg::User("a".into())),
+            entry(2, 2, Msg::User("b".into())),
+            entry(3, 3, Msg::User("c".into())),
+        ];
+        let b = build(&ctx(&wire, 2, 1_000));
+        // w=1 and w=2 are folded; only c remains.
+        assert!(
+            b.messages
+                .iter()
+                .all(|m| m.content() != "a" && m.content() != "b")
+        );
+        assert!(b.messages.iter().any(|m| m.content() == "c"));
+        assert_eq!(b.window_from, 3);
+    }
+
+    // The invariant the wire log exists for: the prefix of a shorter log is the prefix of
+    // a longer one, byte for byte. Whatever was sent once is sent again exactly so.
+    #[test]
+    fn a_longer_log_keeps_the_shorter_logs_prefix() {
+        let base = [
+            entry(1, 1, Msg::User("one".into())),
+            entry(
+                2,
+                2,
+                Msg::Assistant {
+                    content: "two".into(),
+                    reasoning: Some("think".into()),
+                    tool_calls: vec![],
+                },
+            ),
+            entry(
+                3,
+                3,
+                Msg::Tool {
+                    call_id: "c".into(),
+                    content: "three".into(),
+                },
+            ),
+        ];
+        let mut longer = base.to_vec();
+        longer.push(entry(4, 4, Msg::User("four".into())));
+        longer.push(entry(
+            5,
+            5,
+            Msg::Assistant {
+                content: "five".into(),
+                reasoning: None,
+                tool_calls: vec![],
+            },
+        ));
+        let a = build(&ctx(&base, 0, 1_000));
+        let b = build(&ctx(&longer, 0, 1_000));
+        let n = a.messages.len() - 2; // exclude volatile tail + clock
+        for i in 0..n {
+            assert_eq!(
+                format!("{:?}", a.messages[i]),
+                format!("{:?}", b.messages[i]),
+                "message {i} changed"
+            );
+        }
+        assert_eq!(b.messages.len(), a.messages.len() + 2);
+    }
+
+    #[test]
+    fn over_budget_counts_every_message_including_the_tail() {
+        let wire = [entry(1, 1, Msg::User("x".repeat(600)))];
+        // The entry alone is ~208 tokens; tail + clock add more.
+        let tight = build(&ctx(&wire, 0, 230));
+        assert!(tight.over_budget, "tail must be counted");
+        let roomy = build(&ctx(&wire, 0, 1_000));
+        assert!(!roomy.over_budget);
+    }
+
+    /// The tally is the whole prompt: the six parts add up to `tokens`, so nothing is counted
+    /// twice. An assistant message with text, reasoning and a call is the case that used to be
+    /// counted by both `msg_tokens` and `tally_of`.
+    #[test]
+    fn the_tally_adds_up_to_the_whole_prompt() {
+        let wire = [
+            entry(1, 1, Msg::User("one".into())),
+            entry(
+                2,
+                2,
+                Msg::Assistant {
+                    content: "a".repeat(300),
+                    reasoning: Some("b".repeat(300)),
+                    tool_calls: vec![crate::llm::ToolCall {
+                        id: "c1".into(),
+                        name: "n".into(),
+                        args: "{}".into(),
+                    }],
+                },
+            ),
+            entry(
+                3,
+                3,
+                Msg::Tool {
+                    call_id: "c1".into(),
+                    content: "d".repeat(300),
+                },
+            ),
+        ];
+        let b = build(&ctx(&wire, 0, 10_000));
+        let t = b.tally;
+        assert!(t.reasoning > 0);
+        assert_eq!(
+            t.system + t.user + t.assistant + t.reasoning + t.calls + t.results,
+            b.tokens
+        );
+    }
+
+    #[test]
+    fn tally_splits_the_assistant_message() {
+        let wire = [entry(
+            1,
+            1,
+            Msg::Assistant {
+                content: "a".repeat(300),
+                reasoning: Some("b".repeat(300)),
+                tool_calls: vec![crate::llm::ToolCall {
+                    id: "c".into(),
+                    name: "n".into(),
+                    args: "{}".into(),
+                }],
+            },
+        )];
+        let b = build(&ctx(&wire, 0, 10_000));
+        assert!(b.tally.assistant >= 100);
+        assert!(b.tally.reasoning >= 100);
+        assert!(b.tally.calls >= 12);
+    }
+
+    trait Role {
+        fn role(&self) -> &'static str;
+        fn content(&self) -> String;
+    }
+    impl Role for Msg {
+        fn role(&self) -> &'static str {
+            match self {
                 Msg::System(_) => "system",
                 Msg::User(_) => "user",
                 Msg::Assistant { .. } => "assistant",
                 Msg::Tool { .. } => "tool",
-            })
-            .collect()
-    }
-
-    #[test]
-    fn an_attached_file_is_named_to_the_model() {
-        let mut block = user(1, "what is on this screenshot?");
-        block.attrs.insert(
-            "attachments".into(),
-            serde_json::json!(["attachments/shot.png"]),
-        );
-        let built = build(&ctx(&[block], 100_000));
-        let Msg::User(text) = &built.messages[1] else {
-            panic!("a user message");
-        };
-        assert_eq!(
-            text,
-            "[attached: attachments/shot.png] what is on this screenshot?"
-        );
-    }
-
-    #[test]
-    fn everything_fits_when_the_budget_is_generous() {
-        let blocks = [user(1, "one"), say(2, "hi")];
-        let built = build(&ctx(&blocks, 100_000));
-        assert_eq!(roles(&built.messages), vec!["system", "user", "assistant"]);
-        assert_eq!(built.level, 0);
-        assert_eq!(built.uncovered, None);
-        assert_eq!(built.window_from, 1);
-    }
-
-    #[test]
-    fn the_tally_adds_up_to_the_whole_prompt() {
-        // A turn with every kind of content: the readout must account for every token.
-        let blocks = [
-            user(1, "list the containers"),
-            call(2, "c0"),
-            result(3, "c0", &"x".repeat(900)),
-            say(4, "done"),
-            user(5, "and now?"),
-        ];
-        for budget in [100_000, 600] {
-            let built = build(&ctx(&blocks, budget));
-            let t = built.tally;
-            assert_eq!(
-                t.system + t.user + t.assistant + t.reasoning + t.calls + t.results,
-                built.tokens,
-                "budget {budget}"
-            );
-            assert!(
-                t.results > 0 && t.calls > 0 && t.user > 0,
-                "budget {budget}: {t:?}"
-            );
-            assert_eq!(t.reasoning, 0, "nothing to reason about in these blocks");
-        }
-    }
-
-    #[test]
-    fn older_turns_that_fall_out_are_reported_for_the_digest() {
-        let blocks = [user(1, "one"), say(2, "hi"), user(3, "two"), say(4, "ho")];
-        let built = build(&ctx(&blocks, 40));
-        assert_eq!(built.uncovered, Some((0, 2)));
-        assert_eq!(built.window_from, 3);
-        assert!(matches!(built.messages[1], Msg::User(ref t) if t == "two"));
-
-        // Once the digest covers them, nothing is missing.
-        let with_digest = Ctx {
-            digest_upto: 2,
-            ..ctx(&blocks, 40)
-        };
-        assert_eq!(build(&with_digest).uncovered, None);
-    }
-
-    #[test]
-    fn failed_replies_are_skipped_and_orphan_calls_get_a_result() {
-        let mut failed = say(2, "");
-        failed.attrs.insert("stop".into(), json!("error"));
-        let blocks = [user(1, "one"), failed];
-        let built = build(&ctx(&blocks, 100_000));
-        assert_eq!(roles(&built.messages), vec!["system", "user"]);
-
-        let blocks = [user(1, "one"), call(2, "c1")];
-        let built = build(&ctx(&blocks, 100_000));
-        assert_eq!(
-            roles(&built.messages),
-            vec!["system", "user", "assistant", "tool"]
-        );
-        assert!(matches!(&built.messages[3], Msg::Tool { call_id, content }
-            if call_id == "c1" && content.contains("no result")));
-    }
-
-    #[test]
-    fn large_tool_results_are_projected_with_a_pointer() {
-        let big = "x".repeat(20_000);
-        let blocks = [user(1, "one"), call(2, "c1"), result(3, "c1", &big)];
-        let built = build(&ctx(&blocks, 100_000));
-        let Msg::Tool { content, .. } = &built.messages[3] else {
-            panic!("expected a tool message")
-        };
-        assert!(content.contains("chars omitted"));
-        assert!(content.contains("block #3"));
-        assert!(content.starts_with("xxxx") && content.ends_with("xxxx"));
-        assert!(content.len() < big.len());
-    }
-
-    #[test]
-    fn newest_turn_is_elided_first() {
-        // Three huge old results, three small recent ones.
-        let blocks = tool_turn(&[60_000, 60_000, 60_000, 300, 300, 300]);
-        assert_eq!(build(&ctx(&blocks, 100_000)).level, 0);
-
-        let medium = build(&ctx(&blocks, 5_000));
-        assert_eq!(medium.level, 1, "eliding old tool results should be enough");
-        assert!(medium.tokens <= 5_000);
-        let Msg::Tool { content, .. } = &medium.messages[3] else {
-            panic!("expected a tool message")
-        };
-        assert!(
-            content.contains("elided"),
-            "the oldest result is elided first"
-        );
-        let Msg::Tool { content, .. } = &medium.messages[13] else {
-            panic!("expected a tool message")
-        };
-        assert_eq!(content.len(), 300, "recent results stay verbatim");
-    }
-
-    #[test]
-    fn newest_turn_sheds_oldest_steps_when_needed() {
-        let blocks = tool_turn(&[60_000, 60_000, 60_000, 300, 300, 300]);
-        let tiny = build(&ctx(&blocks, 330));
-        assert_eq!(tiny.level, 3);
-        assert!(tiny.tokens <= 330, "{}", tiny.tokens);
-        assert!(
-            tiny.messages
-                .iter()
-                .any(|m| matches!(m, Msg::User(t) if t.contains("dropped from the context")))
-        );
-        // Every assistant that still asks for a tool still has its answers right after it.
-        for (i, m) in tiny.messages.iter().enumerate() {
-            if let Msg::Assistant { tool_calls, .. } = m {
-                for c in tool_calls {
-                    let answered = tiny.messages[i + 1..]
-                        .iter()
-                        .take_while(|m| matches!(m, Msg::Tool { .. }))
-                        .any(|m| matches!(m, Msg::Tool { call_id, .. } if call_id == &c.id));
-                    assert!(answered, "call {} lost its result", c.id);
-                }
             }
         }
-    }
-
-    #[test]
-    fn kept_results_are_shrunk_before_steps_are_shed() {
-        // Six mid-size results: three stay in full, which is more than the budget allows.
-        let blocks = tool_turn(&[6_000, 6_000, 6_000, 6_000, 6_000, 6_000]);
-        assert_eq!(build(&ctx(&blocks, 100_000)).level, 0);
-        let built = build(&ctx(&blocks, 5_000));
-        assert_eq!(built.level, 4);
-        assert!(built.tokens <= 5_000, "{}", built.tokens);
-        let shrunk: Vec<&Msg> = built
-            .messages
-            .iter()
-            .filter(|m| matches!(m, Msg::Tool { content, .. } if content.contains("chars omitted")))
-            .collect();
-        assert_eq!(shrunk.len(), 3, "the three kept results are shrunk");
-    }
-
-    #[test]
-    fn reasoning_is_replayed_only_in_the_newest_turn() {
-        let mut first = say(2, "a");
-        first.parts.push(Part {
-            kind: PartKind::Thinking,
-            text: "old thought".into(),
-            call: None,
-            ms: None,
-        });
-        let mut last = say(4, "b");
-        last.parts.push(Part {
-            kind: PartKind::Thinking,
-            text: "fresh thought".into(),
-            call: None,
-            ms: None,
-        });
-        let blocks = [user(1, "one"), first, user(3, "two"), last];
-        let built = build(&ctx(&blocks, 100_000));
-        let Msg::Assistant { reasoning, .. } = &built.messages[2] else {
-            panic!("expected an assistant message")
-        };
-        assert!(reasoning.is_none(), "older turns do not replay reasoning");
-        let Msg::Assistant { reasoning, .. } = &built.messages[4] else {
-            panic!("expected an assistant message")
-        };
-        assert_eq!(reasoning.as_deref(), Some("fresh thought"));
-    }
-
-    #[test]
-    fn injections_say_where_they_come_from() {
-        let mut b = user(1, "check the certificates");
-        b.attrs.insert("job_name".into(), json!("Nightly check"));
-        let plain = user(2, "and the disks");
-        let built = build(&ctx(&[b, plain], 100_000));
-        assert!(
-            matches!(&built.messages[1], Msg::User(t) if t == "[a scheduled injection called \"Nightly check\", not typed by the user] check the certificates")
-        );
-        assert!(matches!(&built.messages[2], Msg::User(t) if t == "and the disks"));
-    }
-
-    #[test]
-    fn system_notices_travel_as_bracketed_user_messages() {
-        let blocks = [
-            user(1, "one"),
-            say(2, "hi"),
-            Block::system(3, TS, "compaction", "folded"),
-        ];
-        let built = build(&ctx(&blocks, 100_000));
-        assert!(matches!(&built.messages[3], Msg::User(t) if t == "[system] folded"));
-    }
-
-    #[test]
-    fn empty_transcript_is_just_the_system_prompt() {
-        let built = build(&ctx(&[], 1_000));
-        assert_eq!(roles(&built.messages), vec!["system"]);
-        assert_eq!(built.uncovered, None);
+        fn content(&self) -> String {
+            match self {
+                Msg::System(t) | Msg::User(t) => t.clone(),
+                Msg::Assistant { content, .. } => content.clone(),
+                Msg::Tool { content, .. } => content.clone(),
+            }
+        }
     }
 }

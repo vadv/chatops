@@ -140,6 +140,7 @@ fn hands_spec(
         env: vec![],
         ports: vec![],
         workspace: Some(root.to_path_buf()),
+        artifacts: Some(root.parent().unwrap().join("artifacts")),
         secrets,
         volumes: vec![],
         internet: true,

@@ -132,7 +132,7 @@ pub async fn put_providers(
         default: patch
             .default
             .map(|d| d.trim().to_string())
-            .filter(|d| !d.is_empty()),
+            .unwrap_or_default(),
         providers: patch
             .providers
             .into_iter()
@@ -198,7 +198,7 @@ mod tests {
 
     fn stored() -> ProviderConfig {
         ProviderConfig {
-            default: None,
+            default: String::new(),
             providers: vec![provider(
                 "home",
                 "https://home.example/v1",
@@ -246,7 +246,7 @@ mod tests {
             "https://home.example/v1",
             "sk-home-4f2b50",
         ));
-        config.default = Some("home".into());
+        config.default = "home".into();
         app.save_providers(config).await.unwrap();
 
         let shown = app.providers_api().await;

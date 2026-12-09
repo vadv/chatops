@@ -601,9 +601,10 @@ mod tests {
             created: ids::now_rfc3339(),
             updated: ids::now_rfc3339(),
             digest_upto: 0,
+            digest_w: 0,
             last_error: None,
             waiting_for_user: None,
-            provider: None,
+            provider: String::new(),
         }
     }
 

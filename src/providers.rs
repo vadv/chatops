@@ -149,25 +149,32 @@ impl Provider {
 /// What answering a thread comes down to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Resolved {
-    /// Ask this provider. `note` is what the operator has to be told about how we got here —
-    /// a thread whose server was deleted must not quietly answer from somewhere else.
-    Found {
-        provider: Provider,
-        note: Option<String>,
-    },
+    /// Ask this provider — the one this thread names, and only it. A thread whose server was
+    /// deleted does not answer from somewhere else; it refuses. There is no `note` to carry
+    /// "we ended up somewhere else" because that cannot happen.
+    Found { provider: Provider },
     /// Nothing can answer. The text is for the transcript, not a log line: it says what to do.
     Unresolved(String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProviderConfig {
-    /// The provider a thread with no choice of its own asks. Optional on purpose: making it
-    /// required means a fresh install cannot start until one is added by hand, and it cannot be
-    /// added until the service is running.
-    #[serde(default)]
-    pub default: Option<String>,
+    /// The provider the new-thread form preselects. Nothing in the execution path reads it:
+    /// a turn answers from `ThreadMeta.provider` and from nothing else.
+    #[serde(default, deserialize_with = "stored_default")]
+    pub default: String,
     #[serde(default)]
     pub providers: Vec<Provider>,
+}
+
+/// A stored `"default": null` — what every `providers.json` written before `default` became
+/// a plain `String` holds — reads as "nothing preselected" instead of failing the load of the
+/// whole model config, which would stop the service at boot over a cosmetic field.
+fn stored_default<'de, D>(d: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
 }
 
 impl ProviderConfig {
@@ -188,47 +195,27 @@ impl ProviderConfig {
         self.providers.iter().find(|p| p.base_url == base_url)
     }
 
-    /// The provider a thread with no choice of its own asks.
-    #[must_use]
-    pub fn default_provider(&self) -> Option<&Provider> {
-        self.default.as_deref().and_then(|n| self.find(n))
-    }
-
-    /// Which provider answers a thread that asked for `wanted`.
-    pub fn resolve(&self, wanted: Option<&str>) -> Resolved {
-        if let Some(name) = wanted {
-            if let Some(provider) = self.find(name) {
-                return Resolved::Found {
-                    provider: provider.clone(),
-                    note: None,
-                };
-            }
-            let gone = format!("Provider `{name}` no longer exists.");
-            return match self.default_provider() {
-                Some(d) => Resolved::Found {
-                    provider: d.clone(),
-                    note: Some(format!("{gone} Answering from `{}`.", d.name)),
-                },
-                None => Resolved::Unresolved(format!(
-                    "{gone} There is no default provider to fall back to — pick one in the composer."
-                )),
+    /// Which provider answers a thread: exactly the one its `ThreadMeta.provider` names.
+    /// No default, no fallback. A name that is gone is an error the operator fixes; asking
+    /// a different server on their behalf is how a thread ends up answering from somewhere
+    /// nobody chose.
+    pub fn resolve(&self, wanted: &str) -> Resolved {
+        if let Some(provider) = self.find(wanted) {
+            return Resolved::Found {
+                provider: provider.clone(),
             };
         }
-        match self.default_provider() {
-            Some(d) => Resolved::Found {
-                provider: d.clone(),
-                note: None,
-            },
-            None if self.providers.is_empty() => Resolved::Unresolved(
+        if wanted.is_empty() {
+            return Resolved::Unresolved(if self.providers.is_empty() {
                 "No provider is configured. Add one under Admin → Model before running a turn."
-                    .into(),
-            ),
-            None => Resolved::Unresolved(
-                "No default provider is set. Pick one in the composer, or set a default under \
-                 Admin → Model."
-                    .into(),
-            ),
+                    .to_string()
+            } else {
+                "This thread has no provider chosen. Pick one for it in the composer.".to_string()
+            });
         }
+        Resolved::Unresolved(format!(
+            "Provider `{wanted}` no longer exists; choose another for this thread."
+        ))
     }
 
     /// Trim in place, then refuse anything unusable. Never clamp: a number the operator typed
@@ -239,12 +226,7 @@ impl ProviderConfig {
             p.base_url = p.base_url.trim().trim_end_matches('/').to_string();
             p.model = p.model.trim().to_string();
         }
-        self.default = self
-            .default
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
+        self.default = self.default.trim().to_string();
 
         let mut seen: HashSet<&str> = HashSet::new();
         for p in &self.providers {
@@ -255,9 +237,8 @@ impl ProviderConfig {
                 return Err(format!("provider `{}` is listed twice", p.name));
             }
         }
-        if let Some(d) = &self.default
-            && !self.providers.iter().any(|p| &p.name == d)
-        {
+        let d = self.default.as_str();
+        if !d.is_empty() && !self.providers.iter().any(|p| p.name == d) {
             return Err(format!(
                 "the default provider `{d}` is not in the list — a dangling default looks like a \
                  working config and answers from nowhere"
@@ -406,21 +387,19 @@ mod tests {
 
     fn config() -> ProviderConfig {
         ProviderConfig {
-            default: Some("one".into()),
+            default: "one".into(),
             providers: vec![provider("one")],
         }
     }
 
+    /// Nothing in the execution path asks the form's preselection: a thread that names no
+    /// provider is not answered by whichever server the config happens to prefer.
     #[test]
-    fn a_thread_with_no_choice_asks_the_default_and_says_nothing() {
-        let r = config().resolve(None);
-        match r {
-            Resolved::Found { provider, note } => {
-                assert_eq!(provider.name, "one");
-                assert!(note.is_none(), "a default needs no explanation: {note:?}");
-            }
-            Resolved::Unresolved(why) => panic!("resolved to nothing: {why}"),
-        }
+    fn a_thread_that_names_nothing_is_refused() {
+        let Resolved::Unresolved(why) = config().resolve("") else {
+            panic!("an unchosen provider must refuse");
+        };
+        assert!(why.contains("no provider chosen"), "{why}");
     }
 
     /// A fresh install has nothing configured and must still start; what it must not do is
@@ -428,49 +407,51 @@ mod tests {
     #[test]
     fn nothing_configured_refuses_with_instructions() {
         let empty = ProviderConfig::default();
-        let Resolved::Unresolved(why) = empty.resolve(None) else {
+        let Resolved::Unresolved(why) = empty.resolve("") else {
             panic!("an empty config must refuse");
         };
         assert!(why.contains("No provider is configured"), "{why}");
     }
 
+    /// `default` is a value in the new-thread form. Clearing it changes what the next thread
+    /// starts with and changes nothing about who answers one that exists.
     #[test]
-    fn providers_exist_but_no_default_picks_the_default_or_refuses() {
+    fn the_form_default_answers_no_thread() {
         let mut c = config();
-        c.default = None;
-        let Resolved::Unresolved(why) = c.resolve(None) else {
-            panic!("with no default there is nothing to ask");
+        c.default = String::new();
+        assert!(c.default.is_empty(), "nothing is preselected");
+        let Resolved::Unresolved(why) = c.resolve("") else {
+            panic!("nothing is chosen, so nothing answers");
         };
-        assert!(why.contains("No default provider"), "{why}");
+        assert!(why.contains("no provider chosen"), "{why}");
     }
 
+    /// The server a thread named is gone: the thread stops, it does not start asking someone
+    /// else. The refusal names the thread's provider so the operator knows what to pick.
     #[test]
-    fn a_deleted_provider_falls_back_and_names_both() {
-        let r = config().resolve(Some("vanished"));
-        match r {
-            Resolved::Found { provider, note } => {
-                assert_eq!(provider.name, "one", "the default answers");
-                let said = note.expect("the swap has to be said out loud");
-                assert!(said.contains("vanished") && said.contains("one"), "{said}");
-            }
-            Resolved::Unresolved(why) => panic!("the default should have answered: {why}"),
-        }
+    fn a_deleted_provider_refuses_and_names_it() {
+        let Resolved::Unresolved(why) = config().resolve("vanished") else {
+            panic!("nothing may answer in its place");
+        };
+        assert!(why.contains("vanished"), "{why}");
+        assert!(why.contains("no longer exists"), "{why}");
     }
 
+    /// The refusal does not depend on whether a form default exists: with one and without one,
+    /// a thread naming a gone server gets the same error.
     #[test]
-    fn a_deleted_provider_with_no_default_refuses_naming_it() {
+    fn a_deleted_provider_refuses_without_a_form_default_too() {
         let mut c = config();
-        c.default = None;
-        let Resolved::Unresolved(why) = c.resolve(Some("vanished")) else {
-            panic!("there is nothing to fall back to");
+        c.default = String::new();
+        let Resolved::Unresolved(why) = c.resolve("vanished") else {
+            panic!("there is nothing to fall back to, by design");
         };
         assert!(why.contains("vanished"), "{why}");
     }
-
     #[test]
     fn a_mock_provider_needs_no_url_no_key_and_no_model() {
         let mut c = ProviderConfig {
-            default: Some("dev".into()),
+            default: "dev".into(),
             providers: vec![Provider {
                 name: "dev".into(),
                 mock: true,
@@ -542,7 +523,7 @@ mod tests {
         ];
         for (p, want) in cases {
             let mut c = ProviderConfig {
-                default: None,
+                default: String::new(),
                 providers: vec![p],
             };
             let err = c.validate().expect_err("must refuse");
@@ -553,13 +534,13 @@ mod tests {
     #[test]
     fn duplicate_names_and_a_dangling_default_are_refused() {
         let mut c = ProviderConfig {
-            default: None,
+            default: String::new(),
             providers: vec![provider("one"), provider("one")],
         };
         assert!(c.validate().unwrap_err().contains("listed twice"));
 
         let mut c = config();
-        c.default = Some("ghost".into());
+        c.default = "ghost".into();
         let err = c.validate().unwrap_err();
         assert!(err.contains("ghost") && err.contains("dangling"), "{err}");
     }
@@ -697,7 +678,7 @@ mod tests {
         ));
         let wanted: Vec<ProviderConfig> = (0..8u8)
             .map(|i| ProviderConfig {
-                default: Some(format!("p{i}")),
+                default: format!("p{i}"),
                 providers: vec![provider(&format!("p{i}"))],
             })
             .collect();

@@ -65,3 +65,15 @@ it('a thread is seen up to its last event, never back, and forgotten once delete
   expect(store.state.seen.t1).toBeUndefined();
   expect(localStorage.getItem('chat.seen')).toBe('{}');
 });
+
+it('a stream still down keeps the moment it first dropped', () => {
+  // The age shown to the operator is how long the screen has been behind the service, so the clock
+  // starts at the failure — not at every retry that failed too.
+  store.state = { ...store.state, stream: { up: true, changedAt: 1, readAt: 9 } };
+  store.streamDown();
+  const droppedAt = store.state.stream.changedAt;
+  store.streamDown();
+  expect(store.state.stream).toEqual({ up: false, changedAt: droppedAt, readAt: 9 });
+  store.streamUp();
+  expect(store.state.stream.up).toBe(true);
+});

@@ -17,7 +17,7 @@ export function isLive(block: AssistantBlock, index: number): boolean {
   return !block.complete && index === block.parts.length - 1;
 }
 
-function StepMeta({ block }: { block: AssistantBlock }) {
+function StepMeta({ block, prev }: { block: AssistantBlock; prev?: { input: number; cached: number } }) {
   const bits: string[] = [];
   if (block.stop && block.stop !== 'stop' && block.stop !== 'tool_calls') bits.push(block.stop);
   if (block.ms !== undefined) bits.push(duration(block.ms));
@@ -27,8 +27,16 @@ function StepMeta({ block }: { block: AssistantBlock }) {
   // means the whole prompt was re-read, which is exactly what the operator pays for.
   if (cached != null) bits.push(`${cached} cached`);
   if (!bits.length) return null;
+  // The cache is healthy when it grows with the prompt. Red when it shrank (something
+  // rewrote the prefix) or when the prompt grew and the cache did not (the server re-read
+  // everything past the old prefix). Either way the operator paid for a full read.
+  const dropped =
+    cached != null &&
+    input != null &&
+    prev != null &&
+    (cached < prev.cached || (input > prev.input && cached <= prev.cached && cached < input * 0.9));
   return (
-    <div className="step-meta">
+    <div className={cx('step-meta', dropped && 'cache-lost')}>
       {bits.map((bit) => (
         <span key={bit}>{bit}</span>
       ))}
@@ -38,6 +46,7 @@ function StepMeta({ block }: { block: AssistantBlock }) {
 
 export const AssistantStep = memo(function AssistantStep({
   block,
+  prev,
   results,
   showThinking,
   liveOutput,
@@ -47,6 +56,8 @@ export const AssistantStep = memo(function AssistantStep({
   waitingCall,
 }: {
   block: AssistantBlock;
+  /** The previous model call's counts, to flag a cache that did not grow with the prompt. */
+  prev?: { input: number; cached: number };
   results: Map<string, ToolBlock>;
   showThinking: boolean;
   /** The chat of the thread: where a command can be taken to a shell. */
@@ -88,7 +99,7 @@ export const AssistantStep = memo(function AssistantStep({
           />
         );
       })}
-      {!live && <StepMeta block={block} />}
+      {!live && <StepMeta block={block} prev={prev} />}
       {!live && text.trim() && (
         <IconButton
           size="s"

@@ -93,6 +93,20 @@ impl App {
         masker
     }
 
+    /// The chat's masker as the secrets stand now, without touching the cache. For load
+    /// time: a masker cached here would be stale the moment the first turn adds a secret,
+    /// and nothing bumps the count for a load.
+    pub async fn fresh_masker(&self, chat: &str) -> Arc<crate::secrets::Masker> {
+        let mut all: Vec<crate::secrets::Secret> = Vec::new();
+        for store in [self.shared_secrets().await, self.secrets(chat).await]
+            .into_iter()
+            .flatten()
+        {
+            all.extend(store.all().await.unwrap_or_default());
+        }
+        Arc::new(crate::secrets::Masker::new(&all))
+    }
+
     fn secrets_count(&self, chat: &str) -> u64 {
         self.secrets_count
             .lock()

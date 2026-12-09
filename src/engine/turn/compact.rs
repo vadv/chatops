@@ -10,6 +10,17 @@ pub fn human_len(bytes: u64) -> String {
     }
 }
 
+/// The `w` of the last wire entry whose block is covered by a digest up to `upto`. Blocks that
+/// render to no message have no entry, so this sits below `upto`; `build` reads the window from
+/// `digest_upto` itself and uses this only as the mirror the pages show.
+fn folded_w(wire: &[crate::wire::WireEntry], upto: u64) -> u64 {
+    wire.iter()
+        .filter(|e| e.seq <= upto)
+        .map(|e| e.w)
+        .max()
+        .unwrap_or(0)
+}
+
 /// Fold blocks `from..=to` into the thread digest, slice by slice, persisting progress.
 pub async fn compact(
     app: &App,
@@ -49,7 +60,10 @@ pub async fn compact(
             max_tokens: provider.max_output_tokens.min(4_096),
             temperature: 0.2,
             params: provider.extra_body.clone(),
-            session: Some(h.id.clone()),
+            // Not the thread's session: a compaction prompt shares nothing with the thread's
+            // prefix, and on a server with per-session prefix cache it would evict the
+            // thread's warm cache on every fold.
+            session: Some(format!("{}-compact", h.id)),
         };
         let stream = model.stream(req).await.map_err(|e| e.message)?;
         let (text, _, _, _) = llm::gather(stream).await.map_err(|e| e.message)?;
@@ -62,9 +76,13 @@ pub async fn compact(
             .await
             .map_err(|e| e.message)?;
         pos = next;
-        h.lock().meta.digest_upto = pos - 1;
+        // Both pointers move together, on every slice: a fold that dies halfway (the model is
+        // unreachable, the digest comes back empty) must not leave the wire pointer behind, or
+        // every later step sends what the digest already covers.
+        let mut inner = h.lock();
+        inner.meta.digest_upto = pos - 1;
+        inner.meta.digest_w = folded_w(&inner.wire, inner.meta.digest_upto);
     }
-    h.persist(&app.store).await;
     // Block seqs start at 1; an empty digest reports its coverage as 0.
     let first = from.max(1);
     let folded = if pos > from {
@@ -75,9 +93,67 @@ pub async fn compact(
     } else {
         "Nothing to fold.".into()
     };
-    notice(h, "compaction", &folded)
+    notice(app, h, "compaction", &folded)
         .await
-        .map_err(|e| e.message)
+        .map_err(|e| e.message)?;
+    h.persist(&app.store).await;
+    Ok(())
+}
+
+/// Fold the oldest turns into the digest because the operator asked. A fold writes a notice and
+/// moves the digest pointer, so it runs with the thread's turn gate held: a turn running or
+/// starting would put those entries between an assistant and its results.
+pub async fn compact_now(
+    app: &Arc<App>,
+    h: &Arc<ThreadHandle>,
+) -> Result<serde_json::Value, AppError> {
+    // Held for the fold, and never waited for: a turn owns the gate, so taking it here is what
+    // keeps a turn started a moment ago from writing under us. Waiting instead would park the
+    // request until that turn ended.
+    let Ok(_turn) = h.gate.try_lock() else {
+        return Err(AppError::conflict("thread is running; stop it first"));
+    };
+    fold_requested(app, h).await
+}
+
+/// The fold a thread asked for, from inside its own turn or from [`compact_now`]. Keeps the
+/// newest `COMPACT_KEEP` turns verbatim, as the automatic fold does.
+pub(super) async fn fold_requested(
+    app: &Arc<App>,
+    h: &Arc<ThreadHandle>,
+) -> Result<serde_json::Value, AppError> {
+    let provider = match app.resolve(&h.meta().provider).await {
+        Resolved::Found { provider } => provider,
+        Resolved::Unresolved(note) => {
+            return Err(AppError::new(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "no_provider",
+                note,
+            ));
+        }
+    };
+    let before = h.meta().digest_upto;
+    let Some(to) = fold_target(&h.blocks(), before, COMPACT_KEEP) else {
+        return Err(AppError::conflict(
+            "nothing to fold: too few whole turns sit after the digest",
+        ));
+    };
+    let model = app.model(&provider);
+    phase(app, h, "compacting");
+    compact(app, h, model.as_ref(), &provider, before + 1, to)
+        .await
+        .map_err(|e| AppError::new(axum::http::StatusCode::BAD_GATEWAY, "compaction_failed", e))?;
+    let digest = app
+        .store
+        .read_digest(&h.chat_id, &h.id)
+        .await
+        .unwrap_or_default();
+    let meta = h.meta();
+    Ok(serde_json::json!({
+        "folded_upto": meta.digest_upto,
+        "digest_w": meta.digest_w,
+        "digest_tokens": crate::context::estimate(&digest),
+    }))
 }
 
 /// Transcript text for the digest: blocks `from..=to`, cut to roughly `cap` bytes.

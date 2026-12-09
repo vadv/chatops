@@ -532,6 +532,7 @@ impl Masker {
             part.text = self.text(&part.text);
         }
         b.output = self.text(&b.output);
+        b.text = self.text(&b.text);
         b
     }
 }

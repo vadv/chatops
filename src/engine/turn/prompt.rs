@@ -2,7 +2,13 @@
 
 use super::*;
 
-pub async fn system_prompt(app: &App, chat: &crate::store::ChatMeta, meta: &ThreadMeta) -> String {
+/// The system prompt in two halves: what never changes for this chat (the cached head), and
+/// what does (sent at the tail of the request instead). See `context::Ctx::volatile`.
+pub async fn system_prompt(
+    app: &App,
+    chat: &crate::store::ChatMeta,
+    meta: &ThreadMeta,
+) -> (String, String, String) {
     let prompt = app
         .store
         .read_prompt(&chat.prompt)
@@ -28,34 +34,27 @@ pub async fn system_prompt(app: &App, chat: &crate::store::ChatMeta, meta: &Thre
          commands, what each step changes and how to undo it. Do not promise actions you \
          cannot take; say that the chat has to be switched to act mode for them."
     };
-    let runtime = RUNTIME
-        .replace("{mode}", mode)
-        .replace("{chat_id}", &chat.id)
-        .replace("{chat_title}", &chat.title)
-        .replace("{thread_id}", &meta.id)
-        .replace(
-            "{thread_title}",
-            if meta.title.is_empty() {
-                "(untitled)"
-            } else {
-                &meta.title
-            },
-        );
+    let runtime_notes = RUNTIME.replace("{mode}", mode);
+    let thread_title = if meta.title.is_empty() {
+        "(untitled)".to_string()
+    } else {
+        meta.title.clone()
+    };
     let hands = crate::containers::prompt_section(&policy)
         .map(|section| format!("{section}\n\n"))
         .unwrap_or_default();
     // The web and eyes are on for every chat, so every prompt says of them.
     let web = format!("{}\n", crate::web::prompt_section());
     let code = crate::sandbox::prompt_section();
+    let artifacts = "\
+## Tool artifacts\n\
+Long tool results are stored as files outside the conversation. A result shown as a stub\n\
+(`[r123 · tool · ok · 45.2 kB]`) means the full output is available via `artifact_read`.\n\
+Use `artifact_read(\"r123\")` to read it, or `artifact_grep` to search across all artifacts.\n\
+To filter or aggregate large output, write code in `lua` that reads the artifact file\n\
+directly — that keeps raw data out of your context. Prefer code that computes the answer\n\
+over loading entire results into the conversation.\n\n";
     let injections = crate::jobs::prompt_section();
-    let digest_section = if digest.is_empty() {
-        "## Thread digest\n\n_(nothing folded yet: the whole thread is in context)_".to_string()
-    } else {
-        format!(
-            "## Thread digest (covers blocks #1–#{})\n\n{digest}",
-            meta.digest_upto
-        )
-    };
     // The library entry is the base; what the operator wrote about this chat is added
     // after it, for the model to read in every thread.
     let about = app
@@ -69,10 +68,24 @@ pub async fn system_prompt(app: &App, chat: &crate::store::ChatMeta, meta: &Thre
     } else {
         Default::default()
     };
-    format!(
-        "{prompt}\n\n{about}{runtime}\n\n## Chat memory index\n\n{}\n\n{hands}{web}{code}{injections}{digest_section}\n",
-        memory_index(&memory)
-    )
+    let digest_section = if digest.is_empty() {
+        "_(nothing folded yet: the whole thread is in context)_".to_string()
+    } else {
+        format!("_(covers blocks #1–#{})\n\n{digest}", meta.digest_upto)
+    };
+    // The library entry is the base. The thread's own title, the chat note and the memory
+    // index change, and go to the tail; the digest is its own message, after the head.
+    let stable =
+        format!("{prompt}\n\n{runtime_notes}\n\n{hands}{web}{code}{artifacts}{injections}",);
+    let volatile = format!(
+        "[service] Thread `{}` — {}. Chat `{}` — {}.\n\n{about}## Chat memory index\n\n{}",
+        meta.id,
+        thread_title,
+        chat.id,
+        chat.title,
+        memory_index(&memory),
+    );
+    (stable, digest_section, volatile)
 }
 
 pub fn memory_index(files: &[MemFile]) -> String {
@@ -83,12 +96,9 @@ pub fn memory_index(files: &[MemFile]) -> String {
     }
     let mut out = String::new();
     for (i, f) in files.iter().enumerate().take(MAX_FILES) {
-        let line = format!(
-            "- `memory/{}` — {} — {}\n",
-            f.path,
-            human_len(f.size),
-            f.title
-        );
+        // No file size here: it changes on every append, and the index is the head of the
+        // cached prefix. A changed byte here re-reads the whole prompt on the next step.
+        let line = format!("- `memory/{}` — {}\n", f.path, f.title);
         if out.len() + line.len() > MAX_CHARS {
             out.push_str(&format!(
                 "- … {} more files; use memory_list\n",

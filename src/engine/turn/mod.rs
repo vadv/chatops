@@ -3,7 +3,7 @@
 //! folds the oldest turns into the digest. The file is the truth; the events are a view.
 
 use super::*;
-use compact::compact;
+use compact::{compact, fold_requested};
 use stream::{Stop, stream_step};
 
 pub(crate) fn kick(app: Arc<App>, h: Arc<ThreadHandle>) {
@@ -25,6 +25,9 @@ pub(crate) fn kick(app: Arc<App>, h: Arc<ThreadHandle>) {
             }
             if let Err(error) = deliver(&app, &h, items).await {
                 completed = Some(crate::notifications::Completion::Failed(error.message));
+                // The write that failed may have poisoned the handle; evict it here, as
+                // `run_turn` would have at its end.
+                evict_if_poisoned(&app, &h);
                 break;
             }
             match run_turn(&app, &h).await {
@@ -71,8 +74,13 @@ enum Outcome {
 
 /// Say why the turn ended, and hand the reason back to the loop that decides
 /// whether anything runs next.
-async fn stop_outcome(h: &ThreadHandle) -> Outcome {
+async fn stop_outcome(app: &Arc<App>, h: &Arc<ThreadHandle>) -> Outcome {
     let reason = h.take_stop_reason().unwrap_or(StopReason::User);
+    // An assistant sealed with tool calls whose tools never ran gets its placeholders
+    // first, so the wire log stays paired; the notice follows them.
+    if let Err(e) = calls::finish_abandoned(app, h, "the turn was stopped").await {
+        tracing::warn!(thread = %h.id, error = %e.message, "could not finish the abandoned assistant");
+    }
     // A distinct code, not just distinct words: the transcript, the UI and the tests
     // all key off it, and an interrupt that reported "stopped" was indistinguishable
     // from the operator pressing Stop.
@@ -80,7 +88,7 @@ async fn stop_outcome(h: &ThreadHandle) -> Outcome {
         StopReason::User => ("stopped", "Stopped by user."),
         StopReason::Interrupt => ("cut", "Turn cut short for a new message."),
     };
-    notice(h, code, text).await.ok();
+    notice(app, h, code, text).await.ok();
     Outcome::Stopped(reason)
 }
 
@@ -132,22 +140,32 @@ async fn run_turn(app: &Arc<App>, h: &Arc<ThreadHandle>) -> Outcome {
     h.persist(&app.store).await;
     app.bus
         .send(json!({ "type": "thread", "data": h.meta_api() }));
+    evict_if_poisoned(app, h);
     outcome
+}
+
+/// A handle whose last write failed is evicted at the end of the turn that failed — not
+/// when it was poisoned, so the old and a reloaded handle never both run a turn. The next
+/// access loads fresh through `wire::ensure`.
+pub(super) fn evict_if_poisoned(app: &App, h: &Arc<ThreadHandle>) {
+    if !h.lock().poisoned {
+        return;
+    }
+    tracing::error!(thread = %h.id, "evicting poisoned thread handle");
+    let mut threads = app.threads.lock().unwrap_or_else(|e| e.into_inner());
+    if threads.get(&h.id).is_some_and(|t| Arc::ptr_eq(t, h)) {
+        threads.remove(&h.id);
+    }
 }
 
 async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &CancellationToken) -> Outcome {
     // The thread decides which server answers it, so the whole turn — endpoint, key, model,
     // context budget, sampling — follows that choice rather than whatever the service defaults
     // to now.
-    let provider = match app.resolve(h.meta().provider.as_deref()).await {
-        Resolved::Found { provider, note } => {
-            if let Some(note) = note {
-                notice(h, "provider", &note).await.ok();
-            }
-            provider
-        }
+    let provider = match app.resolve(&h.meta().provider).await {
+        Resolved::Found { provider } => provider,
         Resolved::Unresolved(note) => {
-            notice(h, "provider", &note).await.ok();
+            notice(app, h, "provider", &note).await.ok();
             return Outcome::Failed(note);
         }
     };
@@ -164,11 +182,19 @@ async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &Cancellation
         }
         first = false;
 
+        // `compact_context` asked for this: a fold moves the digest pointer and writes a notice,
+        // so it belongs at a step boundary, never between an assistant and its results.
+        let fold = std::mem::take(&mut h.lock().compact_requested);
+        if fold && let Err(e) = fold_requested(app, h).await {
+            tracing::warn!(thread = %h.id, error = %e.message, "the requested fold did not happen");
+        }
+
         let step = stream_step(app, h, model.as_ref(), &provider, cancel).await;
         let step = match step {
             Ok(step) => step,
             Err(e) => {
                 notice(
+                    app,
                     h,
                     "error",
                     &format!("Cannot write the transcript: {}", e.message),
@@ -179,11 +205,16 @@ async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &Cancellation
             }
         };
         if cancel.is_cancelled() {
-            return stop_outcome(h).await;
+            return stop_outcome(app, h).await;
         }
         match step.stop {
-            Stop::Failed(message) => return Outcome::Failed(message),
-            Stop::Cancelled => return stop_outcome(h).await,
+            Stop::Failed(message) => {
+                if let Err(e) = calls::finish_abandoned(app, h, "the model request failed").await {
+                    tracing::warn!(thread = %h.id, error = %e.message, "could not finish the abandoned assistant");
+                }
+                return Outcome::Failed(message);
+            }
+            Stop::Cancelled => return stop_outcome(app, h).await,
             Stop::Done => {}
         }
         if step.calls.is_empty() {
@@ -199,6 +230,7 @@ async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &Cancellation
             });
         if let Err(e) = run_tools(app, h, step.calls, cancel).await {
             notice(
+                app,
                 h,
                 "error",
                 &format!("Cannot write the transcript: {}", e.message),
@@ -208,7 +240,7 @@ async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &Cancellation
             return Outcome::Failed(e.message);
         }
         if cancel.is_cancelled() {
-            return stop_outcome(h).await;
+            return stop_outcome(app, h).await;
         }
         if let Some((question, choices)) = waiting {
             // Do not send the tool result back into another model step: the tool is the turn's
@@ -240,39 +272,131 @@ pub(super) async fn build_context(
         .read_chat_meta(&h.chat_id)
         .await
         .map_err(|e| e.message)?;
-    for _ in 0..MAX_COMPACT_ROUNDS {
-        let system = system_prompt(app, &chat, &h.meta()).await;
+    let mut keep = COMPACT_KEEP;
+    loop {
+        let (system, digest, volatile) = system_prompt(app, &chat, &h.meta()).await;
         let built = {
-            // Build under the lock: the window is a view of the blocks as they are now.
+            // Built under the lock: the log and the digest pointer are read together.
             let inner = h.lock();
+            if inner.poisoned {
+                return Err("thread handle is poisoned; it reloads after this turn".into());
+            }
             context::build(&context::Ctx {
                 system,
-                blocks: &inner.blocks,
+                wire: &inner.wire,
                 digest_upto: inner.meta.digest_upto,
+                digest,
+                volatile,
                 budget_tokens: provider.prompt_budget(),
                 now: ids::now_rfc3339(),
             })
         };
-        match built.uncovered {
-            Some((from, to)) => {
-                phase(app, h, "compacting");
-                if let Err(e) = compact(app, h, model, provider, from, to).await {
-                    tracing::warn!(thread = %h.id, error = %e, "compaction failed");
-                    notice(
-                        h,
-                        "error",
-                        &format!("Could not fold older blocks into the digest: {e}"),
-                    )
-                    .await
-                    .ok();
-                    // Carry on without them: better a shorter memory than a dead thread.
-                    return Ok(built);
-                }
+        if !built.over_budget {
+            return Ok(built);
+        }
+        // Over budget: fold whole turns, oldest first, keeping the newest few verbatim.
+        // Each round re-reads the digest pointer and the log; `keep` widens when no
+        // fold is possible at the current width, down to folding everything before the
+        // newest turn. What is left is one fold inside that turn, before its last step.
+        if keep == 0 {
+            let before = h.meta().digest_upto;
+            let Some(to) = newest_turn_target(&h.blocks()).filter(|to| *to > before) else {
+                tracing::warn!(thread = %h.id, tokens = built.tokens, budget = provider.prompt_budget(), "context over budget with nothing left to fold");
+                return Ok(built);
+            };
+            phase(app, h, "compacting");
+            if let Err(e) = compact(app, h, model, provider, before + 1, to).await {
+                tracing::warn!(thread = %h.id, error = %e, "compaction failed");
+                notice(
+                    app,
+                    h,
+                    "error",
+                    &format!("Could not fold older blocks into the digest: {e}"),
+                )
+                .await
+                .ok();
+                return Ok(built);
             }
-            None => return Ok(built),
+            if h.meta().digest_upto == before {
+                tracing::warn!(thread = %h.id, tokens = built.tokens, budget = provider.prompt_budget(), "context over budget; the fold inside the newest turn moved nothing");
+                return Ok(built);
+            }
+            // The pointer moved, so the next pass rebuilds; it finds the same `to` and stops.
+            continue;
+        }
+        let before = h.meta().digest_upto;
+        let Some(to) = fold_target(&h.blocks(), before, keep) else {
+            keep -= 1;
+            continue;
+        };
+        if to <= before {
+            keep -= 1;
+            continue;
+        }
+        phase(app, h, "compacting");
+        if let Err(e) = compact(app, h, model, provider, before + 1, to).await {
+            tracing::warn!(thread = %h.id, error = %e, "compaction failed");
+            notice(
+                app,
+                h,
+                "error",
+                &format!("Could not fold older blocks into the digest: {e}"),
+            )
+            .await
+            .ok();
+            // Carry on without them: better a shorter memory than a dead thread.
+            return Ok(built);
+        }
+        if h.meta().digest_upto == before {
+            keep -= 1;
         }
     }
-    Err("the context window did not converge".into())
+}
+
+/// Where a fold may stop inside the newest turn: right before its last assistant block, so the
+/// turn's earlier steps — their calls and results — go into the digest and the last step stays
+/// verbatim. `None` when the turn has fewer than two assistant blocks: nothing of it can be
+/// folded without folding its only step.
+fn newest_turn_target(blocks: &[Block]) -> Option<u64> {
+    let last_user = blocks.iter().rposition(|b| b.kind == Kind::User)?;
+    let last_assistant = blocks.iter().rposition(|b| b.kind == Kind::Assistant)?;
+    // The first step of the turn is its last: there is nothing before it to fold.
+    if last_assistant < last_user + 2 {
+        return None;
+    }
+    let first_assistant = blocks[last_user + 1..]
+        .iter()
+        .position(|b| b.kind == Kind::Assistant)?;
+    // Only one step in this turn.
+    if last_assistant < last_user + 1 + first_assistant + 1 {
+        return None;
+    }
+    // The block right before the last step.
+    blocks[..last_assistant].iter().map(|b| b.seq).max()
+}
+
+/// Where to fold up to: the block just before the `keep`-th newest turn starts. `None`
+/// when there are not that many turns after the digest. `keep = 0` folds everything up to
+/// the newest turn, which is never split.
+fn fold_target(blocks: &[Block], digest_upto: u64, keep: usize) -> Option<u64> {
+    let starts: Vec<u64> = blocks
+        .iter()
+        .filter(|b| b.kind == Kind::User && b.seq > digest_upto)
+        .map(|b| b.seq)
+        .collect();
+    if starts.len() <= keep {
+        return None;
+    }
+    let target = if keep == 0 {
+        starts[starts.len() - 1]
+    } else {
+        starts[starts.len() - keep]
+    };
+    blocks
+        .iter()
+        .filter(|b| b.seq < target)
+        .map(|b| b.seq)
+        .max()
 }
 
 /// What the next prompt of a thread will hold, piece by piece: the readout under the
@@ -282,10 +406,9 @@ pub async fn context_report(app: &App, id: &str) -> Result<serde_json::Value, Ap
     let chat = app.store.read_chat_meta(&h.chat_id).await?;
     let meta = h.meta();
     // The readout has to describe the server this thread will actually ask, not whichever one
-    // The readout has to describe the server this thread will actually ask, not whichever one
     // the service uses elsewhere: the ctx chip is a promise about a specific window. With no
     // server to promise about it says so, rather than reporting a window of zero.
-    let provider = match app.resolve(meta.provider.as_deref()).await {
+    let provider = match app.resolve(&meta.provider).await {
         Resolved::Found { provider, .. } => provider,
         Resolved::Unresolved(note) => {
             return Err(AppError::new(
@@ -295,23 +418,23 @@ pub async fn context_report(app: &App, id: &str) -> Result<serde_json::Value, Ap
             ));
         }
     };
-    let system = system_prompt(app, &chat, &meta).await;
-    let digest = if meta.digest_upto > 0 {
-        app.store
+    let (system, digest, volatile) = system_prompt(app, &chat, &meta).await;
+    let digest_tokens = crate::context::estimate(
+        &app.store
             .read_digest(&chat.id, &meta.id)
             .await
-            .unwrap_or_default()
-    } else {
-        String::new()
-    };
+            .unwrap_or_default(),
+    );
     let tools = app.tools.specs_for(&policy(app, &chat.id).await);
     let (built, reported) = {
         // The same view a turn would build, under the same lock.
         let inner = h.lock();
         let built = context::build(&context::Ctx {
             system,
-            blocks: &inner.blocks,
+            wire: &inner.wire,
             digest_upto: inner.meta.digest_upto,
+            digest: digest.clone(),
+            volatile,
             budget_tokens: provider.prompt_budget(),
             now: ids::now_rfc3339(),
         });
@@ -324,8 +447,6 @@ pub async fn context_report(app: &App, id: &str) -> Result<serde_json::Value, Ap
         });
         (built, reported)
     };
-    let digest_tokens = context::estimate(&digest);
-    // Tool definitions travel with every request, outside the builder's count.
     let tools_tokens = context::estimate(&serde_json::to_string(&tools).unwrap_or_default());
     let t = built.tally;
     Ok(json!({
@@ -334,8 +455,8 @@ pub async fn context_report(app: &App, id: &str) -> Result<serde_json::Value, Ap
         "reply": provider.max_output_tokens,
         // The whole prompt: messages as the builder estimates them, plus the tools.
         "estimated": built.tokens + tools_tokens,
-        "from": built.window_from,
-        "level": built.level,
+        "window_from": built.window_from,
+        "over_budget": built.over_budget,
         "digest_upto": meta.digest_upto,
         "reported": reported,
         "parts": {
@@ -377,13 +498,13 @@ fn derive_title(inner: &mut Inner) {
 }
 
 pub(super) use calls::{run_tools, sweep};
-pub use compact::human_len;
+pub use compact::{compact_now, human_len};
 pub(super) use deliver::{deliver, notice, phase, take_pending};
 pub(super) use prompt::system_prompt;
 
 mod calls;
 mod compact;
-mod deliver;
+pub(super) mod deliver;
 mod prompt;
 
 #[cfg(test)]

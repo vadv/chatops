@@ -390,3 +390,23 @@ ANN-библиотека. Он закрывает пересказ и разни
 - [TextFieldIndexing](https://docs.rs/tantivy/0.27.0/tantivy/schema/struct.TextFieldIndexing.html) · [TopDocs](https://docs.rs/tantivy/0.27.0/tantivy/collector/struct.TopDocs.html) · [SnippetGenerator](https://docs.rs/tantivy/0.27.0/tantivy/snippet/struct.SnippetGenerator.html) · [Snippet](https://docs.rs/tantivy/0.27.0/tantivy/snippet/struct.Snippet.html)
 - [nanofts на lib.rs](https://lib.rs/crates/nanofts) · [docs.rs](https://docs.rs/nanofts) · [анализатор nanofts](https://github.com/BirchKwok/NanoFTS/blob/main/nanofts/src/analyzer.rs)
 - [rust-stemmers](https://crates.io/crates/rust-stemmers)
+
+## Tool artifacts
+
+Tool calls and results are stored as immutable files under `chats/<chat>/artifacts/<thread>/`,
+with a sidecar manifest at `threads/<thread>/artifacts.json`. The model sees compact
+projections (inline for small content, stubs with `r<seq>` / `c<seq>` pointers for large ones);
+full data is retrieved via `artifact_read` / `artifact_grep` or direct `grep` from the
+workspace container (read-only mount at `/chat/artifacts`).
+
+Artifacts are **outside** the workspace and are **not** indexed by `workspace_search`.
+They are self-contained: the manifest and files can be rebuilt from `thread.md`.
+
+Artifacts live for the lifetime of their thread: `delete_thread` moves both the thread
+directory and its `artifacts/<thread>/` to trash. There is no automatic expiry; storage
+stats cover the artifact size.
+
+Prefix-cache contract: artifact projections are byte-identical between tool steps within a
+turn. They are never rewritten by aging, budget pressure, or formatter changes (the v1
+formatter is frozen; a new version requires `PROJECTION_VERSION` bump and an explicit cache
+reset).

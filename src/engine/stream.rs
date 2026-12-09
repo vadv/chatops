@@ -37,6 +37,18 @@ pub(super) struct StreamState<'a> {
     disk_written: Vec<usize>,
 }
 
+/// A provider promises ids unique within one reply; a thread keeps every reply. An id that
+/// another part of this thread already holds gets a suffix, so `Manifest::call_seq` finds this
+/// call's own artifact. `(skip_block, skip_part)` is the part being named now: it may already
+/// carry the id, because a server may repeat the id on every chunk of one call.
+fn call_id_taken(inner: &Inner, id: &str, skip_block: usize, skip_part: usize) -> bool {
+    inner.blocks.iter().enumerate().any(|(bi, b)| {
+        b.parts.iter().enumerate().any(|(pi, p)| {
+            !(bi == skip_block && pi == skip_part) && p.call.as_ref().is_some_and(|c| c.id == id)
+        })
+    })
+}
+
 impl<'a> StreamState<'a> {
     fn part_count(&self) -> usize {
         self.h.lock().blocks.last().map_or(0, |b| b.parts.len())
@@ -116,6 +128,13 @@ impl<'a> StreamState<'a> {
 
     fn update_call(&mut self, part: usize, id: &str, name: &str) {
         let mut inner = self.h.lock();
+        let fresh = if id.is_empty() {
+            None
+        } else if call_id_taken(&inner, id, inner.blocks.len() - 1, part) {
+            Some(format!("{id}-{}", ids::random(6)))
+        } else {
+            Some(id.to_string())
+        };
         let call = inner
             .blocks
             .last_mut()
@@ -124,8 +143,8 @@ impl<'a> StreamState<'a> {
             .call
             .as_mut()
             .expect("tool part carries a call");
-        if !id.is_empty() {
-            call.id = id.to_string();
+        if let Some(id) = fresh {
+            call.id = id;
         }
         if !name.is_empty() {
             call.name = name.to_string();
@@ -254,6 +273,7 @@ pub(super) async fn stream_step(
         Ok(built) => built,
         Err(e) => {
             notice(
+                app,
                 h,
                 "error",
                 &format!("Cannot prepare the model context: {e}"),
@@ -279,13 +299,70 @@ pub(super) async fn stream_step(
         params: provider.extra_body.clone(),
         session: Some(h.id.clone()),
     };
-    if let Some(level) = (built.level > 0).then_some(built.level) {
-        tracing::debug!(thread = %h.id, level, tokens = built.tokens, window_from = built.window_from, "context squeezed");
+    if built.over_budget {
+        tracing::debug!(thread = %h.id, tokens = built.tokens, window_from = built.window_from, "context over budget, sent as is");
+    }
+    // One line per model call: a fingerprint of every section of the prompt. When the usage
+    // says `cached` fell and these hold, the server forgot the prefix. When one of them moves,
+    // this line names the section the service itself changed.
+    {
+        // Serialise every message once: `seen` fingerprints the very strings `refs` reports.
+        let serialised: Vec<String> = req
+            .messages
+            .iter()
+            .map(|m| m.to_json().to_string())
+            .collect();
+        let refs: Vec<&str> = serialised.iter().map(String::as_str).collect();
+        let tools: Vec<String> = req.tools.iter().map(serde_json::Value::to_string).collect();
+        let tail = refs.len().saturating_sub(2); // the volatile block and the clock move anyway
+        let cut = 2.min(tail);
+        let seen: Vec<Fingerprint> = refs
+            .iter()
+            .zip(&req.messages)
+            .map(|(r, m)| (fnv64(&[*r]), role_of(m)))
+            .collect();
+        let (shared, first_diff) = {
+            let mut table = last_seen().lock().unwrap_or_else(|e| e.into_inner());
+            match table.insert(h.id.clone(), seen.clone()) {
+                Some(prev) => {
+                    let n = common_prefix(&prev, &seen);
+                    let at = if n < prev.len() || n < seen.len() {
+                        let was = prev.get(n).map_or("-", |p| p.1);
+                        let now = seen.get(n).map_or("-", |p| p.1);
+                        format!("{n}: {was} -> {now}")
+                    } else {
+                        "-".into()
+                    };
+                    (n, at)
+                }
+                None => (0, "-".into()),
+            }
+        };
+        tracing::info!(
+            thread = %h.id,
+            model = %req.model,
+            shared_with_last = shared,
+            first_change = %first_diff,
+            msgs = refs.len(),
+            tokens = built.tokens,
+            window_from = built.window_from,
+            tools = %fnv(&tools.iter().map(String::as_str).collect::<Vec<_>>()),
+            head = %fnv(&[refs.first().copied().unwrap_or("")]),
+            digest = %fnv(&[refs.get(1).copied().unwrap_or("")]),
+            wire = %fnv(&refs[cut..tail]),
+            "prompt prefix"
+        );
     }
     let mut stream = match model.stream(req).await {
         Ok(stream) => stream,
         Err(e) => {
-            notice(h, "error", &format!("Model request failed: {}", e.message)).await?;
+            notice(
+                app,
+                h,
+                "error",
+                &format!("Model request failed: {}", e.message),
+            )
+            .await?;
             return Ok(StepResult {
                 calls: vec![],
                 stop: Stop::Failed(e.message),
@@ -366,8 +443,13 @@ pub(super) async fn stream_step(
     st.seal(Some(&end_attrs));
     drop(st);
     w.sync().await?;
+    drop(w);
 
-    let calls = {
+    // Finalise the block in memory before anything reads it: the wire renderer decides
+    // on `stop`, which only now is set. A text-only reply is complete here and gets its
+    // wire entry at once; a reply with tool calls is complete on disk but its wire
+    // entry waits for `run_tools`, when the manifest holds those calls.
+    let (calls, block, with_calls) = {
         let mut inner = h.lock();
         let b = inner.blocks.last_mut().expect("streaming block exists");
         b.complete = true;
@@ -383,10 +465,23 @@ pub(super) async fn stream_step(
                 args,
             })
             .collect();
-        let api = b.to_api();
-        emit(&mut inner, "block_end", api);
-        calls
+        let with_calls = !calls.is_empty();
+        (
+            calls,
+            inner.blocks.last().expect("streaming block exists").clone(),
+            with_calls,
+        )
     };
+    if !with_calls {
+        let masker = app.masker(&h.chat_id).await;
+        let manifest = h.lock().artifacts.clone();
+        let wctx = crate::wire::WireCtx {
+            thread_id: &h.id,
+            artifacts: &manifest,
+        };
+        let msg = crate::wire::assistant(&block, &masker, &wctx);
+        super::turn::deliver::commit(h, &[], &[(block.seq, msg)]).await?;
+    }
 
     let stop = match (cancelled, failure) {
         (true, _) => Stop::Cancelled,
@@ -394,4 +489,128 @@ pub(super) async fn stream_step(
         (false, None) => Stop::Done,
     };
     Ok(StepResult { calls, stop })
+}
+
+/// FNV-1a over a list of parts, as 16 hex digits. Only job: tell whether two consecutive
+/// requests of one thread carry the same section, so a section boundary that moved is visible
+/// in the journal without keeping prompt text in the log.
+fn fnv64(parts: &[&str]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for part in parts {
+        for b in part.as_bytes() {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x100_0000_01b3);
+        }
+        // A separator per part, so "ab" and "a","b" cannot collide.
+        h ^= 0x1f;
+        h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    h
+}
+
+fn fnv(parts: &[&str]) -> String {
+    format!("{:#018x}", fnv64(parts))
+}
+
+fn role_of(m: &Msg) -> &'static str {
+    match m {
+        Msg::System(_) => "system",
+        Msg::User(_) => "user",
+        Msg::Assistant { .. } => "assistant",
+        Msg::Tool { .. } => "tool",
+    }
+}
+
+/// How many leading messages two requests of one thread share. The wire log is append-only, so
+/// this is the messages the server already has tokenized: anything the pair does not share is a
+/// rewrite of something already sent, and a rewrite is where the prefix cache ends.
+fn common_prefix(a: &[Fingerprint], b: &[Fingerprint]) -> usize {
+    a.iter().zip(b).take_while(|(x, y)| x.0 == y.0).count()
+}
+
+/// The last request of each thread, as per-message fingerprints and roles. Diagnostics only:
+/// it exists to answer "did the service resend the same history?" from the journal.
+type Fingerprint = (u64, &'static str);
+
+fn last_seen() -> &'static std::sync::Mutex<std::collections::HashMap<String, Vec<Fingerprint>>> {
+    static TABLE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, Vec<Fingerprint>>>,
+    > = std::sync::OnceLock::new();
+    TABLE.get_or_init(Default::default)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Inner, call_id_taken, common_prefix, fnv};
+    use crate::{
+        store::{IDLE, ThreadMeta},
+        transcript::{Block, Call, Part, PartKind},
+    };
+    use tokio::sync::broadcast;
+
+    #[test]
+    fn a_fingerprint_tracks_every_part_and_its_order() {
+        assert_eq!(fnv(&["tools", "prompt"]), fnv(&["tools", "prompt"]));
+        assert_ne!(fnv(&["tools", "prompt"]), fnv(&["tools", "prompU"]));
+        assert_ne!(fnv(&["ab"]), fnv(&["a", "b"]), "parts ran together");
+        assert_ne!(fnv(&["a", "b"]), fnv(&["b", "a"]));
+    }
+
+    #[test]
+    fn the_shared_prefix_stops_at_the_first_message_that_changed() {
+        let a = [(1u64, "system"), (2, "user"), (3, "assistant")];
+        let same = [(1u64, "system"), (2, "user"), (3, "assistant")];
+        assert_eq!(common_prefix(&a, &same), 3);
+        let rewritten = [(1u64, "system"), (9, "user"), (3, "assistant")];
+        assert_eq!(common_prefix(&a, &rewritten), 1);
+    }
+
+    /// The thread holds `call_0` in its last block, at part 0.
+    #[test]
+    fn an_id_the_thread_already_holds_is_taken_and_the_part_naming_it_is_not() {
+        let (tx, _) = broadcast::channel(1);
+        let mut b = Block::assistant(2, "2026-01-01T00:00:00Z", "mock");
+        b.parts.push(Part {
+            kind: PartKind::Tool,
+            text: String::new(),
+            call: Some(Call {
+                id: "call_0".into(),
+                name: "memory_list".into(),
+            }),
+            ms: None,
+        });
+        let inner = Inner {
+            n: 0,
+            meta: ThreadMeta {
+                id: "t1".into(),
+                chat: "c1".into(),
+                title: String::new(),
+                status: IDLE.into(),
+                created: String::new(),
+                updated: String::new(),
+                digest_upto: 0,
+                digest_w: 0,
+                last_error: None,
+                waiting_for_user: None,
+                provider: "mock".into(),
+            },
+            blocks: vec![Block::user(1, "2026-01-01T00:00:00Z", "one"), b],
+            queue: Vec::new().into(),
+            cancel: None,
+            stop_reason: None,
+            phase: None,
+            tx,
+            artifacts: crate::artifacts::Manifest::fresh(),
+            wire: vec![],
+            poisoned: false,
+            compact_requested: false,
+        };
+
+        // part 1 of the last block is a different call: `call_0` is already spoken for.
+        assert!(call_id_taken(&inner, "call_0", 1, 1));
+        // part 0 is the very part being named: it may already carry its own id.
+        assert!(!call_id_taken(&inner, "call_0", 1, 0));
+        // an id nobody holds is free.
+        assert!(!call_id_taken(&inner, "call_1", 1, 1));
+    }
 }

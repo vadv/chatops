@@ -25,7 +25,7 @@ import {
   ZapOff,
 } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { copyLink, deleteThread, exportThread, retryThread, startThread, toggleThreadClosed } from '../lib/actions';
+import { copyLink, deleteThread, exportThread, pointThreadAt, retryThread, startThread, toggleThreadClosed } from '../lib/actions';
 import { api, messageOf } from '../lib/api';
 import { cx } from '../lib/cx';
 import { isTyping } from '../lib/dom';
@@ -140,6 +140,18 @@ export function ThreadView({ id }: { id: string }) {
   const last = state.blocks[state.blocks.length - 1];
   const streaming = last !== undefined && !last.complete && (last.kind === 'assistant' || last.kind === 'tool');
   const retryable = !running && last?.kind === 'system' && last.code !== undefined && RETRYABLE.has(last.code);
+  // The cached-token count of the previous model call, by seq: a step whose count is lower
+  // than the one before it lost part of the prefix cache, and the reader should see that.
+  const prevUsage = useMemo(() => {
+    const map = new Map<number, { input: number; cached: number } | undefined>();
+    let previous: { input: number; cached: number } | undefined;
+    for (const b of state.blocks) {
+      if (b.kind !== 'assistant' || b.usage?.cached == null || b.usage.input == null) continue;
+      map.set(b.seq, previous);
+      previous = { input: b.usage.input, cached: b.usage.cached };
+    }
+    return map;
+  }, [state.blocks]);
 
   // Looking at the thread is reading it: while the tab is visible, everything it holds is seen.
   const seq = meta?.last_seq ?? 0;
@@ -526,6 +538,7 @@ export function ThreadView({ id }: { id: string }) {
                         <Row key={b.seq} ts={b.ts} kind="assistant" live={!b.complete} {...stepMark(b)}>
                           <AssistantStep
                             block={b}
+                            prev={prevUsage.get(b.seq)}
                             results={results}
                             showThinking={showThinking}
                             liveOutput={state.live}
@@ -603,16 +616,7 @@ export function ThreadView({ id }: { id: string }) {
               onPromptChange={chat && ((prompt) => api.patchChat(chat.id, { prompt }).catch((err) => toast(messageOf(err), 'error')))}
               provider={state.meta?.provider}
               contextStamp={state.blocks.at(-1)?.seq ?? 0}
-              onProviderChange={async (name) => {
-                // Rethrown so the composer can put its chip back: a chip left showing a server
-                // the service refused would be a lie until the page was reloaded.
-                try {
-                  await api.patchThread(id, { provider: name ?? '' });
-                } catch (err) {
-                  toast(messageOf(err), 'error');
-                  throw err;
-                }
-              }}
+              onProviderChange={(name) => pointThreadAt(id, name)}
               canSchedule
               onSent={toBottom}
             />

@@ -14,7 +14,7 @@ const thread = (patch: Partial<ThreadMeta> = {}): ThreadMeta => ({
   queue: [],
   blocks: 0,
   last_seq: 40,
-  provider: null,
+  provider: 'home',
   ...patch,
 });
 const question = { id: 'q1', question: 'Which environment?', choices: [], expires: '2099-01-01T00:00:00.000Z' };
