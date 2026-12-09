@@ -307,19 +307,20 @@ pub(super) async fn stream_step(
     // says `cached` fell and these hold, the server forgot the prefix. When one of them moves,
     // this line names the section the service itself changed.
     {
-        let msgs: Vec<String> = req
+        // Serialise every message once: `seen` fingerprints the very strings `refs` reports.
+        let serialised: Vec<String> = req
             .messages
             .iter()
             .map(|m| m.to_json().to_string())
             .collect();
-        let refs: Vec<&str> = msgs.iter().map(String::as_str).collect();
+        let refs: Vec<&str> = serialised.iter().map(String::as_str).collect();
         let tools: Vec<String> = req.tools.iter().map(serde_json::Value::to_string).collect();
         let tail = refs.len().saturating_sub(2); // the volatile block and the clock move anyway
         let cut = 2.min(tail);
-        let seen: Vec<Fingerprint> = req
-            .messages
+        let seen: Vec<Fingerprint> = refs
             .iter()
-            .map(|m| (fnv64(&[&m.to_json().to_string()]), role_of(m)))
+            .zip(&req.messages)
+            .map(|(r, m)| (fnv64(&[*r]), role_of(m)))
             .collect();
         let (shared, first_diff) = {
             let mut table = last_seen().lock().unwrap_or_else(|e| e.into_inner());
