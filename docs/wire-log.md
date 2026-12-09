@@ -204,7 +204,7 @@ A tail assistant sealed with open calls and no result is repaired by `load_threa
 In `load_thread`, after parse and **before** `Writer::open` (today the order is open → repair; it becomes repair → `artifacts::ensure` → `wire::ensure` → open). The repair works on the `blocks` vec and a temporary transcript-only writer:
 
 1. Today's branch: last block `!complete` → seal it, write the interrupted notice. Unchanged.
-2. **New branch**: last block is a complete assistant with open calls and no tool block after it, whatever `stop_reason` → append placeholder tool blocks (`output: "the service stopped before the tool ran"`, `ok: false`, `attrs.code = "interrupted"`) to the transcript and to `blocks`, then the interrupted notice. Sync.
+2. **New branch** (`wire::trailing_gap`): the last block that is *not a tool result* is an assistant with calls still unanswered, whatever `stop_reason` and whatever comes after it → append a placeholder tool block (`output: "the service stopped before the tool ran"`, `ok: false`, `attrs.code = "interrupted"`) for **each call the log does not already answer** — a crash inside the commit that writes a step's results leaves the earlier ones on disk — then the interrupted notice. Sync. Found by shape, not by position: the unanswered assistant is no longer the last block when the crash lands between two results, and a gap left there turns into a mid-log hole once the next message is written over it.
 3. Both branches: `blocks` is now consistent. `artifacts::ensure` sees the placeholders and writes their manifest items.
 
 ### 6.6 `artifacts::ensure` — masking parity
@@ -236,7 +236,8 @@ Takes the masker. Manifest items and artifact files are built from **masked** ar
 | 3 | Envelope with real timing: 20 KB args; no item at seal; envelope after `run_tools`. | `wire.rs` |
 | 4 | Failed assistant: `stop=error`, no calls → no line. **`stop=error` with calls → `finish_abandoned` writes assistant + placeholders on the resident handle, before `Outcome::Failed`.** | `turn/tests.rs` |
 | 5 | Cancel after seal: `finish_abandoned` → `assistant → placeholder… → notice`, wire seqs monotonic. | `turn/tests.rs` |
-| 6 | **Bootstrap**: transcript ends with complete assistant with calls, no tools, no notice → `load_thread` writes placeholders + notice, then `artifacts::ensure`, then `wire::ensure` is a no-op on second load. | `threads.rs` |
+| 6 | **Bootstrap**: transcript ends with complete assistant with calls, no tools, no notice → `load_thread` writes placeholders + notice, then `artifacts::ensure`, then `wire::ensure` is a no-op on second load. | `turn/tests.rs` |
+| 6b | **Crash between two results**: assistant `c1`+`c2`, only `c1`'s result on disk → reload leaves exactly one placeholder, on `c2`, and `find_unpaired` is empty. | `turn/tests.rs` |
 | 7 | Masked at birth: secret in tool result **and in args**; `sweep()`, later secret add, and `artifacts::ensure` after a crash leave entries masked. | `turn/tests.rs` |
 | 8 | Chat edits leave wire alone. | `turn/tests.rs` |
 | 9 | Restart: `ensure()` identical, writes nothing. | `threads.rs` |

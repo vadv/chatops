@@ -49,11 +49,7 @@ afterEach(() => {
 
 describe('openStream', () => {
   it('reports a reason the service gave and does not retry it', async () => {
-    const { seen, calls } = await watch(
-      500,
-      JSON.stringify({ error: { code: 'internal', message: 'block #102 has no result' } }),
-      120_000,
-    );
+    const { seen, calls } = await watch(500, JSON.stringify({ error: { code: 'internal', message: 'block #102 has no result' } }), 120_000);
     expect(seen).toEqual([['block #102 has no result', true]]);
     expect(calls).toBe(1);
   });

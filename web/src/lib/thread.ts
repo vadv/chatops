@@ -126,8 +126,7 @@ export class ThreadStore {
       // connection starts with a snapshot, and that is what makes the thread live — calling it
       // live here shows an empty thread for the moment the snapshot is still in flight.
       onOpen: () => this.set({ error: null }),
-      onFail: (message, terminal) =>
-        this.set({ connection: terminal ? 'failed' : 'reconnecting', error: message }),
+      onFail: (message, terminal) => this.set({ connection: terminal ? 'failed' : 'reconnecting', error: message }),
     });
   }
 

@@ -26,17 +26,27 @@ This has been broken before by re-rendering the transcript on every call. It is 
 8. **Three logged rewrites exist**, and each keeps the prefix it did not touch byte-identical:
    a version migration; a **mid-log hole** (a block with no entry while a later block has one —
    the file is rendered anew in block order, `w` is not restarted); and the **tail placeholder**
-   written at load for an assistant sealed with calls but no result, which is written *before*
-   any notice appended after it. A legacy transcript with an unpaired assistant in the middle is
-   **reported, not repaired**: when the log already answers its calls the load goes on and the
-   file stays byte-identical, so the prefix the server holds warm survives; the load refuses only
-   when the log does not answer them.
+   written at load for an assistant whose calls are not all answered — found by shape, not by
+   the last block's position, because a crash between two results leaves the assistant short of
+   the tail — which is written *before* any notice appended after it. A legacy transcript with an
+   unpaired assistant in the middle is **reported, not repaired**: when the log already answers
+   its calls the load goes on and the file stays byte-identical, so the prefix the server holds
+   warm survives; the load refuses only when the log does not answer them, and the refusal names
+   the block on the thread's own page rather than leaving an empty one.
+
+   Repairing a mid-log gap by inserting placeholders would mean renumbering every later `seq`,
+   and `seq` is load-bearing three times over: it keys `artifacts.json` (`Manifest::items`),
+   names the artifact files (`results/{seq:08}.log`), and is printed inside the prompt itself
+   (`[r{seq} · tool · ok]`, `artifact_read("r{seq}")`). So it changes every later message and
+   costs the prefix it was meant to save. Do not "simplify" that refusal into a rewrite.
 
 ### Tests that hold the rule
 
 `context::tests::a_longer_log_keeps_the_shorter_logs_prefix` — the prefix of a shorter log is
 byte-identical in a longer one. `wire::tests` — golden entries per kind, masking on every
 field. `engine::turn::tests::the_wire_log_pairs_each_assistant_with_its_tools_and_is_append_only`.
+`engine::turn::tests::a_crash_between_two_tool_results_is_repaired_on_load` — the gap found by
+shape, with the results that did land left alone.
 
 Any change to context assembly, `commit()`, `run_tools`, `stream_step`, or compaction must
 keep these green and add a case when it adds a path.
