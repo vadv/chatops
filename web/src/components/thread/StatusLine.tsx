@@ -147,10 +147,7 @@ export function CacheBreakdown({ blocks }: { blocks: { seq: number; kind: string
         </span>
         <span className="cache-legend-note">one tick per call</span>
       </div>
-      <p className="ctx-foot">
-        The first read is cold by nature; a later cold tick means the prefix was rewritten or the server evicted it. A best-effort cloud
-        router misses sometimes on its own.
-      </p>
+      <p className="ctx-foot">First tick is always cold. A later dip means the prefix changed or the cache dropped it.</p>
     </>
   );
 }
@@ -258,12 +255,12 @@ export function StatusLine({
 
       {cache && (
         <Menu
-          label="What the prefix cache reused"
+          label="Cache reuse"
           drop="up"
           keepOpen
           panelClassName="cache-pop"
           summary={
-            <span className="sl-seg num" data-tip="The whole thread's prefix-cache reuse">
+            <span className="sl-seg num" data-tip="Cache reuse over the thread">
               cache {Math.round((cache.cached / cache.input) * 100)}%
               <ChevronDown size={10} className="chev" />
             </span>
