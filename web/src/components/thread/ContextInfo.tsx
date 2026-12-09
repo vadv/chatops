@@ -32,12 +32,15 @@ function shareOf(report: ContextReport | null): number {
  * reading is taken whatever the turn is doing, so a page opened on a running thread does not
  * sit on an empty ring until it finishes.
  */
-export function useContextReport(thread: string, running: boolean, stamp: number | undefined) {
+export function useContextReport(thread: string, running: boolean, stamp: number | undefined, provider?: string | null) {
   const [report, setReport] = useState<ContextReport | null>(null);
   const read = useRef('');
   useEffect(() => {
-    if (stamp === undefined || (running && read.current === thread)) return;
-    read.current = thread;
+    // The window belongs to the provider this thread asks: switching it changes the denominator,
+    // so a provider change re-reads the report just as a new block does.
+    const key = `${thread}:${provider ?? ''}`;
+    if (stamp === undefined || (running && read.current === key)) return;
+    read.current = key;
     // An information control never nags: unreadable numbers are simply not shown.
     let gone = false;
     api.context(thread).then(
@@ -47,7 +50,7 @@ export function useContextReport(thread: string, running: boolean, stamp: number
     return () => {
       gone = true;
     };
-  }, [thread, running, stamp]);
+  }, [thread, running, stamp, provider]);
   return report;
 }
 

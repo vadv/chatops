@@ -113,7 +113,7 @@ export function Composer({
 
   const providers = state.providers?.providers ?? [];
   const chosen = providers.find((p) => p.name === providerChoice);
-  const report = useContextReport(thread, running, contextStamp);
+  const report = useContextReport(thread, running, contextStamp, provider);
   // The config's preselected server: the value the new-thread form starts with. It answers no
   // thread; it is named here only so the image hint has something to say when this thread's own
   // server has gone and the real one is unknown.
