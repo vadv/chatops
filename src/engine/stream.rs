@@ -37,6 +37,19 @@ pub(super) struct StreamState<'a> {
     disk_written: Vec<usize>,
 }
 
+/// A provider promises ids unique within one reply; a thread keeps every reply. An id that
+/// another part of this thread already holds gets a suffix, so `Manifest::call_seq` finds this
+/// call's own artifact. `(skip_block, skip_part)` is the part being named now: it may already
+/// carry the id, because a server may repeat the id on every chunk of one call.
+fn call_id_taken(inner: &Inner, id: &str, skip_block: usize, skip_part: usize) -> bool {
+    inner.blocks.iter().enumerate().any(|(bi, b)| {
+        b.parts.iter().enumerate().any(|(pi, p)| {
+            !(bi == skip_block && pi == skip_part)
+                && p.call.as_ref().is_some_and(|c| c.id == id)
+        })
+    })
+}
+
 impl<'a> StreamState<'a> {
     fn part_count(&self) -> usize {
         self.h.lock().blocks.last().map_or(0, |b| b.parts.len())
@@ -116,6 +129,13 @@ impl<'a> StreamState<'a> {
 
     fn update_call(&mut self, part: usize, id: &str, name: &str) {
         let mut inner = self.h.lock();
+        let fresh = if id.is_empty() {
+            None
+        } else if call_id_taken(&inner, id, inner.blocks.len() - 1, part) {
+            Some(format!("{id}-{}", ids::random(6)))
+        } else {
+            Some(id.to_string())
+        };
         let call = inner
             .blocks
             .last_mut()
@@ -124,8 +144,8 @@ impl<'a> StreamState<'a> {
             .call
             .as_mut()
             .expect("tool part carries a call");
-        if !id.is_empty() {
-            call.id = id.to_string();
+        if let Some(id) = fresh {
+            call.id = id;
         }
         if !name.is_empty() {
             call.name = name.to_string();
@@ -521,7 +541,12 @@ fn last_seen() -> &'static std::sync::Mutex<std::collections::HashMap<String, Ve
 
 #[cfg(test)]
 mod tests {
-    use super::{common_prefix, fnv};
+    use super::{Inner, call_id_taken, common_prefix, fnv};
+    use crate::{
+        store::{IDLE, ThreadMeta},
+        transcript::{Block, Call, Part, PartKind},
+    };
+    use tokio::sync::broadcast;
 
     #[test]
     fn a_fingerprint_tracks_every_part_and_its_order() {
@@ -538,5 +563,54 @@ mod tests {
         assert_eq!(common_prefix(&a, &same), 3);
         let rewritten = [(1u64, "system"), (9, "user"), (3, "assistant")];
         assert_eq!(common_prefix(&a, &rewritten), 1);
+    }
+
+    /// The thread holds `call_0` in its last block, at part 0.
+    #[test]
+    fn an_id_the_thread_already_holds_is_taken_and_the_part_naming_it_is_not() {
+        let (tx, _) = broadcast::channel(1);
+        let mut b = Block::assistant(2, "2026-01-01T00:00:00Z", "mock");
+        b.parts.push(Part {
+            kind: PartKind::Tool,
+            text: String::new(),
+            call: Some(Call {
+                id: "call_0".into(),
+                name: "memory_list".into(),
+            }),
+            ms: None,
+        });
+        let inner = Inner {
+            n: 0,
+            meta: ThreadMeta {
+                id: "t1".into(),
+                chat: "c1".into(),
+                title: String::new(),
+                status: IDLE.into(),
+                created: String::new(),
+                updated: String::new(),
+                digest_upto: 0,
+                digest_w: 0,
+                last_error: None,
+                waiting_for_user: None,
+                provider: "mock".into(),
+            },
+            blocks: vec![Block::user(1, "2026-01-01T00:00:00Z", "one"), b],
+            queue: Vec::new().into(),
+            cancel: None,
+            stop_reason: None,
+            phase: None,
+            tx,
+            artifacts: crate::artifacts::Manifest::fresh(),
+            wire: vec![],
+            poisoned: false,
+            compact_requested: false,
+        };
+
+        // part 1 of the last block is a different call: `call_0` is already spoken for.
+        assert!(call_id_taken(&inner, "call_0", 1, 1));
+        // part 0 is the very part being named: it may already carry its own id.
+        assert!(!call_id_taken(&inner, "call_0", 1, 0));
+        // an id nobody holds is free.
+        assert!(!call_id_taken(&inner, "call_1", 1, 1));
     }
 }
