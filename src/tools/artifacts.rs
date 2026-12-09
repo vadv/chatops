@@ -180,13 +180,16 @@ async fn artifact_read(ctx: ToolCtx, args: Value) -> ToolResult {
     let view = crate::workspace::page(&bytes, &path.display().to_string(), offset, limit)
         .map_err(|e| format!("{label}{seq}: {e}"))?;
 
+    // One path per ref kind, used by the binary note and the text header alike: `c12` reads the
+    // arguments file and must not be told about the result file.
+    let shown = match &r {
+        Ref::Result { .. } => artifacts::result_path(&thread_id, seq),
+        Ref::Call { .. } => artifacts::call_path(&thread_id, seq),
+    };
+
     if view.binary {
-        let p = match &r {
-            Ref::Result { .. } => artifacts::result_path(&thread_id, seq),
-            Ref::Call { .. } => artifacts::call_path(&thread_id, seq),
-        };
         return Ok(format!(
-            "`{label}{seq}` is a binary artifact. Use container tools to examine it.\n{p}"
+            "`{label}{seq}` is a binary artifact. Use container tools to examine it.\n{shown}"
         ));
     }
 
@@ -195,7 +198,7 @@ async fn artifact_read(ctx: ToolCtx, args: Value) -> ToolResult {
         view.from,
         view.to,
         view.total_lines,
-        artifacts::result_path(&thread_id, seq),
+        shown,
         view.text,
     );
     if view.to < view.total_lines {
@@ -378,5 +381,40 @@ mod tests {
             assert!(!is_safe_id(bad), "{bad} must not name a thread");
         }
         assert!(is_safe_id("01HZY3K9"));
+        assert!(is_safe_id("01HZY3K9"));
+    }
+
+    #[tokio::test]
+    async fn the_header_names_the_file_that_was_read() {
+        // `c12` reads the arguments file. Telling the model about the result file sends it to
+        // read something else.
+        let dir = tempfile::tempdir().unwrap();
+        let app = crate::engine::App::for_tests(dir.path()).await;
+        let chat_id = "0".repeat(26);
+        let thread_id = "1".repeat(26);
+        let ctx = ToolCtx {
+            app: app.clone(),
+            chat_id,
+            thread_id,
+            cancel: Default::default(),
+            out: Default::default(),
+        };
+        let calls = app
+            .store
+            .chat_dir(&ctx.chat_id)
+            .join("artifacts")
+            .join(&ctx.thread_id)
+            .join("calls");
+        std::fs::create_dir_all(&calls).unwrap();
+        std::fs::write(calls.join("00000012.json"), b"{\"path\": \"notes.md\"}\n").unwrap();
+        let thread = ctx.thread_id.clone();
+        let out = artifact_read(ctx, json!({ "artifact": "c12" }))
+            .await
+            .unwrap();
+        assert!(out.contains(&artifacts::call_path(&thread, 12)), "{out}");
+        assert!(
+            !out.contains(&artifacts::result_path(&thread, 12)),
+            "{out}"
+        );
     }
 }
