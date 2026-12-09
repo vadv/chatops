@@ -115,13 +115,16 @@ pub struct Ctx<'a> { pub system: String, pub wire: &'a [WireEntry], pub digest_u
 pub struct Built { pub messages: Vec<Msg>, pub tokens: usize, pub over_budget: bool, pub tally: Tally, pub window_from: u64 }
 ```
 
-- **The window is `digest_upto`**, the transcript seq of the last folded block; 0 when nothing is folded. `build` reads from `partition_point(|e| e.seq <= digest_upto)` — inclusive, no off-by-one.
+- **The window is `digest_upto`**, the transcript seq of the last folded block; 0 when nothing is folded. `build` turns it into a `w` — the greatest `w` among the entries at or below it — and reads from `partition_point(|e| e.w <= that)`, inclusive, no off-by-one. Cutting by `seq` instead is wrong the moment a `seq` is out of order: `w` is append order and sorted by construction, while `seq` is correlation only, and one legacy repair left an entry carrying a tail `seq` in the middle of the file. Slicing on that `seq` put the window before the entry that answers a tool call and resent a whole turn.
 - **`ThreadMeta::digest_w` is a mirror, not the window**: the `w` of the entry at that same boundary, kept for the pages. While it was the window, a fold that died halfway (model unreachable, empty digest) left it behind and every later step sent what the digest already covered — on the live service, half of every prompt until the next restart.
 - **Persisted**: `digest_upto` is the pointer in `ThreadMeta`; the mirror sits beside it as `digest_w: u64` with `#[serde(default)]`, written by the same `persist()`. Both are recomputed on load and on a version migration that rewrites `w` values, from the log as it then stands.
 
 ```rust
 pub fn build(ctx: &Ctx) -> Built {
-    let from = ctx.wire.partition_point(|e| e.seq <= ctx.digest_upto);
+    // digest_upto is a transcript seq; the file is ordered by w, and a repaired log can hold a
+    // tail seq in the middle of it. Cut on w.
+    let folded_w = ctx.wire.iter().filter(|e| e.seq <= ctx.digest_upto).map(|e| e.w).max().unwrap_or(0);
+    let from = ctx.wire.partition_point(|e| e.w <= folded_w);
     let mut m = vec![Msg::System(ctx.system.clone()), Msg::System(format!("## Thread digest\n\n{}", ctx.digest))];
     m.extend(ctx.wire[from..].iter().map(|e| e.msg.clone()));
     m.push(Msg::System(ctx.volatile.clone()));
@@ -154,6 +157,8 @@ Ok(build_fresh().await)
 
 `fold_target(blocks, digest_upto, keep) -> Option<u64>`: `starts` = user block seqs with `seq > digest_upto`. `None` if `starts.len() <= keep`. `Some(seq_of_block_before(starts[len - keep]))` for `keep ≥ 1`. **`keep = 0`: `Some(seq_of_block_before(starts.last()))`** — fold up to the newest user block; the newest turn is never split. The loop reaches `keep = 0` because the `if keep == 0 { break }` sits **after** the build and the fold at `keep=0` runs before the next iteration.
 
+A boundary is refused when the block just below it is an assistant with tool calls: folding there would leave the results it asked for outside the digest and inside the window, so `build` would emit a tool result no assistant call precedes — a prompt the provider rejects. `keep = 0` folds up to a user block and can never split a pair.
+
 ---
 
 ## 5. Head / tail
@@ -172,9 +177,14 @@ After the bootstrap repair (6.5) and `artifacts::ensure` (6.6), before `Writer::
 
 If any line has `v != WIRE_VERSION`: render every transcript block **in block order** into a temp file, fsync, atomic rename, log once. Recompute and persist the `digest_w` mirror. Then 6.1.
 
-### 6.3 Legacy unpaired assistant — the load refuses
+### 6.3 Legacy unpaired assistant — reported when the log answers it, refused when it does not
 
-A pre-PR transcript may hold `assistant(calls) → user/notice` with no tool blocks. No append can place the missing tool entries next to the assistant they answer, and a whole-file render would move entries the model has already been sent, so `find_unpaired` is the one state `wire::ensure` refuses: the load fails with a diagnostic naming the block seq and the call ids, and nothing is written. The state that is *not* tolerated in a log that already has entries after it is a mid-log hole: §6.3.1.
+A pre-PR transcript may hold `assistant(calls) → user/notice` with no tool blocks. Whether that is a state `wire::ensure` tolerates depends entirely on the log. `find_unpaired` reads the transcript, so the transcript alone says nothing about what the model was sent: `log_answers` looks up the assistant's entry and checks that every call it asked for has a tool result among the entries right after it.
+
+- **The log answers them** — the common case, because `load_thread`'s tail repair wrote the placeholder next to the assistant before the crash took the transcript's copy. Nothing is emitted for the lost results, nothing is written, and the entries the model was sent stay byte-identical, so the prefix the server holds warm survives the load. Reported at `error` level and the load goes on: refusing here would lock the operator out of a thread that still works.
+- **The log does not answer them** — emitting the transcript as it is would be a prompt the provider rejects, so the load fails with a diagnostic naming the block seq and the call ids, and nothing is written.
+
+A repair that reorders the log to close the gap is exactly what must not happen: it would move every entry after it and burn the warm prefix from that point. The state that is *not* tolerated in a log that already has entries after it is a mid-log hole: §6.3.1.
 
 A tail assistant sealed with open calls and no result is repaired by `load_thread` whatever its `stop_reason` says: the seal is the fact, the reason field is a hint.
 
@@ -231,13 +241,13 @@ Takes the masker. Manifest items and artifact files are built from **masked** ar
 | 8 | Chat edits leave wire alone. | `turn/tests.rs` |
 | 9 | Restart: `ensure()` identical, writes nothing. | `threads.rs` |
 | 10 | Crash matrix per §1 table; fault injection at each sync boundary. | `threads.rs`, `transcript.rs` |
-| 11 | Compaction cut: entries after digest byte-identical; the window follows `digest_upto` even when the `digest_w` mirror lags; `partition_point` inclusive. | `context.rs`, `turn/tests.rs` |
+| 11 | Compaction cut: entries after digest byte-identical; the window follows `digest_upto` even when the `digest_w` mirror lags, and is cut on `w`, not on a mis-numbered `seq`; `partition_point` inclusive. | `context.rs`, `turn/tests.rs` |
 | 12 | Budget loop: 1.2× budget, 6 turns → one compaction. One huge newest turn → `keep` reaches 0, folds up to newest user, newest turn intact. **Asserts `keep=0` was exercised.** | `turn/tests.rs` |
 | 13 | Tail crosses budget → `over_budget`. | `context.rs` |
 | 14 | Version migration: whole file, atomic rename, the `digest_w` mirror recomputed, one warn. | `threads.rs` |
 | 15 | pver dispatch: exhaustive `match`, compile-time. | `wire.rs` |
 | 16 | **Poison, concurrent**: sync error → `Inner.poisoned`; a `post_message` during the same turn's cleanup queues and does not start; after cleanup the handle is evicted; next access reloads through `ensure()`. | `turn/tests.rs` |
-| 17 | **Legacy mid-log fail-closed**: transcript `assistant(calls) → user` with no tools → `load_thread` returns an error naming thread and block seq, and writes nothing. | `turn/tests.rs`, `wire.rs` |
+| 17 | **Legacy mid-log**: transcript `assistant(calls) → user` with no tools. Log answers the calls → loads, writes nothing, entries byte-identical. Log does not → `load_thread` errors naming the block seq and writes nothing. | `turn/tests.rs`, `wire.rs` |
 
 ---
 
@@ -265,5 +275,5 @@ Each commit: `cargo test --bin chat`, `cargo clippy -- -D warnings` clean. Then 
 | `keep=0` | unreachable; `starts[len]` out of bounds | reachable (break sits after the fold); `keep=0` → `starts.last()` |
 | Manifest recovery | raw args/output could re-enter `preview` | `artifacts::ensure` masks; stale `pver` or secret-bearing `preview` → rebuild |
 | Poison eviction | immediate, unsynchronised | handle stays, refuses; evicted at the end of the failing turn's cleanup; concurrent post queues |
-| Legacy mid-log | "append placeholder to tail + re-render" | fail-closed: `load_thread` errors with a diagnostic; not silently worked around |
+| Legacy mid-log | "append placeholder to tail + re-render" | reported, not repaired: the log is left byte-identical and the warm prefix survives; the load refuses only when the log does not answer the calls |
 | `wire_seq` owner | `Inner` and `Writer` both named | `Writer` only |

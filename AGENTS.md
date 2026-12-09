@@ -27,8 +27,10 @@ This has been broken before by re-rendering the transcript on every call. It is 
    a version migration; a **mid-log hole** (a block with no entry while a later block has one —
    the file is rendered anew in block order, `w` is not restarted); and the **tail placeholder**
    written at load for an assistant sealed with calls but no result, which is written *before*
-   any notice appended after it. A legacy transcript with an unpaired assistant in the middle
-   fails the load with a diagnostic; it is not repaired silently.
+   any notice appended after it. A legacy transcript with an unpaired assistant in the middle is
+   **reported, not repaired**: when the log already answers its calls the load goes on and the
+   file stays byte-identical, so the prefix the server holds warm survives; the load refuses only
+   when the log does not answer them.
 
 ### Tests that hold the rule
 
