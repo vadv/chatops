@@ -82,12 +82,22 @@ impl Manifest {
         }
     }
 
-    /// Load from disk; missing or corrupt file yields a fresh manifest.
+    /// Load from disk; a missing file is a new thread, an unreadable one is rebuilt.
     pub fn load(path: &Path) -> Self {
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_else(Self::fresh)
+        match std::fs::read_to_string(path) {
+            Err(_) => Self::fresh(),
+            Ok(raw) => match serde_json::from_str(&raw) {
+                Ok(m) => m,
+                Err(e) => {
+                    tracing::warn!(
+                        file = %path.display(),
+                        error = %e,
+                        "artifact manifest is unreadable; it is rebuilt from the transcript"
+                    );
+                    Self::fresh()
+                }
+            },
+        }
     }
 
     /// Persist atomically. Callers write the manifest *after* transcript sync so a crash
@@ -332,8 +342,15 @@ pub async fn ensure(
         changed = true;
     }
 
-    if changed || !manifest_file.exists() {
-        let _ = manifest.save(&manifest_file).await;
+    if !changed && manifest_file.exists() {
+        return manifest;
+    }
+    if let Err(e) = manifest.save(&manifest_file).await {
+        tracing::error!(
+            thread = %thread_id,
+            error = %e.message,
+            "artifact manifest could not be saved; every load will rebuild the artifacts"
+        );
     }
     manifest
 }
