@@ -11,8 +11,8 @@ pub fn human_len(bytes: u64) -> String {
 }
 
 /// The `w` of the last wire entry whose block is covered by a digest up to `upto`. Blocks that
-/// render to no message have no entry, so this sits below `upto`; `build` reads the window from
-/// `digest_upto` itself and uses this only as the mirror the pages show.
+/// render to no message have no entry, so this sits below `upto`. `context::build` cuts the
+/// window the same way, by `w` and never by `seq`; this is the mirror the pages show.
 fn folded_w(wire: &[crate::wire::WireEntry], upto: u64) -> u64 {
     wire.iter()
         .filter(|e| e.seq <= upto)

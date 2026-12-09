@@ -1598,6 +1598,36 @@ async fn a_fold_is_refused_while_the_thread_is_answering() {
     app.stop(&h);
 }
 
+/// A fold may not stop between an assistant and the results it asked for: the pair would be
+/// split and the next window would open on a tool result with no call in front of it. Only a
+/// transcript that lost a result can put a call right before a new question.
+#[test]
+fn a_fold_never_stops_between_an_assistant_and_the_results_it_lost() {
+    let ts = ids::now_rfc3339();
+    let mut asked = Block::assistant(2, &ts, "mock");
+    asked.parts.push(transcript::Part {
+        kind: transcript::PartKind::Tool,
+        text: "{}".into(),
+        call: Some(transcript::Call {
+            id: "c1".into(),
+            name: "t".into(),
+        }),
+        ms: None,
+    });
+    asked.complete = true;
+    let blocks = [
+        Block::user(1, &ts, "run it"),
+        asked,
+        Block::user(3, &ts, "status"),
+        Block::assistant(4, &ts, "mock"),
+        Block::user(5, &ts, "again"),
+    ];
+    // The boundary before seq 3 would fold seq 2 with no result behind it: passed over.
+    assert_eq!(fold_target(&blocks, 0, 2), None);
+    // The next one is sound and folds up to the last answer of the first turn.
+    assert_eq!(fold_target(&blocks, 0, 1), Some(4));
+}
+
 /// The request follows what the digest says it covers. `digest_w` is only a mirror for the
 /// pages; while it was the window, a fold that died halfway (the model unreachable, the digest
 /// empty) left it behind, and every later step of that thread sent the summarised turns again —

@@ -376,8 +376,9 @@ fn newest_turn_target(blocks: &[Block]) -> Option<u64> {
 }
 
 /// Where to fold up to: the block just before the `keep`-th newest turn starts. `None`
-/// when there are not that many turns after the digest. `keep = 0` folds everything up to
-/// the newest turn, which is never split.
+/// when there are not that many turns after the digest, or when that boundary would split an
+/// assistant from the results it asked for. `keep = 0` folds everything up to the newest turn,
+/// which is never split.
 fn fold_target(blocks: &[Block], digest_upto: u64, keep: usize) -> Option<u64> {
     let starts: Vec<u64> = blocks
         .iter()
@@ -392,11 +393,22 @@ fn fold_target(blocks: &[Block], digest_upto: u64, keep: usize) -> Option<u64> {
     } else {
         starts[starts.len() - keep]
     };
-    blocks
+    let to = blocks
         .iter()
         .filter(|b| b.seq < target)
         .map(|b| b.seq)
-        .max()
+        .max()?;
+    // A fold may not stop right after an assistant that asked for tools: its results are the
+    // blocks that follow, so that boundary splits the pair and the next window would open on a
+    // tool result with no call in front of it. Only a transcript that lost a result looks like
+    // this, and then the boundary is passed over rather than folded.
+    let splits_a_pair = blocks
+        .iter()
+        .any(|b| b.seq == to && b.parts.iter().any(|p| p.kind == PartKind::Tool));
+    if splits_a_pair {
+        return None;
+    }
+    Some(to)
 }
 
 /// What the next prompt of a thread will hold, piece by piece: the readout under the

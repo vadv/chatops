@@ -101,8 +101,19 @@ fn tally_of(messages: &[Msg]) -> Tally {
 /// Build the prompt: head, digest, every wire entry after the digest, tail, clock.
 pub fn build(ctx: &Ctx) -> Built {
     // Inclusive: `digest_upto` is the last block folded, so the log starts after its entry.
-    // Entries are in wire order, which is block order, so they are sorted by `seq` as well.
-    let from = ctx.wire.partition_point(|e| e.seq <= ctx.digest_upto);
+    // The cut is by `w`, never by `seq`: `w` is the append order and is sorted by construction,
+    // while `seq` is correlation only, and one legacy repair left an entry carrying a tail seq in
+    // the middle of the file. A `seq` cut reads that entry as unfolded and starts the window on
+    // it — a tool result whose assistant the fold has already passed.
+    // The same number the `ThreadMeta` mirror keeps, computed from the pointer we trust.
+    let folded_w = ctx
+        .wire
+        .iter()
+        .filter(|e| e.seq <= ctx.digest_upto)
+        .map(|e| e.w)
+        .max()
+        .unwrap_or(0);
+    let from = ctx.wire.partition_point(|e| e.w <= folded_w);
     let mut messages = Vec::with_capacity(ctx.wire.len() - from + 4);
     messages.push(Msg::System(ctx.system.clone()));
     messages.push(Msg::System(format!("## Thread digest\n\n{}", ctx.digest)));
@@ -189,6 +200,54 @@ mod tests {
         assert!(b.messages[1].content().contains("nothing folded"));
         assert!(b.messages[4].content().contains("Thread T"));
         assert!(b.messages[5].content().starts_with("[service] Now:"));
+    }
+
+    /// One legacy repair answered an assistant out of the tail of the transcript, so the entry
+    /// that answers it carries a tail `seq` while sitting in the middle of the file. A window cut
+    /// by `seq` reads that entry as unfolded even though the fold has passed its assistant, and
+    /// opens on a tool result with no call in front of it.
+    #[test]
+    fn the_window_is_cut_by_w_and_not_by_a_mis_numbered_seq() {
+        let wire = [
+            entry(1, 1, Msg::User("a".into())),
+            entry(
+                2,
+                2,
+                Msg::Assistant {
+                    content: String::new(),
+                    reasoning: None,
+                    tool_calls: vec![crate::llm::ToolCall {
+                        id: "c1".into(),
+                        name: "t".into(),
+                        args: "{}".into(),
+                    }],
+                },
+            ),
+            entry(
+                3,
+                1500,
+                Msg::Tool {
+                    call_id: "c1".into(),
+                    content: "r".into(),
+                },
+            ),
+            entry(4, 3, Msg::User("b".into())),
+            entry(5, 4, Msg::User("c".into())),
+        ];
+        // Folded through seq 3. By `seq` the entry at w=3 is still unfolded — it carries 1500 —
+        // so a `seq` cut would start the window there instead of after the fold.
+        let b = build(&ctx(&wire, 3, 1_000));
+        assert_eq!(b.window_from, 4);
+        assert!(
+            b.messages.iter().all(|m| !matches!(m, Msg::Tool { .. })),
+            "a folded assistant's result was sent with no call in front of it"
+        );
+        assert!(
+            b.messages
+                .iter()
+                .all(|m| m.content() != "a" && m.content() != "b"),
+            "folded entries were sent again"
+        );
     }
 
     #[test]
