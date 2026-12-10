@@ -166,10 +166,16 @@ export function JobCard({ job, onEdit, showThread }: { job: Job; onEdit: (job: J
           )}
         </span>
         <Menu label="Injection actions">
-          <button type="button" className="menu-item" onClick={() => void toggleJob(job)}>
-            {job.enabled ? <Pause size={13} /> : <Play size={13} />}
-            {job.enabled ? 'Pause' : 'Switch on'}
-          </button>
+          {spent ? (
+            <button type="button" className="menu-item" disabled={running} onClick={() => void runJob(job)}>
+              <Play size={13} /> Run again
+            </button>
+          ) : (
+            <button type="button" className="menu-item" onClick={() => void toggleJob(job)}>
+              {job.enabled ? <Pause size={13} /> : <Play size={13} />}
+              {job.enabled ? 'Pause' : 'Switch on'}
+            </button>
+          )}
           <button type="button" className="menu-item" onClick={() => onEdit(job)}>
             <Pencil size={13} /> Edit
           </button>
