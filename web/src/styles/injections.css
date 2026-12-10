@@ -315,6 +315,105 @@
   max-width: 1100px;
 }
 
+/* Lifecycle groups and their card grid. */
+.jobs-group {
+  margin: 0 0 var(--sp-5);
+}
+.jobs-group-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: 0 0 var(--sp-2);
+  color: var(--fg-3);
+  font-size: var(--fs-1);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.jobs-group-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  margin: 0 0 var(--sp-2);
+}
+.jobs-group-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--fg-3);
+  font-size: var(--fs-1);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.jobs-group-toggle:hover {
+  color: var(--fg-1);
+}
+.jobs-group-note {
+  color: var(--fg-4);
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.jobs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: var(--sp-3);
+  align-items: start;
+}
+.jobs-group.spent .job {
+  opacity: 0.72;
+}
+button.job-name {
+  text-align: left;
+}
+button.job-name:hover {
+  color: var(--acc);
+}
+.job-light-btn {
+  display: inline-flex;
+  flex: none;
+  padding: var(--sp-1);
+  margin: calc(-1 * var(--sp-1));
+  border-radius: var(--r-6);
+}
+.job-light-btn:hover {
+  background: var(--bg-5);
+}
+/* The thread an injection points at: a chip that opens it. */
+.job-thread {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  align-self: start;
+  max-width: 100%;
+  padding: var(--sp-0) var(--sp-2);
+  border: 1px solid var(--line-2);
+  border-radius: var(--pill);
+  color: var(--fg-2);
+  font-size: var(--fs-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.job-thread:hover {
+  color: var(--fg-0);
+  border-color: var(--line-3);
+}
+.job-thread svg {
+  flex: none;
+  color: var(--violet);
+}
+/* The script preview is read-only: say so, and don't dress it as an input. */
+.script-preview-tag {
+  display: block;
+  margin: 0 0 var(--sp-1);
+  color: var(--fg-4);
+  font-size: var(--fs-1);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
 /* The table has a floor; under it the card scrolls the table rather than the page scrolling the card. */
 .jobs-page > .panel {
   overflow-x: auto;

@@ -7,6 +7,7 @@ import { cx } from '../../lib/cx';
 import { countdown, relTime, timeOfDay } from '../../lib/format';
 import type { Job } from '../../lib/types';
 import { toast } from '../../lib/toasts';
+import { navigate } from '../../lib/router';
 import { useState } from 'react';
 import { Button, Menu, Spinner, useNow } from '../ui';
 
@@ -93,17 +94,29 @@ export function JobCard({ job, onEdit, showThread }: { job: Job; onEdit: (job: J
 
   return (
     <article className={cx('job', !job.enabled && 'paused', TROUBLE.includes(job.last_status ?? '') && 'trouble')}>
-      <button
-        type="button"
-        className="job-head"
-        onClick={() => void toggleJob(job)}
-        data-tip={job.enabled ? 'Click to pause' : 'Click to switch on'}
-      >
-        <span className={cx('job-light', job.enabled ? 'on' : 'off')} />
-        <span className="job-name ellipsis">{job.name}</span>
+      <div className="job-head">
+        <button
+          type="button"
+          className="job-light-btn"
+          onClick={() => void toggleJob(job)}
+          data-tip={job.enabled ? 'Click to pause' : 'Click to switch on'}
+          aria-label={job.enabled ? `Pause ${job.name}` : `Switch on ${job.name}`}
+        >
+          <span className={cx('job-light', job.enabled ? 'on' : 'off')} />
+        </button>
+        <button type="button" className="job-name ellipsis" onClick={() => onEdit(job)} data-tip="Edit">
+          {job.name}
+        </button>
         {script && <span className="job-kind">script</span>}
         <span className="job-runs num">{job.runs === 1 ? '1 run' : `${job.runs} runs`}</span>
-      </button>
+      </div>
+      {showThread && (
+        <button type="button" className="job-thread" onClick={() => navigate(`/t/${job.thread}`)} data-tip="Open the thread">
+          <CalendarClock size={11} />
+          {job.chat_title ? `${job.chat_title} › ` : ''}
+          {job.thread_title || 'untitled'}
+        </button>
+      )}
       <div className="job-when">
         <span className="job-schedule ellipsis" data-tip={job.schedule}>
           {job.schedule_text}
@@ -129,12 +142,6 @@ export function JobCard({ job, onEdit, showThread }: { job: Job; onEdit: (job: J
       )}
       <div className="job-foot">
         <span className="job-last num" data-tip={job.last_run ?? undefined}>
-          {showThread && (
-            <span className="job-where">
-              <CalendarClock size={11} /> {job.thread_title || 'untitled'}
-              {job.chat_title ? ` · ${job.chat_title}` : ''}
-            </span>
-          )}
           {last}
         </span>
         <span className="job-run">

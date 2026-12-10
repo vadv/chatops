@@ -64,7 +64,7 @@ it('takes a script, tries it without scheduling, then schedules it as one', asyn
   fireEvent.click(screen.getByRole('button', { name: 'Use script' }));
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Editor' })).not.toBeInTheDocument());
   expect(screen.getByText(/-- Watch/)).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Edit in editor' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Open editor' })).toBeInTheDocument();
   // A test run: shown, and nothing scheduled.
   fireEvent.click(screen.getByRole('button', { name: 'Test run' }));
   await screen.findByText(/Test run — it ran to the end/);
