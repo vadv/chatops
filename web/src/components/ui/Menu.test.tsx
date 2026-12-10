@@ -2,7 +2,8 @@
 // closes on an outside click, on Escape and after a choice.
 
 import { fireEvent, render, screen } from '@testing-library/react';
-import { expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mockMedia } from '../../test/media';
 import { Menu } from './Menu';
 
 function openMenu() {
@@ -78,4 +79,63 @@ it('stays open across clicks when it holds an editor, not a list of commands', (
   openMenu();
   fireEvent.click(screen.getByRole('textbox', { name: 'Field' }));
   expect(document.querySelector('.menu-pop')).toBeTruthy();
+});
+
+// §10.3: on the compact axis the same menu comes up as a sheet.
+describe('a menu on a phone', () => {
+  const phone = (yes: boolean) => {
+    window.matchMedia = mockMedia((q) => yes && q.includes('max-width: 700px')) as unknown as typeof window.matchMedia;
+  };
+
+  afterEach(() => phone(false));
+
+  it('is a sheet with a handle, and does not place itself against the trigger', () => {
+    phone(true);
+    render(
+      <Menu label="Actions">
+        <button type="button">One</button>
+      </Menu>,
+    );
+    openMenu();
+    const panel = document.querySelector<HTMLElement>('.menu-pop')!;
+    expect(panel.classList.contains('sheet')).toBe(true);
+    expect(panel.querySelector('.sheet-handle')).not.toBeNull();
+    // No inline position: the sheet is the bottom edge, and a `left` left over from a wide screen
+    // would pull it sideways.
+    expect(panel.style.left).toBe('');
+    expect(panel.style.top).toBe('');
+  });
+
+  it('closes on a swipe down, and stays on a shorter drag', () => {
+    phone(true);
+    render(
+      <Menu label="Actions">
+        <button type="button">One</button>
+      </Menu>,
+    );
+    openMenu();
+    const panel = document.querySelector<HTMLElement>('.menu-pop')!;
+    fireEvent.touchStart(panel, { touches: [{ clientY: 600 }] });
+    fireEvent.touchMove(panel, { touches: [{ clientY: 660 }] });
+    expect(panel.style.transform).toContain('60px');
+    fireEvent.touchEnd(panel, { changedTouches: [{ clientY: 660 }] });
+    expect(document.querySelector('.menu-pop')).not.toBeNull();
+
+    fireEvent.touchStart(panel, { touches: [{ clientY: 300 }] });
+    fireEvent.touchEnd(panel, { changedTouches: [{ clientY: 420 }] });
+    expect(document.querySelector('.menu-pop')).toBeNull();
+  });
+
+  it('is a panel with a place on a wide screen', () => {
+    phone(false);
+    render(
+      <Menu label="Actions">
+        <button type="button">One</button>
+      </Menu>,
+    );
+    openMenu();
+    const panel = document.querySelector<HTMLElement>('.menu-pop')!;
+    expect(panel.classList.contains('sheet')).toBe(false);
+    expect(panel.querySelector('.sheet-handle')).toBeNull();
+  });
 });

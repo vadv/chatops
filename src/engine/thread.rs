@@ -21,10 +21,8 @@ const SNAPSHOT_BLOCKS: usize = 60;
 
 /// Why the running turn was asked to stop.
 ///
-/// Carried with the cancellation instead of guessed afterwards. Reading the front
-/// of the queue to work out what happened could not tell an interrupt from a Stop
-/// pressed a second before it, and the transcript recorded "Stopped by user." for
-/// both — a sentence that was, in one of those cases, not true.
+/// Recorded at cancel time: the queue front cannot tell an interrupt from a Stop pressed
+/// a moment earlier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StopReason {
     /// The operator pressed Stop.
@@ -48,7 +46,7 @@ pub(crate) struct Inner {
     /// Immutable tool-artifact projection manifest for this thread.
     pub artifacts: crate::artifacts::Manifest,
     /// The model's view, one entry per renderable block, in wire order. Append-only;
-    /// `context::build` only reads it. See `docs/wire-log.md`.
+    /// `context::build` only reads it.
     pub wire: Vec<crate::wire::WireEntry>,
     /// Set when a completion path failed to sync. Every operation on this handle refuses
     /// until it is evicted at the end of the failing turn.
@@ -56,6 +54,10 @@ pub(crate) struct Inner {
     /// `compact_context` asked for a fold. The turn performs it at its next step boundary —
     /// see `request_compaction` — so a notice never lands between an assistant and its results.
     pub compact_requested: bool,
+    /// The head frozen for the running turn on a continuation-cache provider (`volatile_tail=false`):
+    /// stable prompt + volatile + clock, joined once at the turn's start so no changing turn trails the
+    /// conversation. `None` on a prefix-cache provider, and before the turn freezes it.
+    pub(super) frozen_head: Option<String>,
 }
 
 /// A resident thread: its transcript, the queue of undelivered messages and the

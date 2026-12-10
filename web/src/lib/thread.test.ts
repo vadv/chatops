@@ -2,9 +2,13 @@
 // matters most: a part must exist from its `part_start`, or every delta is dropped and
 // nothing streams until the block ends.
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { openStream } from './sse';
 import { ThreadStore, pendingQuestionCall, resultsByCall } from './thread';
 import type { AssistantBlock, Block, ToolBlock } from './types';
+
+// No socket in a test: what the stream would say is said by hand through the handlers it saved.
+vi.mock('./sse', () => ({ openStream: vi.fn(() => () => {}) }));
 
 const TS = '2026-12-01T10:00:00.000Z';
 const envelope = (type: string, data: object) => ({ n: 1, type, ...data });
@@ -129,5 +133,18 @@ describe('the thread stream', () => {
     const pending = { id: 'q2', question: 'Continue?', choices: [], expires: TS };
     expect(pendingQuestionCall(blocks, pending)).toBe('call_current');
     expect(pendingQuestionCall(blocks, null)).toBeUndefined();
+  });
+
+  it('asks again after the service gave a reason and stopped', () => {
+    const stream = vi.mocked(openStream);
+    stream.mockImplementation(() => () => {});
+    const store = new ThreadStore('t1');
+    const stop = store.subscribe(() => {});
+    stream.mock.calls[0][1].onFail?.('thread t1: transcript header has no nonce', true);
+    expect(store.getSnapshot().connection).toBe('failed');
+    store.retry();
+    expect(store.getSnapshot()).toMatchObject({ connection: 'connecting', error: null });
+    expect(stream).toHaveBeenCalledTimes(2);
+    stop();
   });
 });

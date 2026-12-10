@@ -1,14 +1,8 @@
 //! Where the models come from: one encrypted file, one entry per model server.
 //!
-//! Everything about models — endpoints, keys, windows, sampling — lives in a single file,
-//! `<data>/providers.age`, and the file is armored ciphertext from first byte to last. There is
-//! no plaintext form and no reader for one: a config that can be half-secret is a config where
-//! somebody has to keep remembering which of nine fields may be written in the open, and that
-//! bookkeeping is where credentials leak from.
-//!
-//! The consequence is that the admin UI is the only sane way in. Hand-editing a file you cannot
-//! read is not editing, so the checks below are strict and refuse rather than clamp: a silently
-//! corrected number looks like the operator's own choice.
+//! Endpoints, keys, windows and sampling all live in `<data>/providers.age`, armored
+//! ciphertext from first byte to last — there is no plaintext form and no reader for one.
+//! The admin UI is the way in, so the checks below refuse a bad value rather than clamp it.
 
 use crate::config::Secret;
 use crate::error::AppError;
@@ -29,6 +23,10 @@ pub const REPLY_HEADROOM: usize = 256;
 
 fn default_temperature() -> f32 {
     0.6
+}
+
+pub(crate) fn default_true() -> bool {
+    true
 }
 
 /// One model server, addressed concretely: an OpenAI-compatible endpoint, one model on it, and
@@ -56,6 +54,12 @@ pub struct Provider {
     /// This model has eyes: attached images go to it rather than to the web vision service.
     #[serde(default)]
     pub images: bool,
+    /// Send the volatile tail and the clock as trailing system turns: right for a server that
+    /// caches an arbitrary token prefix (cloud, llama.cpp, vLLM). `false` folds them into a head
+    /// frozen for the turn instead, for a server that caches by continuation (basalt), where a
+    /// changing trailing turn breaks the reuse of everything before it.
+    #[serde(default = "default_true")]
+    pub volatile_tail: bool,
     /// The built-in demo provider: no endpoint, no key, no model name needed. Tests and a
     /// machine with nothing configured use it, and it cannot collide with a real URL.
     #[serde(default)]
@@ -140,6 +144,7 @@ impl Provider {
             "temperature": crate::config::round2(self.temperature),
             "extra_body": self.extra_body,
             "images": self.images,
+            "volatile_tail": self.volatile_tail,
             "mock": self.mock,
             "key_hint": self.key_hint(),
         })
@@ -196,9 +201,7 @@ impl ProviderConfig {
     }
 
     /// Which provider answers a thread: exactly the one its `ThreadMeta.provider` names.
-    /// No default, no fallback. A name that is gone is an error the operator fixes; asking
-    /// a different server on their behalf is how a thread ends up answering from somewhere
-    /// nobody chose.
+    /// No default and no fallback: a name that is gone is an error the operator fixes.
     pub fn resolve(&self, wanted: &str) -> Resolved {
         if let Some(provider) = self.find(wanted) {
             return Resolved::Found {
@@ -210,7 +213,8 @@ impl ProviderConfig {
                 "No provider is configured. Add one under Admin → Model before running a turn."
                     .to_string()
             } else {
-                "This thread has no provider chosen. Pick one for it in the composer.".to_string()
+                "This thread has no provider chosen. Pick one for it under the composer."
+                    .to_string()
             });
         }
         Resolved::Unresolved(format!(
@@ -276,9 +280,8 @@ impl ProviderStore {
     }
 
     /// The saved config. No file is a fresh install and yields an empty config; a file that
-    /// exists and cannot be opened is an error, never an empty config. Starting empty over an
-    /// unreadable file would let the next save overwrite the only copy that can still be
-    /// recovered.
+    /// exists and cannot be opened is an error, never an empty config: a save over it would
+    /// overwrite the only copy that can still be recovered.
     pub async fn load(&self) -> Result<ProviderConfig, AppError> {
         let raw = match tokio::fs::read_to_string(&self.path).await {
             Ok(raw) => raw,
@@ -381,6 +384,7 @@ mod tests {
             temperature: 0.6,
             extra_body: BTreeMap::new(),
             images: true,
+            volatile_tail: true,
             mock: false,
         }
     }

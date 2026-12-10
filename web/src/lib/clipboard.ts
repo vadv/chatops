@@ -1,6 +1,5 @@
-// Copy to the clipboard. The async API is only in a secure context: on plain
-// http outside localhost every Copy button would throw (see docs/mobile-roadmap.md),
-// so the old way is the fallback that keeps them working.
+// Copy to the clipboard. The async API is only in a secure context: on plain http outside
+// localhost every Copy button would throw, so the old way is the fallback that keeps them working.
 
 export async function copyText(text: string): Promise<void> {
   // The async API is only in a secure context: outside localhost it is simply absent.

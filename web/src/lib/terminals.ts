@@ -19,6 +19,8 @@ export interface DockState {
   height: number;
   active: string | null;
   shells: ShellInfo[];
+  /** The container whose logs are in front, instead of a shell. Null: a shell is. */
+  logs: string | null;
 }
 
 const HEIGHT = 'chat.termHeight';
@@ -31,6 +33,7 @@ let state: DockState = {
   height: clampHeight(Number(localStorage.getItem(HEIGHT)) || 320),
   active: null,
   shells: [],
+  logs: null,
 };
 const listeners = new Set<() => void>();
 const emit = () => {
@@ -130,7 +133,18 @@ export function dockHeight(px: number) {
 }
 
 export function activate(id: string) {
-  set({ active: id });
+  set({ active: id, logs: null });
+}
+
+/** Put a container's logs in front of the shells: what a container row in the rail asks for. */
+export function showLogs(chat: string, name: string) {
+  if (state.chat !== chat) state = { ...state, chat };
+  set({ open: true, collapsed: false, full: false, logs: name });
+}
+
+/** Back to the shells from the logs. */
+export function hideLogs() {
+  set({ logs: null });
 }
 
 /** The list as the service has it now. */

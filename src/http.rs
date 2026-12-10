@@ -2,10 +2,8 @@
 //! an alert manager, posts to a webhook — with `http.request` and `http.json` in the
 //! sandbox; this is the road underneath.
 //!
-//! What a script may call is what has a scheme and a host: the networks of the owner's
-//! own machines included, since that is where an alert manager usually is. What it may
-//! not do is wait forever or swallow the internet: a request has its time, an answer its
-//! size.
+//! Anything with a scheme and a host is reachable, the owner's own networks included. Every
+//! request has a timeout and every answer a size limit.
 
 use std::{sync::OnceLock, time::Duration};
 

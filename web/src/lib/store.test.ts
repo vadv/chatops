@@ -55,7 +55,14 @@ it('without a push subscription, an explicit question becomes the toast', async 
 });
 
 it('a thread is seen up to its last event, never back, and forgotten once deleted', () => {
-  store.state = { ...store.state, seen: {}, threads: { t1: { id: 't1', chat: 'c1', title: 'T', status: 'idle' } as ThreadMeta } };
+  store.state = {
+    ...store.state,
+    seen: {},
+    threads: {
+      t1: { id: 't1', chat: 'c1', title: 'T', status: 'idle' } as ThreadMeta,
+      t2: { id: 't2', chat: 'c1', title: 'U', status: 'idle' } as ThreadMeta,
+    },
+  };
   store.markSeen('t1', 12);
   expect(store.state.seen.t1).toBe(12);
   expect(localStorage.getItem('chat.seen')).toBe('{"t1":12}');
@@ -64,6 +71,10 @@ it('a thread is seen up to its last event, never back, and forgotten once delete
   store.apply({ type: 'thread_deleted', data: { id: 't1' } } as never);
   expect(store.state.seen.t1).toBeUndefined();
   expect(localStorage.getItem('chat.seen')).toBe('{}');
+  // The event changed two things and has to write both: `setSeen` writes only `seen`, and a
+  // thread left in `state.threads` stays on every panel that lists them until the next full read.
+  expect(store.state.threads.t1).toBeUndefined();
+  expect(store.state.threads.t2?.id).toBe('t2');
 });
 
 it('a stream still down keeps the moment it first dropped', () => {

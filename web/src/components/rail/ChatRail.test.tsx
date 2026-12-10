@@ -1,0 +1,143 @@
+// The rail's view of a chat: what it lists, and what it does not fetch until the chat is open.
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { api } from '../../lib/api';
+import type { ChatMeta, Container, Job, ShellInfo, ThreadMeta } from '../../lib/types';
+import { ChatRail } from './ChatRail';
+
+vi.mock('../../lib/api', () => ({
+  api: { containers: vi.fn(), shells: vi.fn(), secrets: vi.fn(), workspace: vi.fn() },
+  messageOf: (e: unknown) => String(e),
+}));
+
+const chat: ChatMeta = { id: 'c1', title: 'Test chat', prompt: 'p1', mode: 'plan', categories: [], created: '', updated: '' };
+
+const thread = (id: string, status: ThreadMeta['status'], title: string): ThreadMeta => ({
+  id,
+  chat: 'c1',
+  title,
+  status,
+  provider: '',
+  phase: null,
+  created: new Date(Date.now() - 60_000).toISOString(),
+  updated: new Date(Date.now() - 60_000).toISOString(),
+  digest_upto: 0,
+  last_error: null,
+  waiting_for_user: null,
+  queue: [],
+  blocks: 0,
+  last_seq: 0,
+});
+
+const container: Container = {
+  name: 'shell-test',
+  id: 'abc123',
+  image: 'alpine',
+  state: 'running',
+  status: 'Up 2 days',
+  role: 'workspace',
+  command: null,
+  ports: [5432],
+  secrets: [],
+  workspace: true,
+  internet: false,
+  thread: null,
+  exit_code: null,
+};
+
+const shell: ShellInfo = { id: 's-1', name: 'shell-test', created: new Date(Date.now() - 300_000).toISOString(), exited: false };
+
+const job: Job = {
+  id: 'j1',
+  thread: 't1',
+  chat: 'c1',
+  name: 'nightly-check',
+  schedule: '0 3 * * *',
+  schedule_text: 'every day at 03:00',
+  enabled: true,
+  if_busy: 'skip',
+  created: '',
+  updated: '',
+  next_run: new Date(Date.now() + 12 * 60_000).toISOString(),
+  last_run: null,
+  last_status: null,
+  runs: 0,
+  prompt: 'check',
+  thread_title: '',
+  chat_title: 'Test chat',
+  kind: 'message',
+  last_output: null,
+  failures: 0,
+  state: null,
+};
+
+function state(over: Record<string, unknown> = {}) {
+  return {
+    chats: [chat],
+    threads: Object.fromEntries([thread('t1', 'idle', 'first'), thread('t2', 'closed', 'second')].map((t) => [t.id, t])),
+    prompts: [{ id: 'p1', title: 'Ops engineer', description: '', body: '' }],
+    jobs: { j1: job },
+    seen: {},
+    containersVersion: { c1: 1 },
+    secretsVersion: { c1: 1 },
+    memoryVersion: { c1: 1 },
+    ...over,
+  } as never;
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  vi.mocked(api.containers).mockResolvedValue({ containers: [container], engine: 'up' } as never);
+  vi.mocked(api.shells).mockResolvedValue({ shells: [shell] } as never);
+  vi.mocked(api.secrets).mockResolvedValue({ secrets: [], shared: null, key: {} } as never);
+  vi.mocked(api.workspace).mockResolvedValue({
+    entries: [{ path: 'memory/a.md', dir: false, link: false, size: 10 }],
+    exists: true,
+  } as never);
+});
+afterEach(cleanup);
+
+describe('the chat rail', () => {
+  it('lists what the chat owns, each with its own count', async () => {
+    render(<ChatRail chat={chat} state={state()} threads={[thread('t1', 'idle', 'first'), thread('t2', 'closed', 'second')]} />);
+    const labels = [...document.querySelectorAll('.rail-block-label')].map((e) => e.textContent);
+    expect(labels).toEqual(['Threads', 'Containers', 'Shells', 'Schedule', 'Files', 'Secrets']);
+    await waitFor(() => expect(screen.getByText('Ops engineer')).toBeTruthy());
+  });
+
+  it('says what a container is doing and shows the port it publishes', async () => {
+    render(<ChatRail chat={chat} state={state()} threads={[]} />);
+    await waitFor(() => expect(screen.getByText('shell-test')).toBeTruthy());
+    const row = screen.getByText('shell-test').closest('.rail-item');
+    expect(row?.textContent).toContain('Up 2 days');
+    expect(row?.textContent).toContain(':5432');
+  });
+
+  it('counts down to the next run of a scheduled thing', async () => {
+    render(<ChatRail chat={chat} state={state()} threads={[]} />);
+    await waitFor(() => expect(screen.getByText('nightly-check').closest('.rail-item')?.textContent).toMatch(/in \d+m/));
+  });
+
+  it('keeps closed threads behind one line instead of listing them', async () => {
+    render(<ChatRail chat={chat} state={state()} threads={[thread('t1', 'idle', 'first'), thread('t2', 'closed', 'second')]} />);
+    expect(screen.getByRole('button', { name: /1 closed/ })).toBeTruthy();
+    expect(screen.queryByText('second')).toBeNull();
+  });
+
+  it('fetches the chat once, and again when the service says it changed', async () => {
+    const s = state();
+    const { rerender } = render(<ChatRail chat={chat} state={s} threads={[]} />);
+    await waitFor(() => expect(api.containers).toHaveBeenCalledTimes(1));
+    rerender(<ChatRail chat={chat} state={state({ containersVersion: { c1: 2 } })} threads={[]} />);
+    await waitFor(() => expect(api.containers).toHaveBeenCalledTimes(2));
+  });
+
+  it('asks for the chat once, not on a timer', async () => {
+    render(<ChatRail chat={chat} state={state()} threads={[]} />);
+    await waitFor(() => expect(api.workspace).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(api.containers).toHaveBeenCalledTimes(1);
+    expect(api.shells).toHaveBeenCalledTimes(1);
+    expect(api.secrets).toHaveBeenCalledTimes(1);
+  });
+});

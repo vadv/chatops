@@ -1,7 +1,6 @@
 //! Shells that live in the service, not in the page: a TTY exec in a container, kept
-//! alive while nobody is looking at it, with what it said so far. A page attaches to a
-//! shell, gets the backlog and then the live output, and detaching closes nothing: the
-//! shell is there on the next visit, and what it printed with it.
+//! alive while nobody is looking at it, with what it said so far. A page attaches, gets the
+//! backlog and then the live output; detaching closes nothing.
 
 use std::{
     collections::{HashMap, VecDeque},

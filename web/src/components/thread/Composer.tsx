@@ -1,15 +1,15 @@
 // Message input. Enter sends, Shift+Enter breaks the line, Esc stops the running turn.
 // Drafts survive navigation: one per thread, for as long as the tab lives.
 
-import { ArrowUp, CalendarClock, ChevronDown, Check, Paperclip, Square, StepForward, X, Zap } from 'lucide-react';
+import { ArrowUp, CalendarClock, Paperclip, Square, StepForward, X, Zap } from 'lucide-react';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { api, messageOf } from '../../lib/api';
 import type { Delivery } from '../../lib/types';
-import { cx } from '../../lib/cx';
 import { useStoreState } from '../../lib/store';
 import { toast } from '../../lib/toasts';
-import { IconButton, Menu, Spinner } from '../ui';
-import { ContextBreakdown, ContextRing, useContextReport } from './ContextInfo';
+import { IconButton, Spinner } from '../ui';
+import { useContextReport } from './ContextInfo';
+import { modelState, StatusLine } from './StatusLine';
 import { openNewInjection } from '../injections/Injections';
 
 const drafts = new Map<string, string>();
@@ -73,7 +73,6 @@ export function Composer({
   promptId,
   provider,
   contextStamp,
-  onPromptChange,
   onProviderChange,
   canSchedule,
   onSent,
@@ -83,11 +82,10 @@ export function Composer({
   disabled: boolean;
   /** The chat of the thread: images go into its attachments/ before the message. */
   chat?: string;
-  /** The chat's system prompt: shown here, and switched here too. */
+  /** The chat's system prompt, by id. The status line names it and the chat's settings change it. */
   promptId?: string;
   /** Changes with the transcript: the context readout reads its numbers again. */
   contextStamp?: number;
-  onPromptChange?: (id: string) => void;
   /** The named server this thread asks, or nothing to follow the service. */
   provider?: string | null;
   onProviderChange?: (name: string | null) => void;
@@ -115,7 +113,7 @@ export function Composer({
 
   const providers = state.providers?.providers ?? [];
   const chosen = providers.find((p) => p.name === providerChoice);
-  const report = useContextReport(thread, running, contextStamp);
+  const report = useContextReport(thread, running, contextStamp, provider);
   // The config's preselected server: the value the new-thread form starts with. It answers no
   // thread; it is named here only so the image hint has something to say when this thread's own
   // server has gone and the real one is unknown.
@@ -124,7 +122,9 @@ export function Composer({
   // its own, otherwise the service's fallback. Saying "DeepSeek" when the server itself has
   // eyes would send the operator looking at the wrong bill.
   const eyes = chosen ?? fallback;
-  const prompts = state.prompts;
+  const names = providers.map((p) => p.name);
+  const model = modelState(providerChoice, names, state.providers?.default ?? '');
+  const canSend = model.kind !== 'none';
 
   useEffect(() => {
     ref.current?.focus();
@@ -287,150 +287,59 @@ export function Composer({
           }}
         />
         <div className="composer-bar">
-          <div className="composer-left">
-            {chat && (
-              <IconButton
-                size="s"
-                label="Attach images — or paste, or drop them here"
-                icon={<Paperclip size={14} />}
-                onClick={() => fileInput.current?.click()}
-              />
-            )}
-          </div>
-          <div className="composer-right">
-            {contextStamp !== undefined && (
-              <Menu
-                label="Context, agent and model"
-                align="right"
-                drop="up"
-                keepOpen
-                panelClassName="setup-pop"
-                summary={
-                  <span className="composer-chip opens" data-tip="Context, agent and model">
-                    <ContextRing report={report} />
-                  </span>
-                }
-              >
-                <ContextBreakdown report={report} thread={thread} />
-                {promptId && onPromptChange && (
-                  <>
-                    <div className="menu-title">Agent</div>
-                    {prompts.map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        className={cx('menu-item', p.id === promptId && 'current')}
-                        onClick={() => onPromptChange(p.id)}
-                      >
-                        <span className="opt-mark">{p.id === promptId && <Check size={12} />}</span>
-                        <span className="opt-text">
-                          <span className="opt-title">{p.title}</span>
-                          {p.description && <span className="opt-desc">{p.description}</span>}
-                        </span>
-                      </button>
-                    ))}
-                  </>
-                )}
-                {onProviderChange && providers.length > 0 && (
-                  <>
-                    <div className="menu-title">Model</div>
-                    {!chosen && (
-                      <div className="menu-title">
-                        {provider
-                          ? `${provider} is gone — choose a server below`
-                          : 'choose a server below — this thread refuses until it has one'}
-                      </div>
-                    )}
-                    {providers.map((p) => (
-                      <button
-                        key={p.name}
-                        type="button"
-                        className={cx('menu-item', p.name === providerChoice && 'current')}
-                        onClick={() => pick(p.name, onProviderChange, providerChoice, setProviderChoice)}
-                      >
-                        <span className="opt-mark">{p.name === providerChoice && <Check size={12} />}</span>
-                        <span className="opt-text">
-                          <span className="opt-title">{p.name}</span>
-                          <span className="opt-sub mono">
-                            {p.model}
-                            {p.key_hint ? ` · key ${p.key_hint}` : ' · no key'}
-                          </span>
-                        </span>
-                      </button>
-                    ))}
-                  </>
-                )}
-              </Menu>
-            )}
-            {canSchedule && text.trim() && (
-              <IconButton
-                size="s"
-                label="Schedule this message instead of sending it now"
-                icon={<CalendarClock size={14} />}
-                onClick={() => openNewInjection(text)}
-              />
-            )}
-            <span className="composer-hints">
-              <kbd>↵</kbd> send
-              <kbd>⇧↵</kbd> line
-              {running && (
-                <>
-                  <kbd>esc</kbd> stop
-                </>
-              )}
-            </span>
-            {running && (text.trim() || attached.length > 0) && (
-              <Menu
-                label="When to deliver it"
-                align="right"
-                drop="up"
-                panelClassName="opt-pop"
-                summary={
-                  <span className="composer-chip opens" data-tip="When this message enters">
-                    {DELIVERY_ICON[delivery]}
-                    <span>{DELIVERY.find(([id]) => id === delivery)?.[1]}</span>
-                    <ChevronDown size={11} className="chev" />
-                  </span>
-                }
-              >
-                <div className="menu-note">This message enters:</div>
-                {DELIVERY.map(([id, title, desc]) => (
-                  <button key={id} type="button" className={cx('menu-item', delivery === id && 'current')} onClick={() => setDelivery(id)}>
-                    <span className="opt-mark">{delivery === id && <Check size={12} />}</span>
-                    <span className="opt-text">
-                      <span className="opt-title">{title}</span>
-                      <span className="opt-desc">{desc}</span>
-                    </span>
-                  </button>
-                ))}
-              </Menu>
-            )}
-            {running && (
-              <button
-                type="button"
-                className="send stop"
-                data-tip="Stop (Esc)"
-                aria-label="Stop"
-                onClick={() => api.stop(thread).catch((err) => toast(messageOf(err), 'error'))}
-              >
-                <Square size={13} fill="currentColor" />
-              </button>
-            )}
-            {(!running || text.trim() || attached.length > 0) && (
-              <button
-                type="button"
-                className="send"
-                data-tip={running ? `Send — ${DELIVERY.find(([id]) => id === delivery)?.[1]}` : 'Send (Enter)'}
-                aria-label="Send"
-                disabled={disabled || uploading > 0 || (!text.trim() && attached.length === 0)}
-                onClick={() => void send()}
-              >
-                <ArrowUp size={17} strokeWidth={2.4} />
-              </button>
-            )}
-          </div>
+          {chat && (
+            <IconButton
+              size="s"
+              label="Attach images — or paste, or drop them here"
+              icon={<Paperclip size={14} />}
+              onClick={() => fileInput.current?.click()}
+            />
+          )}
+          {canSchedule && text.trim() && (
+            <IconButton
+              size="s"
+              label="Schedule this message instead of sending it now"
+              icon={<CalendarClock size={14} />}
+              onClick={() => openNewInjection(text)}
+            />
+          )}
+          {running && (
+            <button
+              type="button"
+              className="send stop"
+              data-tip="Stop (Esc)"
+              aria-label="Stop"
+              onClick={() => api.stop(thread).catch((err) => toast(messageOf(err), 'error'))}
+            >
+              <Square size={13} fill="currentColor" />
+            </button>
+          )}
+          {(!running || text.trim() || attached.length > 0) && (
+            <button
+              type="button"
+              className="send"
+              data-tip={running ? `Send — ${DELIVERY.find(([id]) => id === delivery)?.[1]}` : 'Send (Enter)'}
+              aria-label="Send"
+              disabled={!canSend || disabled || uploading > 0 || (!text.trim() && attached.length === 0)}
+              onClick={() => void send()}
+            >
+              <ArrowUp size={17} strokeWidth={2.4} />
+            </button>
+          )}
         </div>
       </div>
+      <StatusLine
+        model={model}
+        providers={providers}
+        choice={providerChoice}
+        onPick={(name) => onProviderChange && pick(name, onProviderChange, providerChoice, setProviderChoice)}
+        report={report}
+        thread={thread}
+        agent={promptId}
+        chat={chat}
+        running={running}
+        delivery={{ value: delivery, set: setDelivery, options: DELIVERY, icons: DELIVERY_ICON }}
+      />
     </div>
   );
 }

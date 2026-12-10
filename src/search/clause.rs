@@ -10,9 +10,8 @@ pub(super) struct Clause {
 }
 
 /// The pipeline for one formulation: AND, then OR, then a fuzzy pass — the first stage
-/// with hits — clause by clause, so the answer can say which of them found a passage.
-/// OR over many words matches on any stray one: from three clauses on, a passage has to
-/// satisfy at least two. A word ending in `*` is a prefix at every stage.
+/// With hits — clause by clause, so the answer can say which of them found a passage. From three
+/// clauses on a passage must satisfy at least two; a word ending in `*` is a prefix everywhere.
 pub(super) fn stage(
     searcher: &Searcher,
     index: &Index,
@@ -146,11 +145,9 @@ fn fields_of(f: &Fields) -> [(Field, Score); 3] {
     [(f.title, 3.0), (f.headings, 2.0), (f.body, 1.0)]
 }
 
-/// A stem as a clause of plain term queries over the three fields: every term the fuzzy
-/// automaton accepts — `distance` 0 for a prefix, 1 for a typo — with a title counting
-/// three times and a heading twice. Not a `FuzzyTermQuery`: it gives the snippet
-/// generator no terms, and a hit comes back without a passage. A typo is looked for
-/// only in a stem long enough to tell one from another word; a short word is itself.
+/// A stem as plain term queries over the three fields, every term the fuzzy automaton accepts
+/// (`distance` 0 a prefix, 1 a typo), a title counting three times and a heading twice. Not a
+/// `FuzzyTermQuery`: that gives the snippet generator no terms and a hit comes back empty.
 fn term_clause(searcher: &Searcher, f: &Fields, stem: &str, distance: u8) -> Box<dyn Query> {
     let typo = distance == 1 && stem.chars().count() >= FUZZY_MIN_CHARS;
     let mut parts: Vec<Box<dyn Query>> = Vec::new();

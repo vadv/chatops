@@ -54,6 +54,15 @@ const FORBIDDEN = {
   FORBID_ATTR: ['style'],
 };
 
+/**
+ * One block of code, highlighted, for a place that is not a message: a call's `script`, its
+ * `code`. Same highlighter and the same escape as the message path, so the two cannot drift.
+ */
+export function codeHtml(text: string, language: string): string {
+  const known = language && hljs.getLanguage(language) ? language : '';
+  return known ? hljs.highlight(text, { language: known, ignoreIllegals: true }).value : escapeHtml(text);
+}
+
 const cache = new Map<string, string>();
 const CACHE_LIMIT = 300;
 

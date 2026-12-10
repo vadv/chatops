@@ -4,9 +4,7 @@ use super::*;
 
 /// Everything waiting, in the order it arrived, for a step boundary.
 ///
-/// Draining by delivery mode used to reorder the conversation: a message typed
-/// later could be taken ahead of one typed earlier, so the transcript order was
-/// not the order the operator typed. One rule now — arrival order.
+/// One rule — arrival order. Draining by delivery mode used to reorder the conversation.
 pub fn take_pending(h: &ThreadHandle) -> Vec<Queued> {
     let mut inner = h.lock();
     let items: Vec<Queued> = inner.queue.drain(..).collect();
@@ -18,9 +16,8 @@ pub fn take_pending(h: &ThreadHandle) -> Vec<Queued> {
 
 pub async fn deliver(app: &App, h: &ThreadHandle, items: Vec<Queued>) -> Result<(), AppError> {
     // The drained queue is written only after the messages reached the transcript, and every
-    // block carries the id it came from. A death in between therefore replays nothing and
-    // loses nothing: on reload the delivered ids are already in the transcript and the rest
-    // of the queue is still there. Persisting first lost accepted prompts silently.
+    // so a death in between replays nothing and loses nothing: on reload the delivered ids are
+    // in the transcript and the rest of the queue is still there. Persisting first lost prompts.
     for q in items {
         let mut block = Block::user(h.next_seq(), q.ts, q.text);
         block.attrs.insert("queued_id".into(), json!(q.id));
@@ -42,13 +39,12 @@ pub async fn deliver(app: &App, h: &ThreadHandle, items: Vec<Queued>) -> Result<
     Ok(())
 }
 
-/// The one completion path. Writes transcript blocks, then their wire entries, then one
-/// sync — transcript first, wire second — and only then publishes to memory. A wire entry
-/// may name a block that is already on disk (an assistant sealed earlier whose entry is
-/// produced with its tool results); `new_blocks` are the ones written now.
+/// The one completion path. Writes transcript blocks, then their wire entries — that order — then
+/// one sync, then publishes to memory. `new_blocks` are the blocks written now; a wire entry may
+/// still name one already on disk.
 ///
-/// On any error the handle is poisoned: nothing further is written through it, no model
-/// call is built from it, and the turn that failed evicts it when it cleans up.
+/// On any error the handle is poisoned: nothing more is written through it and no model call is
+/// built from it.
 pub async fn commit(
     h: &ThreadHandle,
     new_blocks: &[Block],

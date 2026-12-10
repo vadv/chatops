@@ -33,6 +33,20 @@ export function setFontSize(px: number) {
   localStorage.setItem(FONT, String(Math.min(Math.max(px, 9), 24)));
 }
 
+/**
+ * The page's mono stack, as a font name rather than as a variable.
+ *
+ * xterm builds `ctx.font` from this string — `${size}px ${fontFamily}` — and `var(--mono)` is not
+ * a font shorthand. CSSOM ignores an invalid `font` in silence, so the context went on measuring
+ * in `10px sans-serif`, which is proportional, while the glyphs were drawn in mono: cells measured
+ * at the wrong width, the cursor landed mid-character, and `fit()` counted columns wrong. The
+ * token is resolved here for the same reason `XTerminalTheme` resolves the colors.
+ */
+function monoStack(): string {
+  const stack = getComputedStyle(document.documentElement).getPropertyValue('--mono').trim();
+  return stack || 'monospace';
+}
+
 export function ShellTerminal({
   chat,
   shell,
@@ -181,7 +195,7 @@ function XTerminal() {
   return new XTerm({
     cursorBlink: true,
     fontSize: fontSize(),
-    fontFamily: 'var(--mono)',
+    fontFamily: monoStack(),
     lineHeight: 1.35,
     scrollback: 10_000,
     allowProposedApi: true,

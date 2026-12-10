@@ -1,10 +1,7 @@
 //! The model's view of one transcript block, rendered once.
 //!
-//! Every function here is a function of the block it is given and the manifest it is
-//! given, and of nothing else — not of the blocks after it, not of the budget, not of
-//! which turn is newest. That is what makes the wire log append-only: an entry is produced
-//! when its block completes, before any request that carries it, and is never produced
-//! again. See `docs/wire-log.md`.
+//! Every function here is a function of the block and the manifest, and of nothing else: an
+//! entry is produced when its block completes, before the request that carries it, never again.
 
 use crate::{
     artifacts::{self, Manifest},
@@ -127,9 +124,9 @@ fn render_call_dispatch(item: &artifacts::Item, seq: u64, thread: &str, args: &s
         1 => artifacts::render_call(item, seq, thread, args),
         other => {
             // A manifest written by another build — a newer deploy, or a rollback to an older
-            // binary. This runs on the load path, so panicking here would leave the thread
-            // unopenable; the call renders as its raw arguments, which is what a thread looked
-            // like before projections existed. Cost: one step's cache miss. Say it loudly.
+            // A manifest from another build. Panicking here would leave the thread unopenable on
+            // the load path, so the call renders as its raw arguments — what threads looked like
+            // before projections existed.
             tracing::error!(
                 seq,
                 thread,
@@ -462,7 +459,7 @@ pub struct EnsureReport {
 }
 
 /// An assistant with tool calls that is followed by a user message and no tool results.
-/// Only a pre-wire transcript can hold one; `ensure` refuses to migrate it.
+/// A turn that died between the call and its result leaves one; `ensure` reports it.
 #[derive(Debug)]
 pub struct Unpaired {
     pub assistant_seq: u64,
@@ -510,8 +507,8 @@ pub async fn read(path: &Path) -> io::Result<Option<(Vec<Line>, bool)>> {
 }
 
 /// Walk the transcript and find an assistant whose tool calls have no result before the
-/// next user message. This is the one state `ensure` refuses: it can only come from a
-/// crash before the wire log existed, and no append repairs it.
+/// next user message. It can only come from a turn that died between the call and its result,
+/// and from then on new blocks keep arriving, so no append can repair it.
 pub fn find_unpaired(blocks: &[Block]) -> Vec<Unpaired> {
     let mut found = Vec::new();
     let mut open: Option<(u64, Vec<String>)> = None;
@@ -552,25 +549,66 @@ pub fn find_unpaired(blocks: &[Block]) -> Vec<Unpaired> {
     found
 }
 
+/// The gap appending can still repair: an assistant whose calls are not all answered, sitting
+/// at the tail with nothing appended past it. Returns its position and the calls still missing —
+/// a crash may have written some results before dying.
+///
+/// `None` when the tail is paired, or when the gap is mid-log: a newer message already landed
+/// over it, and closing it would renumber every later `seq` (AGENTS.md rule 8). `ensure` reports
+/// that one instead.
+pub fn trailing_gap(blocks: &[Block]) -> Option<(usize, Vec<String>)> {
+    let at = blocks.iter().rposition(|b| !matches!(b.kind, Kind::Tool))?;
+    if blocks[at].kind != Kind::Assistant {
+        return None;
+    }
+    let answered: Vec<&str> = blocks[at + 1..]
+        .iter()
+        .filter_map(|t| t.call.as_ref())
+        .map(|c| c.id.as_str())
+        .collect();
+    let missing: Vec<String> = blocks[at]
+        .tool_calls()
+        .iter()
+        .map(|(c, _)| c.id.clone())
+        .filter(|id| !answered.contains(&id.as_str()))
+        .collect();
+    (!missing.is_empty()).then_some((at, missing))
+}
+
+/// Whether the log already answers `u`: the assistant's entry is in the file, and every call it
+/// asked for has a tool result among the entries right after it. Then nothing has to be written
+/// for the lost results, and what the model was sent stays byte-identical.
+fn log_answers(log: &[Line], u: &Unpaired) -> bool {
+    let Some(i) = log.iter().position(|l| l.seq == u.assistant_seq) else {
+        return false;
+    };
+    let mut wanted: Vec<&str> = u.call_ids.iter().map(String::as_str).collect();
+    for l in &log[i + 1..] {
+        let Some(Msg::Tool { call_id, .. }) = parse_msg(&l.msg) else {
+            return wanted.is_empty();
+        };
+        if let Some(p) = wanted.iter().position(|w| *w == call_id) {
+            wanted.remove(p);
+        }
+    }
+    wanted.is_empty()
+}
 /// Bring the wire file in line with the transcript. Two things, in order:
 ///
-/// 1. A partial trailing line (a crash mid-write) is physically truncated to the end of
-///    the last complete line. Nothing else is touched.
-/// 2. When any line carries another `WIRE_VERSION`, the whole file is rendered anew, once,
-///    with fresh `w`s. This is the only rewrite.
+/// 1. A partial trailing line (a crash mid-write) is truncated to the end of the last complete
+///    line. Nothing else is touched.
+/// 2. When any line carries another `WIRE_VERSION`, the whole file is rendered anew, once, with
+///    fresh `w`s. This is the only rewrite.
 ///
-/// Every renderable block with no line then gets one, appended in block order, `w` continuing
-/// from the file's last.
+/// Every renderable block with no line then gets one, appended in block order.
 ///
-/// A wire line whose block is gone stays as it is: the chat may have deleted the block, the
-/// model has seen the entry, and neither is rewritten. `build` sends it until a fold covers
-/// its seq; dropping one entry of a pair would break pairing.
+/// A wire line whose block is gone stays: the model has seen the entry, and dropping one entry
+/// of a pair would break pairing. `build` sends it until a fold covers its seq.
 ///
-/// An assistant with tool calls and no result before the next message refuses the load: it can
-/// only come from a transcript that predates the wire log, and no append can place its entries
-/// where they belong without breaking the pairing rule.
+/// An assistant with calls and no result is reported, not repaired: the log may already answer
+/// them, and if it does not, the only prompt left is one the provider rejects.
 ///
-/// Idempotent: a second run over an up-to-date file writes nothing.
+/// Idempotent: a second run writes nothing.
 pub async fn ensure<F>(
     path: &Path,
     blocks: &[Block],
@@ -588,14 +626,22 @@ where
         ..EnsureReport::default()
     };
 
-    // A transcript from before the wire log may hold an assistant whose tool results were lost
-    // to a cancel or a crash. Its entries would have to be placed after the assistant they
-    // answer, which no append can do and no rewrite may pretend to: the load fails instead.
-    if let Some(u) = find_unpaired(blocks).first() {
-        return Err(EnsureError::Unpaired {
-            assistant_seq: u.assistant_seq,
-            call_ids: u.call_ids.clone(),
-        });
+    // An assistant whose calls have no result makes the provider reject the prompt. The log may
+    // still answer them from before the crash — then the file is left byte-identical, reported only.
+    // Every gap is checked: one answered gap says nothing about another.
+    for u in find_unpaired(blocks) {
+        if !log_answers(&existing, &u) {
+            return Err(EnsureError::Unpaired {
+                assistant_seq: u.assistant_seq,
+                call_ids: u.call_ids.clone(),
+            });
+        }
+        tracing::error!(
+            file = %path.display(),
+            block = u.assistant_seq,
+            calls = %u.call_ids.join(","),
+            "wire log: an assistant's tool calls have no result in the transcript; the log already answers them and is left exactly as it is"
+        );
     }
 
     // Render every block once; `None` blocks have no line.
@@ -672,8 +718,8 @@ where
 
     // Suffix repair: append what is missing, in block order. Orphans are left alone.
     //
-    // Dropping such a line here would answer the model one turn short and shift every entry after
-    // it. `read` already refuses a line that is not JSON; this is the role-and-shape half of that.
+    // An orphan is left alone: dropping it would answer the model one turn short and shift every
+    // entry after it.
     let mut entries: Vec<WireEntry> = Vec::with_capacity(existing.len());
     for l in &existing {
         let Some(m) = parse_msg(&l.msg) else {
@@ -745,7 +791,8 @@ async fn truncate_partial_tail(path: &Path) -> io::Result<()> {
 #[derive(Debug)]
 pub enum EnsureError {
     Io(String),
-    /// A pre-wire transcript holds an assistant whose tool calls have no result.
+    /// The transcript holds an assistant whose tool calls have no result, and the log does not
+    /// answer them.
     Unpaired {
         assistant_seq: u64,
         call_ids: Vec<String>,
@@ -760,8 +807,9 @@ impl std::fmt::Display for EnsureError {
                 call_ids,
             } => write!(
                 f,
-                "block #{assistant_seq}: an assistant with tool calls ({}) has no result before \
-                 the next message; this transcript predates the wire log and cannot be migrated",
+                "block #{assistant_seq}: an assistant with tool calls ({}) has no result in the \
+                 transcript and the wire log does not answer them; the thread cannot be loaded \
+                 without sending a prompt the provider rejects",
                 call_ids.join(", ")
             ),
         }
@@ -933,6 +981,81 @@ mod ensure_tests {
         assert!(m.contains("c1"), "{m}");
         // Nothing was written: the refusal comes before the first write.
         assert!(!p.exists());
+    }
+
+    /// The production shape: a repair answered a lost result out of the transcript tail, so the
+    /// entry answering it carries a tail `seq` mid-file. The log answers the call, so the load
+    /// goes on and writes nothing.
+    #[tokio::test]
+    async fn a_lost_result_the_log_already_answers_loads_and_writes_nothing() {
+        let (_d, p) = tmp().await;
+        let blocks = vec![user(1), assistant(2, &[("c1", "{}")]), user(3)];
+        let line = |w: u64, seq: u64, msg: serde_json::Value| {
+            serde_json::to_string(&json!({ "w": w, "seq": seq, "v": WIRE_VERSION, "msg": msg }))
+                .unwrap()
+        };
+        std::fs::write(
+            &p,
+            format!(
+                "{}\n{}\n{}\n{}\n",
+                line(1, 1, json!({"role": "user", "content": "u1"})),
+                line(
+                    2,
+                    2,
+                    json!({"role": "assistant", "content": "", "tool_calls": [
+                        {"id": "c1", "function": {"name": "t", "arguments": "{}"}}
+                    ]})
+                ),
+                line(
+                    3,
+                    90,
+                    json!({"role": "tool", "tool_call_id": "c1", "content": "r"})
+                ),
+                line(4, 3, json!({"role": "user", "content": "u3"})),
+            ),
+        )
+        .unwrap();
+        let before = std::fs::read_to_string(&p).unwrap();
+        let (entries, report) = ensure(&p, &blocks, render).await.unwrap();
+        assert_eq!(report.appended, 0);
+        assert_eq!(report.migrated, None);
+        assert_eq!(
+            entries.iter().map(|e| e.w).collect::<Vec<_>>(),
+            [1, 2, 3, 4]
+        );
+        // Byte-identical: no entry appended, no line rewritten.
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), before);
+    }
+
+    /// Entries past the gap, but nothing answers the call. Emitting the transcript as it is would
+    /// be a prompt the provider rejects, so the load still refuses.
+    #[tokio::test]
+    async fn a_lost_result_the_log_does_not_answer_still_refuses() {
+        let (_d, p) = tmp().await;
+        let blocks = vec![user(1), assistant(2, &[("c1", "{}")]), user(3)];
+        let line = |w: u64, seq: u64, msg: serde_json::Value| {
+            serde_json::to_string(&json!({ "w": w, "seq": seq, "v": WIRE_VERSION, "msg": msg }))
+                .unwrap()
+        };
+        std::fs::write(
+            &p,
+            format!(
+                "{}\n{}\n{}\n",
+                line(1, 1, json!({"role": "user", "content": "u1"})),
+                line(
+                    2,
+                    2,
+                    json!({"role": "assistant", "content": "", "tool_calls": [
+                        {"id": "c1", "function": {"name": "t", "arguments": "{}"}}
+                    ]})
+                ),
+                line(3, 3, json!({"role": "user", "content": "u3"})),
+            ),
+        )
+        .unwrap();
+        let e = ensure(&p, &blocks, render).await.unwrap_err();
+        assert!(e.to_string().contains("block #2"), "{e}");
+        assert!(!e.to_string().contains("cannot be migrated"), "{e}");
     }
 
     #[tokio::test]

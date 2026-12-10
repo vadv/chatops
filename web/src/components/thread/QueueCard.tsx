@@ -7,19 +7,9 @@ import { Collapsible, IconButton } from '../ui';
 /**
  * What is waiting to be said, in the order it will be said.
  *
- * It borrows two things from the rest of this app rather than inventing a widget. State
- * is a bar inset into the left edge, the way a tool card says running / ok / fail — no
- * extra column, no layout shift. And the rows are the operator's own words, so they wear
- * the operator's own blue, faintly, the way a sent message does; a queued one is the same
- * object not yet lit.
- *
- * The panel has no frame of its own. It sits on the composer's own gradient, so the two
- * read as one device: what is waiting, and what you are typing.
- *
- * The shape of the list — a count, a fold, a height cap, actions that appear when you get
- * near them — is borrowed from ZCode's queue panel (a fork of vercel/ai-elements). Its
- * hover-only actions are `opacity: 0`, which leaves a keyboard user able to focus a button
- * they cannot see; ours stay visible while focused.
+ * State is a bar inset into the left edge, as on a tool card, and rows wear the operator's own
+ * blue. Hover-only actions would leave a keyboard user focusing a button they cannot see, so
+ * they stay visible while focused.
  */
 export function QueueCard({
   queue,

@@ -3,6 +3,7 @@
 // run past the bottom of the window.
 
 import { Ellipsis } from 'lucide-react';
+import { useAxis } from '../../lib/axes';
 import { cx } from '../../lib/cx';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -38,6 +39,10 @@ export function Menu({
   const [style, setStyle] = useState<{ left: number; top: number; up: boolean }>({ left: 0, top: 0, up: false });
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
+  const sheetRef = useRef<HTMLDivElement>(null);
+  // §10.3: on a phone a menu is a sheet from the bottom, not a panel placed against a trigger.
+  // The items land under the thumb instead of wherever the trigger happened to be.
+  const sheet = useAxis('compact');
 
   const close = useCallback(() => {
     setOpen(false);
@@ -71,8 +76,10 @@ export function Menu({
   }, [align, drop]);
 
   useLayoutEffect(() => {
-    if (open) place();
-  }, [open, place]);
+    // A sheet carries its own place; the trigger's coordinates mean nothing there. Flipping the
+    // axis while the menu is open re-runs this, so a phone turned sideways gets placed again.
+    if (open && !sheet) place();
+  }, [open, place, sheet]);
 
   // Content can arrive after the open (the context readout measures itself, a list
   // loads): the panel is re-anchored as its size changes, so a menu flipped up grows
@@ -107,7 +114,11 @@ export function Menu({
       window.removeEventListener('scroll', place, true);
       window.removeEventListener('resize', place);
     };
-  }, [open, close, place]);
+  }, [open, close, place, sheet]);
+
+  // A swipe down dismisses the sheet. Nothing else needs watching: the handle is drawn, and the
+  // backdrop takes a tap.
+  const drag = useRef<number | null>(null);
 
   return (
     <div className={cx('menu', align === 'left' ? 'menu-left' : 'menu-right', style.up && 'menu-up')}>
@@ -129,16 +140,46 @@ export function Menu({
       >
         {summary ?? icon ?? <Ellipsis size={15} />}
       </button>
+      {open && sheet && createPortal(<div className="sheet-scrim" onClick={close} />, document.body)}
       {open &&
         createPortal(
           <div
-            ref={panel}
-            className={cx('menu-pop', panelClassName)}
-            style={{ left: style.left, top: style.top, visibility: placed ? undefined : 'hidden' }}
+            ref={sheet ? sheetRef : panel}
+            className={cx('menu-pop', panelClassName, sheet && 'sheet')}
+            style={sheet ? undefined : { left: style.left, top: style.top, visibility: placed ? undefined : 'hidden' }}
+            onTouchStart={
+              sheet
+                ? (ev) => {
+                    drag.current = ev.touches[0].clientY;
+                  }
+                : undefined
+            }
+            onTouchMove={
+              sheet
+                ? (ev) => {
+                    const from = drag.current;
+                    if (from === null) return;
+                    const el = sheetRef.current;
+                    if (el) el.style.transform = `translateY(${Math.max(0, ev.touches[0].clientY - from)}px)`;
+                  }
+                : undefined
+            }
+            onTouchEnd={
+              sheet
+                ? (ev) => {
+                    const from = drag.current;
+                    drag.current = null;
+                    if (sheetRef.current) sheetRef.current.style.transform = '';
+                    // A third of the sheet, and only downwards: a tap that travels is not a swipe.
+                    if (from !== null && ev.changedTouches[0].clientY - from > 80) close();
+                  }
+                : undefined
+            }
             onClick={() => {
               if (!keepOpen) close();
             }}
           >
+            {sheet && <div className="sheet-handle" aria-hidden />}
             {children}
           </div>,
           document.body,

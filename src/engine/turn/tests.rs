@@ -1,10 +1,8 @@
 use super::*;
 use crate::engine::testkit::*;
 
-/// The wall clock must not sit in the system prompt. That block is the head of the
-/// cached prefix of every request: one changing second there and the model server
-/// re-reads the whole prompt — library text, chat note, memory index, digest — on every
-/// step of every turn, and the operator pays for the entire context each time.
+/// The system prompt is the head of every request's cached prefix: one changing second in it
+/// makes the server re-read the whole prompt on every step.
 #[tokio::test]
 async fn the_system_prompt_carries_no_clock() {
     let dir = tempfile::tempdir().unwrap();
@@ -233,11 +231,8 @@ async fn message_posted_during_a_turn_is_delivered_at_the_next_step_boundary() {
     assert!(h.queue().is_empty());
 }
 
-/// The invariant that was broken when the queue was drained by delivery mode: a
-/// message typed later could be taken ahead of one typed earlier, so the
-/// transcript order was not the order the operator typed. Nothing here mixes
-/// delivery classes any more, which is the point — this fails the moment anyone
-/// reintroduces a rule about *which* queued message goes first.
+/// Queued messages enter in arrival order whatever their delivery class. Fails the moment a
+/// rule about *which* message goes first comes back.
 #[tokio::test]
 async fn queued_messages_enter_the_transcript_in_the_order_they_were_sent() {
     let dir = tempfile::tempdir().unwrap();
@@ -517,10 +512,8 @@ async fn restart_seals_a_cut_block_and_resumes_undelivered_work() {
     assert!(disk.iter().all(|b| b.complete));
 }
 
-/// A crash between “the message reached the transcript” and “the drained queue was
-/// rewritten” must not ask the model the same thing twice: in an act chat a replay runs
-/// real commands again. Each block carries the queued id it came from, so recovery can
-/// tell a delivered message from one that never made it.
+/// A crash between "the message reached the transcript" and "the queue was rewritten" must not
+/// ask the model twice: each block carries the queued id it came from.
 #[tokio::test]
 async fn a_message_already_in_the_transcript_is_not_delivered_twice() {
     let dir = tempfile::tempdir().unwrap();
@@ -1598,10 +1591,38 @@ async fn a_fold_is_refused_while_the_thread_is_answering() {
     app.stop(&h);
 }
 
-/// The request follows what the digest says it covers. `digest_w` is only a mirror for the
-/// pages; while it was the window, a fold that died halfway (the model unreachable, the digest
-/// empty) left it behind, and every later step of that thread sent the summarised turns again —
-/// on the live service that was half of every prompt, until the next restart.
+/// A fold may not stop between an assistant and the results it asked for: the pair would be
+/// split and the next window would open on a tool result with no call in front of it. Only a
+/// transcript that lost a result can put a call right before a new question.
+#[test]
+fn a_fold_never_stops_between_an_assistant_and_the_results_it_lost() {
+    let ts = ids::now_rfc3339();
+    let mut asked = Block::assistant(2, &ts, "mock");
+    asked.parts.push(transcript::Part {
+        kind: transcript::PartKind::Tool,
+        text: "{}".into(),
+        call: Some(transcript::Call {
+            id: "c1".into(),
+            name: "t".into(),
+        }),
+        ms: None,
+    });
+    asked.complete = true;
+    let blocks = [
+        Block::user(1, &ts, "run it"),
+        asked,
+        Block::user(3, &ts, "status"),
+        Block::assistant(4, &ts, "mock"),
+        Block::user(5, &ts, "again"),
+    ];
+    // The boundary before seq 3 would fold seq 2 with no result behind it: passed over.
+    assert_eq!(fold_target(&blocks, 0, 2), None);
+    // The next one is sound and folds up to the last answer of the first turn.
+    assert_eq!(fold_target(&blocks, 0, 1), Some(4));
+}
+
+/// The request follows the digest, not `digest_w`, which is only a mirror for the pages: a fold
+/// that died halfway used to leave it behind and resend the summarised turns.
 #[tokio::test]
 async fn the_window_follows_the_digest_pointer_and_not_the_wire_mirror() {
     let dir = tempfile::tempdir().unwrap();
@@ -1668,10 +1689,8 @@ async fn the_window_follows_the_digest_pointer_and_not_the_wire_mirror() {
     );
 }
 
-/// A transcript from before the wire log can hold an assistant whose tool results were lost: the
-/// placeholder the repair used to write went to the transcript tail while the wire entry had to
-/// sit next to its assistant, so the two files disagreed and the pairing rule broke. The load
-/// now refuses instead, naming the block.
+/// A transcript from before the wire log can hold an assistant whose results were lost. The load
+/// refuses and names the block; a placeholder would put the two files out of step again.
 #[tokio::test]
 async fn a_legacy_transcript_with_an_unpaired_assistant_in_the_middle_does_not_open() {
     let dir = tempfile::tempdir().unwrap();
@@ -1736,10 +1755,94 @@ async fn a_legacy_transcript_with_an_unpaired_assistant_in_the_middle_does_not_o
     assert!(e.message.contains("block #2"), "{}", e.message);
 }
 
-/// A single turn can outgrow the window on its own — many retrieval pages, or a reasoning
-/// model's long thinking. Whole-turn folds cannot help; the fold then stops right before the
-/// turn's last step, so the earlier steps and their results go into the digest and the last step
-/// stays verbatim. One such fold per build: the next pass finds the same boundary and stops.
+/// The service died inside the commit writing a step's results: one is on disk, the second is
+/// not. `trailing_gap` finds the gap by shape, because the assistant is no longer the last block.
+#[tokio::test]
+async fn a_crash_between_two_tool_results_is_repaired_on_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests(dir.path()).await;
+    let chat = app
+        .store
+        .create_chat_with("Partial", "default", crate::store::MODE_ACT, vec![])
+        .await
+        .unwrap();
+    let meta = crate::store::ThreadMeta {
+        id: ids::ulid(),
+        chat: chat.id.clone(),
+        title: "Partial".into(),
+        status: IDLE.into(),
+        created: ids::now_rfc3339(),
+        updated: ids::now_rfc3339(),
+        digest_upto: 0,
+        digest_w: 0,
+        last_error: None,
+        waiting_for_user: None,
+        provider: "mock".into(),
+    };
+    let nonce = ids::nonce();
+    app.store.create_thread(&meta, &nonce).await.unwrap();
+
+    let ts = ids::now_rfc3339();
+    let call = |id: &str| transcript::Call {
+        id: id.into(),
+        name: "memory_list".into(),
+    };
+    let mut a = Block::assistant(2, &ts, "mock");
+    a.complete = true;
+    for id in ["c1", "c2"] {
+        a.parts.push(transcript::Part {
+            kind: transcript::PartKind::Tool,
+            text: "{}".into(),
+            call: Some(call(id)),
+            ms: None,
+        });
+    }
+    a.attrs.insert("stop".into(), json!("tool_calls"));
+    // The first result landed; the crash took the second.
+    let r1 = Block::tool(3, &ts, call("c1"));
+    {
+        let mut w = transcript::Writer::open(&app.store.thread_file(&chat.id, &meta.id), &nonce)
+            .await
+            .unwrap();
+        w.simple(&Block::user(1, &ts, "one"));
+        w.begin(&a);
+        for id in ["c1", "c2"] {
+            w.part_begin("call", Some(&json!({ "id": id, "name": "memory_list" })));
+            w.push("{}");
+            w.part_end("call", None);
+        }
+        w.end(Some(&json!({ "stop": "tool_calls" })));
+        w.simple(&r1);
+        w.sync().await.unwrap();
+    }
+
+    let h = app
+        .load_thread(&chat.id, &meta.id)
+        .await
+        .expect("the thread opened");
+    let blocks = h.inner.lock().unwrap().blocks.clone();
+    let placeholders: Vec<&Block> = blocks
+        .iter()
+        .filter(|b| b.kind == Kind::Tool)
+        .filter(|b| b.attrs.get("code").and_then(|v| v.as_str()) == Some("interrupted"))
+        .collect();
+    assert_eq!(
+        placeholders.len(),
+        1,
+        "exactly the missing call gets a placeholder"
+    );
+    assert_eq!(
+        placeholders[0].attrs.get("call").and_then(|v| v.as_str()),
+        Some("c2")
+    );
+    assert!(
+        crate::wire::find_unpaired(&blocks).is_empty(),
+        "the repaired transcript leaves no gap for `ensure` to report"
+    );
+}
+
+/// A single turn can outgrow the window on its own. Whole-turn folds cannot help, so the fold
+/// stops before the turn's last step: earlier steps go to the digest, the last stays verbatim.
 #[tokio::test]
 async fn a_turn_too_big_on_its_own_folds_its_earlier_steps() {
     let dir = tempfile::tempdir().unwrap();
@@ -1880,4 +1983,144 @@ async fn a_turn_too_big_on_its_own_folds_its_earlier_steps() {
     .await
     .expect("the second build returns")
     .unwrap();
+}
+
+/// The text of a system message, for asserting on the head (the `Role` helper lives in context's tests).
+fn sys_text(m: &Msg) -> &str {
+    match m {
+        Msg::System(s) => s,
+        _ => panic!("expected a system message"),
+    }
+}
+
+/// On a continuation-cache provider (basalt) the volatile tail and the clock fold into a head frozen
+/// for the turn, and no service turn trails the conversation: a memory write mid-turn does not move
+/// the head, and the prompt ends with the wire so the server reuses the growing prefix by continuation.
+#[tokio::test]
+async fn basalt_freezes_the_head_for_the_turn_and_trails_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests(dir.path()).await;
+    let chat = app
+        .store
+        .create_chat_with("Basalt", "default", crate::store::MODE_ACT, vec![])
+        .await
+        .unwrap();
+    let h = app.create_thread(&chat.id, None).await.unwrap();
+    let mut provider = app
+        .providers()
+        .await
+        .providers
+        .into_iter()
+        .find(|p| p.mock)
+        .expect("the mock provider");
+    provider.context_window = 262_144;
+    provider.max_output_tokens = 8_192;
+    provider.volatile_tail = false;
+    let model = app.model(&provider);
+
+    // Freeze the head as `turn_steps` does at the turn's start.
+    let (stable, _, volatile) = system_prompt(&app, &chat, &h.meta()).await;
+    let frozen = crate::context::frozen_head(&stable, &volatile, &ids::now_rfc3339());
+    h.lock().frozen_head = Some(frozen.clone());
+    {
+        let mut inner = h.lock();
+        inner.blocks = vec![Block::user(1, ids::now_rfc3339(), "hello")];
+        inner.wire = vec![crate::wire::WireEntry {
+            w: 1,
+            seq: 1,
+            msg: Msg::User("hello".into()),
+        }];
+    }
+
+    let built = build_context(&app, &h, model.as_ref(), &provider)
+        .await
+        .unwrap();
+    assert_eq!(
+        sys_text(&built.messages[0]),
+        frozen.as_str(),
+        "the head is the frozen one"
+    );
+    assert!(
+        built
+            .messages
+            .iter()
+            .skip(2)
+            .all(|m| !matches!(m, Msg::System(_))),
+        "a service turn trails the conversation"
+    );
+    assert!(matches!(built.messages.last().unwrap(), Msg::User(_)));
+
+    // A memory write mid-turn does not move the frozen head.
+    app.store
+        .write_memory(&chat.id, "hosts.md", "# Hosts\n\n- prod-1: 10.0.0.11\n")
+        .await
+        .unwrap();
+    let built2 = build_context(&app, &h, model.as_ref(), &provider)
+        .await
+        .unwrap();
+    assert_eq!(
+        sys_text(&built2.messages[0]),
+        frozen,
+        "a memory write moved the frozen head mid-turn"
+    );
+
+    // A new turn refreshes the head: the fresh memory index is in it.
+    let (stable2, _, volatile2) = system_prompt(&app, &chat, &h.meta()).await;
+    let frozen2 = crate::context::frozen_head(&stable2, &volatile2, &ids::now_rfc3339());
+    h.lock().frozen_head = Some(frozen2.clone());
+    let built3 = build_context(&app, &h, model.as_ref(), &provider)
+        .await
+        .unwrap();
+    assert_eq!(sys_text(&built3.messages[0]), frozen2.as_str());
+    assert!(
+        sys_text(&built3.messages[0]).contains("memory/hosts.md"),
+        "the refreshed head carries the new memory index"
+    );
+}
+
+/// Out of a turn (or before it freezes) a basalt build still produces a valid merged head with no
+/// trailing turns, rather than failing: the fallback merges the live parts.
+#[tokio::test]
+async fn basalt_build_falls_back_to_a_fresh_head_when_none_is_frozen() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::for_tests(dir.path()).await;
+    let chat = app
+        .store
+        .create_chat_with("Basalt", "default", crate::store::MODE_ACT, vec![])
+        .await
+        .unwrap();
+    let h = app.create_thread(&chat.id, None).await.unwrap();
+    let mut provider = app
+        .providers()
+        .await
+        .providers
+        .into_iter()
+        .find(|p| p.mock)
+        .expect("the mock provider");
+    provider.context_window = 262_144;
+    provider.max_output_tokens = 8_192;
+    provider.volatile_tail = false;
+    let model = app.model(&provider);
+    {
+        let mut inner = h.lock();
+        inner.blocks = vec![Block::user(1, ids::now_rfc3339(), "hello")];
+        inner.wire = vec![crate::wire::WireEntry {
+            w: 1,
+            seq: 1,
+            msg: Msg::User("hello".into()),
+        }];
+    }
+    assert!(h.lock().frozen_head.is_none());
+    let built = build_context(&app, &h, model.as_ref(), &provider)
+        .await
+        .unwrap();
+    assert!(sys_text(&built.messages[0]).contains("[service] Now:"));
+    assert!(
+        built
+            .messages
+            .iter()
+            .skip(2)
+            .all(|m| !matches!(m, Msg::System(_))),
+        "a service turn trails the conversation"
+    );
 }

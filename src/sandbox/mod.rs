@@ -1,11 +1,8 @@
-//! Code mode: the agent writes a Lua script, and every tool of the chat is a function in
-//! it. The research and the decisions are in `docs/embedded-language.md`.
+//! Code mode: the agent writes a Lua script, and every tool of the chat is a function in it.
 //!
-//! A script runs on a thread of its own, in a Lua state made for that one call and dropped
-//! with it, under limits a hook enforces — instructions, time, memory — plus limits of its
-//! own on tool calls and output. A tool called from the script goes the way every tool call
-//! goes, through the registry and the chat's policy, so the script reaches nothing the
-//! chat has not.
+//! A script runs on a thread of its own, in a Lua state made for that one call, under limits a
+//! hook enforces (instructions, time, memory) plus its own on tool calls and output. A tool from
+//! the script goes through the registry and the chat's policy, so it reaches nothing more.
 
 use self::api::install;
 use std::{
@@ -422,9 +419,8 @@ fn finish(run: &Run, returned: MultiValue, null: &Table) -> Result<String, Strin
 }
 
 /// A table as one thing or the other: a sequence of 1..n with nothing else, or an object
-/// of string keys, in the order of the alphabet — Lua keeps none that a reader could count
-/// on. An empty table is an object, unless it came from JSON as an array — or was made by
-/// `json.array`.
+/// of string keys, in alphabetical order — Lua keeps none a reader could count on. An empty table
+/// is an object unless it came from JSON as an array, or was made by `json.array`.
 /// An error of Lua as the model reads it: what and where, without the crate's prefixes.
 fn explain(error: &mlua::Error) -> String {
     match error {

@@ -495,7 +495,7 @@ pub struct Writer {
     wrote: bool,
     /// Tail of a content chunk that might turn out to be the start of a marker.
     pending: String,
-    /// The model's view, one JSON line per block, append-only. See `docs/wire-log.md`.
+    /// The model's view, one JSON line per block, append-only.
     wire_file: Option<tokio::fs::File>,
     wire_buf: String,
     /// The last `w` written: the next entry takes `wire_seq + 1`. Loaded from the file.

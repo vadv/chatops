@@ -7,9 +7,11 @@ import { copyText } from '../../lib/clipboard';
 // The icons here are module-level components looked up by name; the linter reads that
 // lookup as a component made during render.
 // oxlint-disable react/static-components
-import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, memo, useEffect, useRef, useState, type ReactNode } from 'react';
 import { cx } from '../../lib/cx';
-import { stopwatch } from '../../lib/format';
+import { codeHtml } from '../../lib/markdown';
+import { codeLang, exitOf, oneLine, subject as subjectOf, withoutExit } from '../../lib/tools';
+import { plural, stopwatch } from '../../lib/format';
 import { toast } from '../../lib/toasts';
 import { openDock } from '../../lib/terminals';
 import type { ToolBlock, ToolPart } from '../../lib/types';
@@ -24,21 +26,17 @@ const FAMILIES: Array<[RegExp, LucideIcon]> = [
 
 const toolIcon = (name: string) => FAMILIES.find(([pattern]) => pattern.test(name))?.[1] ?? Wrench;
 
-/** The one argument that says what the call is about. */
+/**
+ * The one line of the collapsed card. `lib/tools` reads the tool's own arguments; what is left
+ * when there is no readable argument is the raw text, and that is the case §17.6 exists for —
+ * a card that shows `{"` is showing the model's plumbing instead of the call.
+ */
 function subject(part: ToolPart): string {
-  const input = part.input;
-  if (part.name === 'wait_for_user' && input && typeof input === 'object') {
-    const value = (input as Record<string, unknown>).question;
-    if (typeof value === 'string' && value) return value;
-  }
-  if (input && typeof input === 'object') {
-    for (const key of ['path', 'query', 'thread_id', 'command', 'cmd', 'file']) {
-      const value = (input as Record<string, unknown>)[key];
-      if (typeof value === 'string' && value) return value;
-    }
-  }
-  const text = part.args.replace(/\s+/g, ' ').trim();
-  return text.length > 64 ? `${text.slice(0, 64)}…` : text;
+  const fromSchema = subjectOf(part.name, part.input);
+  if (fromSchema) return oneLine(fromSchema);
+  // No readable argument. The raw text is not it: `{"queries": …}` is the model's plumbing, and
+  // §17.6 measures exactly that. A call with nothing to say shows its name and nothing more.
+  return '';
 }
 
 const JSON_TOKEN = /("(?:[^"\\]|\\.)*")(\s*:)?|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|\b(true|false|null)\b/g;
@@ -105,15 +103,98 @@ function withLinks(text: string): ReactNode[] {
   return out;
 }
 
-function Section({ title, text, children, tone }: { title: string; text: string; children: ReactNode; tone?: string }) {
+/** How much of a block the card shows before it asks for the rest (§8.5). */
+const LINES = 12;
+
+/**
+ * A block of lines: a header naming what it is and how long it is, twelve of them, and the rest
+ * behind a link. A script is highlighted in its own language; anything else is text with links,
+ * because the operator pastes a URL out of a call's output at least as often as they read it.
+ */
+function Fold({ title, meta, lines, lang = '', tone }: { title: string; meta: string; lines: string[]; lang?: string; tone?: string }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? lines : lines.slice(0, LINES);
+  const rest = lines.length - shown.length;
+  const html = lang ? { dangerouslySetInnerHTML: { __html: codeHtml(shown.join('\n'), lang) } } : {};
   return (
-    <div>
-      <div className="tool-title">
-        <span>{title}</span>
-        {text && <IconButton size="s" label={`Copy ${title}`} icon={<Copy size={12} />} onClick={() => void copy(text)} />}
+    <div className="fold">
+      <div className="fold-head">
+        <span className="fold-title">{lang ? lang : title}</span>
+        <span className="fold-meta">{meta}</span>
       </div>
-      <pre className={cx('tool-pre', tone)}>{typeof children === 'string' ? withLinks(children) : children}</pre>
+      <pre className={cx('fold-pre', tone, lang && 'code')} {...html}>
+        {lang
+          ? undefined
+          : shown.map((line, i) => (
+              <Fragment key={i}>
+                {withLinks(line)}
+                {'\n'}
+              </Fragment>
+            ))}
+      </pre>
+      {rest > 0 && (
+        <button type="button" className="fold-more" onClick={() => setAll(true)}>
+          {rest} more
+        </button>
+      )}
     </div>
+  );
+}
+
+/**
+ * The arguments, read through the tool's own schema (§8.5): a script is a block of code, the rest
+ * is a table of `key  value`. The JSON is still there, behind «as it is» — it is what the model
+ * sent, and someone debugging a call needs the difference between what it sent and what we read.
+ */
+function Args({ name, input, raw }: { name: string; input: Record<string, unknown> | null; raw: string }) {
+  const [asIs, setAsIs] = useState(false);
+  const lang = codeLang(name);
+  const code = lang && input ? (input[lang === 'lua' ? 'code' : 'script'] ?? input.command) : undefined;
+  const script = typeof code === 'string' ? code : '';
+  if (asIs) {
+    return (
+      <div className="fold">
+        <div className="fold-head">
+          <span className="fold-title">input</span>
+          <button type="button" className="fold-more" onClick={() => setAsIs(false)}>
+            read it per tool
+          </button>
+        </div>
+        <pre className="fold-pre">{highlightJson(raw)}</pre>
+      </div>
+    );
+  }
+  if (!input) return <pre className="fold-pre">{raw || '(empty)'}</pre>;
+
+  const skip = new Set(['_artifact', '_bytes', '_path']);
+  const fields = Object.entries(input).filter(([key]) => !key.startsWith('_') && !skip.has(key));
+  const table = fields.filter(([key]) => !(lang && key === (lang === 'lua' ? 'code' : 'script')));
+  return (
+    <>
+      {script && <Fold title="input" meta={plural(script.split('\n').length, 'line')} lines={script.split('\n')} lang={lang} />}
+      {/* The table and the switch below it are one block, not two rows of the card's 12px grid:
+          «as it was sent» describes these rows, and a grid gap between them left it alone in a
+          band of empty card. */}
+      {(table.length > 0 || script) && (
+        <div className="args-block">
+          {table.length > 0 && (
+            <table className="args">
+              <tbody>
+                {table.map(([key, value]) => (
+                  <tr key={key}>
+                    <th>{key}</th>
+                    <td>{value === null || typeof value === 'object' ? JSON.stringify(value) : String(value)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          <button type="button" className="fold-more" onClick={() => setAsIs(true)}>
+            as it was sent
+          </button>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -151,11 +232,9 @@ export function ToolCard({
   waiting?: boolean;
 }) {
   // A running call has a result block that is not complete yet: the engine opens that block
-  // before the call runs, so it also carries the moment the call started. A call with no
-  // block at all was left behind by a process that died on it — the transcript kept the
-  // call and lost its result — and a block left incomplete with no turn in play is the same.
-  // Neither is waiting, and both used to spin forever: the elapsed time of a call with no
-  // result is always zero, so the stopwatch did not even move.
+  // before the call runs, so it also carries the moment the call started. A call with no block at
+  // all was left behind by a process that died on it, and an incomplete block with no turn in
+  // play is the same. Neither is waiting; both used to spin forever.
   const calling = streaming && turnRunning;
   const working = !!result && !result.complete && turnRunning;
   const live = calling || working;
@@ -194,10 +273,15 @@ export function ToolCard({
     part.name === 'wait_for_user' && part.input && typeof part.input === 'object'
       ? (part.input as { question?: string; choices?: { id: string; title: string }[] })
       : null;
-  const pretty = part.input && typeof part.input === 'object' ? JSON.stringify(part.input, null, 2) : null;
+  const argsObj = part.input && typeof part.input === 'object' ? (part.input as Record<string, unknown>) : null;
+  const pretty = argsObj ? JSON.stringify(argsObj, null, 2) : null;
   const input = calling || !pretty ? part.args : pretty;
   const state = live ? (calling ? 'streaming' : 'running') : interrupted ? 'interrupted' : failed ? 'fail' : 'ok';
   const elapsed = live && result ? now - Date.parse(result.ts) : 0;
+  // A command that exited nonzero is the one outcome the operator scans for, and the call itself
+  // always succeeded — the service returns its output either way. So the code is read out of it.
+  const exit = result?.complete && result.ok !== false ? exitOf(part.name, result.output) : null;
+  const output = result?.complete ? withoutExit(result.output) : (result?.output ?? '');
 
   return (
     <section className={cx('tool', state)} aria-busy={live}>
@@ -232,7 +316,9 @@ export function ToolCard({
             </>
           ) : (
             <>
-              <Check size={12} />
+              {exit === null && <Check size={12} />}
+              {exit !== null && exit !== 0 && <X size={12} />}
+              {exit !== null && <span className={exit === 0 ? undefined : 'bad'}>exit {exit}</span>}
               <span>{result?.ms ?? 0} ms</span>
             </>
           )}
@@ -254,15 +340,18 @@ export function ToolCard({
               )}
             </div>
           ) : (
-            <Section title="input" text={input}>
-              {pretty && !streaming ? highlightJson(input) : input || '(empty)'}
-            </Section>
+            <Args name={part.name} input={argsObj} raw={input} />
           )}
           {shell && (
             <div className="tool-actions">
-              <button type="button" className="btn btn-ghost btn-s" onClick={() => void openDock(shell.chat, shell.name, shell.text)}>
-                <Terminal size={13} /> Paste into a shell in <span className="mono">{shell.name}</span>
-              </button>
+              <IconButton
+                size="s"
+                label={`Paste into a shell in ${shell.name}`}
+                icon={<Terminal size={13} />}
+                onClick={() => void openDock(shell.chat, shell.name, shell.text)}
+              />
+              <IconButton size="s" label="Copy the command" icon={<Copy size={13} />} onClick={() => void copy(shell.text)} />
+              <IconButton size="s" label="Copy the output" icon={<Copy size={13} />} onClick={() => void copy(output)} />
             </div>
           )}
           {shown && (
@@ -280,9 +369,12 @@ export function ToolCard({
                 <span>{waiting ? 'waiting for your answer' : 'question recorded'}</span>
               </div>
             ) : (
-              <Section title="output" text={result.output} tone={failed ? 'error' : undefined}>
-                {result.output || '(empty)'}
-              </Section>
+              <Fold
+                title="stdout"
+                meta={result.complete ? plural(output.split('\n').filter(Boolean).length, 'line') : 'so far'}
+                lines={output ? output.split('\n') : ['(empty)']}
+                tone={failed ? 'error' : undefined}
+              />
             ))}
         </div>
       </Collapsible>

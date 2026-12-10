@@ -26,10 +26,8 @@ pub const WORKSPACE_CONTAINER: &str = "workspace";
 pub const MAX_EXEC_SECONDS: u64 = 600;
 
 /// A bare name is the chat's own image when `container_build` made one by that name
-/// (`tools` → `chat-…:tools`), and a public image otherwise (`alpine`, `redis`). Found
-/// live: `alpine` was taken for a tag of the chat's own and refused — "is not built" —
-/// though the model had asked for exactly what it meant. Anything with a registry, a
-/// slash, a tag or a digest is taken as it comes.
+/// (`tools` → `chat-…:tools`), and a public image otherwise (`alpine`, `redis`). Anything with a
+/// registry, a slash, a tag or a digest is taken as it comes.
 async fn resolve_image(engine: &Engine, chat: &str, image: &str) -> String {
     if image.contains(['/', ':', '@']) {
         return image.to_string();

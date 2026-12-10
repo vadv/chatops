@@ -71,6 +71,9 @@ pub struct ProviderPatch {
     /// This model looks at images itself.
     #[serde(default)]
     pub images: bool,
+    /// Trailing volatile tail + clock (prefix-cache servers). Off folds them into a per-turn head.
+    #[serde(default = "crate::providers::default_true")]
+    pub volatile_tail: bool,
     /// The built-in model that answers without a server.
     #[serde(default)]
     pub mock: bool,
@@ -87,10 +90,8 @@ pub struct ProvidersPatch {
 impl ProviderPatch {
     /// A form row becomes a provider, keeping whatever key belongs to its endpoint.
     ///
-    /// A key belongs to a server, not to a label. Renaming a row keeps its credential; editing
-    /// its URL does not, so a stored key never travels to a host the operator did not save it
-    /// for. The browser holds no key to send back, which makes this the only place one survives
-    /// an edit.
+    /// A key belongs to a server, not to a label: renaming a row keeps its credential, editing its
+    /// URL drops it. The browser never holds a key, so this is the only place one survives an edit.
     fn into_provider(self, stored: &ProviderConfig) -> Provider {
         let base_url = self.base_url.trim().to_string();
         Provider {
@@ -112,6 +113,7 @@ impl ProviderPatch {
             temperature: self.temperature.unwrap_or(1.0),
             extra_body: self.extra_body.unwrap_or_default(),
             images: self.images,
+            volatile_tail: self.volatile_tail,
             mock: self.mock,
         }
     }
@@ -177,6 +179,7 @@ mod tests {
             temperature: None,
             extra_body: None,
             images: false,
+            volatile_tail: true,
             mock: false,
         }
     }
@@ -192,6 +195,7 @@ mod tests {
             temperature: 1.0,
             extra_body: BTreeMap::new(),
             images: false,
+            volatile_tail: true,
             mock: false,
         }
     }

@@ -170,6 +170,16 @@ async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &Cancellation
         }
     };
     let model = app.model(&provider);
+    // A continuation-cache provider (basalt) reuses nothing past a changing trailing turn, so the
+    // volatile tail and the clock fold into a head frozen once for this turn instead of trailing
+    // every step. Frozen here, at the turn's start; `build_context` reads it on each step.
+    if !provider.volatile_tail
+        && let Ok(chat) = app.store.read_chat_meta(&h.chat_id).await
+    {
+        let (stable, _, volatile) = system_prompt(app, &chat, &h.meta()).await;
+        let head = context::frozen_head(&stable, &volatile, &ids::now_rfc3339());
+        h.lock().frozen_head = Some(head);
+    }
     let mut first = true;
     loop {
         if !first {
@@ -281,23 +291,32 @@ pub(super) async fn build_context(
             if inner.poisoned {
                 return Err("thread handle is poisoned; it reloads after this turn".into());
             }
+            // A continuation-cache provider gets the head frozen for the turn (volatile + clock
+            // already inside it) and trails nothing; a prefix-cache provider gets them last.
+            let (system, volatile, now) = if provider.volatile_tail {
+                (system, volatile, ids::now_rfc3339())
+            } else {
+                let head = inner.frozen_head.clone().unwrap_or_else(|| {
+                    context::frozen_head(&system, &volatile, &ids::now_rfc3339())
+                });
+                (head, String::new(), String::new())
+            };
             context::build(&context::Ctx {
                 system,
                 wire: &inner.wire,
                 digest_upto: inner.meta.digest_upto,
                 digest,
                 volatile,
+                now,
+                volatile_tail: provider.volatile_tail,
                 budget_tokens: provider.prompt_budget(),
-                now: ids::now_rfc3339(),
             })
         };
         if !built.over_budget {
             return Ok(built);
         }
         // Over budget: fold whole turns, oldest first, keeping the newest few verbatim.
-        // Each round re-reads the digest pointer and the log; `keep` widens when no
-        // fold is possible at the current width, down to folding everything before the
-        // newest turn. What is left is one fold inside that turn, before its last step.
+        // `keep` widens when no fold is possible at the current width.
         if keep == 0 {
             let before = h.meta().digest_upto;
             let Some(to) = newest_turn_target(&h.blocks()).filter(|to| *to > before) else {
@@ -353,10 +372,9 @@ pub(super) async fn build_context(
     }
 }
 
-/// Where a fold may stop inside the newest turn: right before its last assistant block, so the
-/// turn's earlier steps — their calls and results — go into the digest and the last step stays
-/// verbatim. `None` when the turn has fewer than two assistant blocks: nothing of it can be
-/// folded without folding its only step.
+/// Where a fold may stop inside the newest turn: right before its last assistant block, so its
+/// earlier steps go into the digest and the last step stays verbatim. `None` when the turn has
+/// fewer than two assistant blocks.
 fn newest_turn_target(blocks: &[Block]) -> Option<u64> {
     let last_user = blocks.iter().rposition(|b| b.kind == Kind::User)?;
     let last_assistant = blocks.iter().rposition(|b| b.kind == Kind::Assistant)?;
@@ -375,9 +393,9 @@ fn newest_turn_target(blocks: &[Block]) -> Option<u64> {
     blocks[..last_assistant].iter().map(|b| b.seq).max()
 }
 
-/// Where to fold up to: the block just before the `keep`-th newest turn starts. `None`
-/// when there are not that many turns after the digest. `keep = 0` folds everything up to
-/// the newest turn, which is never split.
+/// Where to fold up to: the block before the `keep`-th newest turn starts. `None` when there are
+/// not that many turns after the digest, or when the boundary would split a call from its
+/// results.
 fn fold_target(blocks: &[Block], digest_upto: u64, keep: usize) -> Option<u64> {
     let starts: Vec<u64> = blocks
         .iter()
@@ -392,11 +410,21 @@ fn fold_target(blocks: &[Block], digest_upto: u64, keep: usize) -> Option<u64> {
     } else {
         starts[starts.len() - keep]
     };
-    blocks
+    let to = blocks
         .iter()
         .filter(|b| b.seq < target)
         .map(|b| b.seq)
-        .max()
+        .max()?;
+    // A fold may not stop right after an assistant that asked for tools: the next window would
+    // open on a tool result with no call in front of it. Only a transcript that lost a result
+    // looks like this, and then the boundary is passed over.
+    let splits_a_pair = blocks
+        .iter()
+        .any(|b| b.seq == to && b.parts.iter().any(|p| p.kind == PartKind::Tool));
+    if splits_a_pair {
+        return None;
+    }
+    Some(to)
 }
 
 /// What the next prompt of a thread will hold, piece by piece: the readout under the
@@ -429,14 +457,24 @@ pub async fn context_report(app: &App, id: &str) -> Result<serde_json::Value, Ap
     let (built, reported) = {
         // The same view a turn would build, under the same lock.
         let inner = h.lock();
+        let (system, volatile, now) = if provider.volatile_tail {
+            (system, volatile, ids::now_rfc3339())
+        } else {
+            let head = inner
+                .frozen_head
+                .clone()
+                .unwrap_or_else(|| context::frozen_head(&system, &volatile, &ids::now_rfc3339()));
+            (head, String::new(), String::new())
+        };
         let built = context::build(&context::Ctx {
             system,
             wire: &inner.wire,
             digest_upto: inner.meta.digest_upto,
             digest: digest.clone(),
             volatile,
+            now,
+            volatile_tail: provider.volatile_tail,
             budget_tokens: provider.prompt_budget(),
-            now: ids::now_rfc3339(),
         });
         // The input count of the newest model call, as the model server reported it.
         let reported = inner.blocks.iter().rev().find_map(|b| {

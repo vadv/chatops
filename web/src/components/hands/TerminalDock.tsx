@@ -13,6 +13,7 @@ import {
   Minimize2,
   Plus,
   RotateCcw,
+  ScrollText,
   Search,
   Terminal as TerminalIcon,
   X,
@@ -28,6 +29,7 @@ import {
   closeShell,
   collapseDock,
   dockHeight,
+  hideLogs,
   expandDock,
   newShell,
   refreshShells,
@@ -38,7 +40,10 @@ import { toast } from '../../lib/toasts';
 import { useStoreState } from '../../lib/store';
 import type { Container } from '../../lib/types';
 import { IconButton, Menu } from '../ui';
+import { ContainerLogs } from './ContainerLogs';
 import { fontSize, setFontSize, ShellTerminal, type TerminalHandle } from './ShellTerminal';
+import { KeyRow } from './KeyRow';
+import { useAxis } from '../../lib/axes';
 
 export function TerminalDock({ chat, thread }: { chat: string; thread: string }) {
   const dock = useDock();
@@ -49,10 +54,16 @@ export function TerminalDock({ chat, thread }: { chat: string; thread: string })
   const [size, setSize] = useState(fontSize());
   const [running, setRunning] = useState<Container[] | null>(null);
   const [finding, setFinding] = useState(false);
+  const [paused, setPaused] = useState(false);
   const [query, setQuery] = useState('');
   const root = useRef<HTMLDivElement>(null);
   const mine = dock.chat === chat;
   const shown = dock.open && mine;
+  // §10.4: the key row is the compact axis, and a finger cannot send Ctrl- any other way.
+  const compact = useAxis('compact');
+  // On a phone the dock is full screen, whatever `full` says: the inline height a drag left behind
+  // would win over the stylesheet and leave 285px of terminal under an on-screen keyboard.
+  const full = dock.full || compact;
   // Collapsed, the dock is a strip with the shells' names: the way back is on it.
   const strip = dock.collapsed && mine && !dock.open;
   const report = (err: unknown) => toast(messageOf(err), 'error');
@@ -70,13 +81,13 @@ export function TerminalDock({ chat, thread }: { chat: string; thread: string })
 
   // Over the page: Esc leaves it, unless the shell has the keys.
   useEffect(() => {
-    if (!shown || !dock.full) return;
+    if (!shown || !full) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !(e.target instanceof HTMLElement && e.target.closest('.xterm'))) toggleFull();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [shown, dock.full]);
+  }, [shown, full]);
 
   if (strip) {
     const names = dock.shells.map((s) => s.name + (s.exited ? ' (exited)' : ''));
@@ -91,7 +102,7 @@ export function TerminalDock({ chat, thread }: { chat: string; thread: string })
     );
   }
   if (!shown) return null;
-  const shell = dock.shells.find((s) => s.id === dock.active) ?? null;
+  const shell = dock.logs ? null : (dock.shells.find((s) => s.id === dock.active) ?? null);
   const handle = () => (shell ? handles.current.get(shell.id) : undefined);
 
   const gripDown = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -170,16 +181,11 @@ export function TerminalDock({ chat, thread }: { chat: string; thread: string })
     }
   }
 
-  const empty = dock.shells.length === 0;
+  const empty = dock.shells.length === 0 && !dock.logs;
 
   return (
-    <div
-      ref={root}
-      className={cx('tdock', dock.full && 'full')}
-      style={dock.full ? undefined : { height: dock.height }}
-      aria-label="Terminals"
-    >
-      {!dock.full && <div className="tdock-grip" onPointerDown={gripDown} data-tip="Drag to resize" />}
+    <div ref={root} className={cx('tdock', full && 'full')} style={full ? undefined : { height: dock.height }} aria-label="Terminals">
+      {!full && <div className="tdock-grip" onPointerDown={gripDown} data-tip="Drag to resize" />}
       <div className="tdock-tabs">
         <TerminalIcon size={13} className="tdock-mark" />
         {dock.shells.map((s) => (
@@ -203,7 +209,7 @@ export function TerminalDock({ chat, thread }: { chat: string; thread: string })
         <Menu
           label="Open a shell in a container"
           align="left"
-          drop={dock.full ? 'down' : 'up'}
+          drop={full ? 'down' : 'up'}
           summary={
             <span className="icon-btn icon-btn-s" data-tip="New shell">
               <Plus size={14} />
@@ -221,6 +227,12 @@ export function TerminalDock({ chat, thread }: { chat: string; thread: string })
             ))
           )}
         </Menu>
+        {dock.logs && (
+          <span className="tdock-tab active" onClick={hideLogs}>
+            <ScrollText size={12} />
+            <span className="mono">{dock.logs}</span>
+          </span>
+        )}
         <span className="tdock-tabs-fill" />
         {/* A chevron, not the diagonal arrows: those belong to full screen alone. */}
         <IconButton
@@ -320,7 +332,7 @@ export function TerminalDock({ chat, thread }: { chat: string; thread: string })
               <Menu
                 label="More"
                 align="right"
-                drop={dock.full ? 'down' : 'up'}
+                drop={full ? 'down' : 'up'}
                 summary={
                   <span className="icon-btn icon-btn-s" data-tip="More">
                     <ChevronDown size={14} />
@@ -336,52 +348,80 @@ export function TerminalDock({ chat, thread }: { chat: string; thread: string })
               </Menu>
             </span>
           </>
+        ) : dock.logs ? (
+          /* The logs are the container's own output, not a shell's: the bar says which. */
+          <>
+            <span className="tdock-state">logs</span>
+            <span className="mono tdock-name">{dock.logs}</span>
+          </>
         ) : (
           <span className="tdock-state">no shell open</span>
         )}
         <span className="tdock-tools-end">
+          {dock.logs && (
+            <button type="button" className="tdock-logbtn" onClick={() => setPaused((was) => !was)}>
+              {paused ? 'Resume' : 'Pause'}
+            </button>
+          )}
           <IconButton
             size="s"
-            label={dock.full ? 'Back to the dock (Esc)' : 'Full screen'}
-            icon={dock.full ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+            label={full ? 'Back to the dock (Esc)' : 'Full screen'}
+            icon={full ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
             onClick={toggleFull}
           />
         </span>
       </div>
 
       <div className="tdock-body">
-        {empty && (
-          <div className="tdock-empty">
-            {(running ?? []).length === 0 ? (
-              <p>No container is running. It starts the first time the agent runs a command.</p>
-            ) : (
-              <>
-                <p>Open a shell in:</p>
-                {(running ?? []).map((c) => (
-                  <button key={c.id} type="button" className="btn btn-default btn-s" onClick={() => void newShell(chat, c.name)}>
-                    <TerminalIcon size={13} /> <span className="mono">{c.name}</span>
-                    {c.role === 'workspace' && <span className="badge">agent</span>}
-                  </button>
-                ))}
-              </>
+        {dock.logs ? (
+          <ContainerLogs chat={chat} name={dock.logs} paused={paused} />
+        ) : (
+          <>
+            {empty && (
+              <div className="tdock-empty">
+                {(running ?? []).length === 0 ? (
+                  <p>No container is running. It starts the first time the agent runs a command.</p>
+                ) : (
+                  <>
+                    <p>Open a shell in:</p>
+                    {(running ?? []).map((c) => (
+                      <button key={c.id} type="button" className="btn btn-default btn-s" onClick={() => void newShell(chat, c.name)}>
+                        <TerminalIcon size={13} /> <span className="mono">{c.name}</span>
+                        {c.role === 'workspace' && <span className="badge">agent</span>}
+                      </button>
+                    ))}
+                  </>
+                )}
+              </div>
             )}
-          </div>
+            {dock.shells.map((s) => (
+              <ShellTerminal
+                key={s.id}
+                chat={chat}
+                shell={s}
+                active={s.id === dock.active}
+                size={size}
+                onHandle={(id, h) => {
+                  if (h) handles.current.set(id, h);
+                  else handles.current.delete(id);
+                }}
+                onCwd={(id, cwd) => setCwds((all) => (all[id] === cwd ? all : { ...all, [id]: cwd }))}
+              />
+            ))}
+          </>
         )}
-        {dock.shells.map((s) => (
-          <ShellTerminal
-            key={s.id}
-            chat={chat}
-            shell={s}
-            active={s.id === dock.active}
-            size={size}
-            onHandle={(id, h) => {
-              if (h) handles.current.set(id, h);
-              else handles.current.delete(id);
-            }}
-            onCwd={(id, cwd) => setCwds((all) => (all[id] === cwd ? all : { ...all, [id]: cwd }))}
-          />
-        ))}
       </div>
+
+      {/* §10.4: the keys a phone's keyboard does not have, above it. A mouse has none of these to
+          reach for, so the row is the compact axis alone. */}
+      {compact && shell && !dock.logs && (
+        <KeyRow
+          onKey={(seq) => {
+            handle()?.term.input(seq);
+            handle()?.focus();
+          }}
+        />
+      )}
     </div>
   );
 }

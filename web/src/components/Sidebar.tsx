@@ -4,17 +4,13 @@
 import {
   Archive,
   ArchiveRestore,
-  CalendarClock,
-  Check,
   CircleHelp,
   ChevronRight,
-  Cpu,
-  Keyboard,
   MessageSquare,
   Pencil,
   Plus,
   Search,
-  Settings as SettingsIcon,
+  Settings2,
   Square,
   Trash2,
   Unlock,
@@ -31,8 +27,11 @@ import { threadSignal, type Seen } from '../lib/signals';
 import { threadsOf, useStoreState, type State } from '../lib/store';
 import type { ChatMeta, ThreadMeta } from '../lib/types';
 import { toast } from '../lib/toasts';
-import { FreshnessChip } from './FreshnessChip';
-import { Button, Equalizer, IconButton, InlineRename, Menu, RelTime, StatusDot, ThreadRing } from './ui';
+import { Attention } from './rail/Attention';
+import { ChatRail } from './rail/ChatRail';
+import { Foot } from './rail/Foot';
+import { useRailRequest, type RailSection } from '../lib/rail';
+import { Equalizer, IconButton, InlineRename, Menu, RelTime, StatusDot, ThreadRing } from './ui';
 import { palette } from './Palette';
 
 /** Pages that list threads without saying what was read show them as read. */
@@ -115,6 +114,7 @@ const ChatGroup = memo(function ChatGroup({
   open,
   active,
   activeThread,
+  wanted,
   onToggle,
 }: {
   chat: ChatMeta;
@@ -122,6 +122,8 @@ const ChatGroup = memo(function ChatGroup({
   open: boolean;
   active: boolean;
   activeThread?: string;
+  /** The section the rail was asked to show, when it was asked about this chat. */
+  wanted?: RailSection;
   onToggle: () => void;
 }) {
   const threads = useMemo(() => threadsOf(state, chat.id), [state, chat.id]);
@@ -168,6 +170,16 @@ const ChatGroup = memo(function ChatGroup({
             onClick={() => void startThread(chat.id)}
           />
         )}
+        {/* The chat's one settings sheet (§3): the agent it runs on, what it may do, its disk. */}
+        {!renaming && (
+          <IconButton
+            size="s"
+            className="row-set"
+            label={`Settings of ${chat.title || 'this chat'}`}
+            icon={<Settings2 size={13} />}
+            onClick={() => navigate(`/c/${chat.id}/settings`)}
+          />
+        )}
         {!renaming && (
           <Menu label="Chat actions">
             <button
@@ -189,17 +201,8 @@ const ChatGroup = memo(function ChatGroup({
           </Menu>
         )}
       </div>
-      {open && (
-        <div className="chat-threads">
-          {threads.length ? (
-            threads.map((t) => <ThreadRow key={t.id} thread={t} active={t.id === activeThread} seen={state.seen} />)
-          ) : (
-            <button type="button" className="chat-empty" onClick={() => navigate(`/c/${chat.id}`)}>
-              No threads yet
-            </button>
-          )}
-        </div>
-      )}
+      {/* The chat as a whole: its threads, what it runs, what it owns. */}
+      {open && <ChatRail chat={chat} state={state} threads={threads} activeThread={activeThread} forced={wanted} />}
     </section>
   );
 });
@@ -209,6 +212,7 @@ export function Sidebar({ onHelp }: { onHelp: () => void }) {
   const route = useRoute();
   const [query, setQuery] = useState('');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const asked = useRailRequest();
   const filterRef = useRef<HTMLInputElement>(null);
 
   const [page, id] = route.parts;
@@ -240,6 +244,13 @@ export function Sidebar({ onHelp }: { onHelp: () => void }) {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  // Something outside the column asked it to show one thing about one chat: unfold both.
+  useEffect(() => {
+    if (!asked) return;
+    setExpanded((e) => ({ ...e, [asked.chat]: true }));
+  }, [asked]);
+  const wanted = asked?.chat;
+
   // There is no service-wide server to switch to: each thread names its own, and the default
   // a new thread starts on is set on the Model page. The sidebar only says which that is.
   const providers = state.providers;
@@ -247,38 +258,20 @@ export function Sidebar({ onHelp }: { onHelp: () => void }) {
 
   return (
     <aside className="sidebar">
+      {/* One field, not two searches: typing narrows the list below, ⏎ or ⌘K opens the palette
+          with what is already typed. A new chat is the `+` by the chats heading. */}
       <div className="sidebar-top">
         <button type="button" className="brand" onClick={() => navigate('/')} data-tip="Home">
           <span className="brand-mark">◆</span>
           <span>chat</span>
         </button>
-        <div className="sidebar-tools">
-          <button type="button" className="jump-btn" onClick={palette.show} data-tip="Jump to… (⌘K)">
-            <Search size={13} />
-            <kbd>⌘K</kbd>
-          </button>
-          <button
-            type="button"
-            className="icon-btn icon-btn-m"
-            onClick={() => navigate('/admin')}
-            data-tip="Admin: prompts, model, keys"
-            aria-label="Admin"
-          >
-            <SettingsIcon size={15} />
-          </button>
-        </div>
-      </div>
-
-      <div className="sidebar-actions">
-        <Button variant="primary" className="wide" icon={<Plus size={15} />} onClick={() => void startChat(state.prompts[0]?.id)}>
-          New chat
-        </Button>
         <div className="filter">
           <Search size={13} />
           <input
             ref={filterRef}
             className="filter-input"
-            placeholder="Filter"
+            placeholder="Jump to…"
+            aria-label="Jump to a chat or a thread"
             spellCheck={false}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -287,22 +280,34 @@ export function Sidebar({ onHelp }: { onHelp: () => void }) {
                 setQuery('');
                 filterRef.current?.blur();
               }
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                palette.show(query);
+              }
             }}
           />
           {query ? (
-            <button type="button" className="filter-clear" onClick={() => setQuery('')} aria-label="Clear filter">
+            <button type="button" className="filter-clear" onClick={() => setQuery('')} aria-label="Clear">
               <X size={12} />
             </button>
           ) : (
-            <kbd>/</kbd>
+            <kbd>⌘K</kbd>
           )}
         </div>
       </div>
 
       <nav className="sidebar-list" aria-label="Chats">
+        <Attention state={state} />
         <section className="side-section" aria-label="Chats">
           <h3 className="side-heading">
             chats <span className="side-count">{state.chats.length}</span>
+            <IconButton
+              size="s"
+              className="side-add"
+              label="New chat"
+              icon={<Plus size={13} />}
+              onClick={() => void startChat(state.prompts[0]?.id)}
+            />
           </h3>
           {visible.map((chat) => (
             <ChatGroup
@@ -310,6 +315,7 @@ export function Sidebar({ onHelp }: { onHelp: () => void }) {
               chat={chat}
               state={state}
               open={expanded[chat.id] ?? (chat.id === activeChat || needsYou.has(chat.id))}
+              wanted={chat.id === wanted ? asked?.section : undefined}
               active={chat.id === activeChat && page === 'c'}
               activeThread={activeThread}
               onToggle={() => {
@@ -324,49 +330,7 @@ export function Sidebar({ onHelp }: { onHelp: () => void }) {
         </section>
       </nav>
 
-      <div className="sidebar-foot">
-        <button
-          type="button"
-          className={cx('foot-link', page === 'jobs' && 'active')}
-          data-tip="Scheduled injections"
-          onClick={() => navigate('/jobs')}
-        >
-          <CalendarClock size={15} />
-          <span className="num">{Object.keys(state.jobs).length}</span>
-        </button>
-        <Menu
-          label="Model provider"
-          align="left"
-          drop="up"
-          summary={
-            <span className={cx('provider', !fallback && 'offl')}>
-              <Cpu size={14} />
-              <span className="provider-model ellipsis">{fallback?.name ?? 'no provider'}</span>
-            </span>
-          }
-        >
-          <div className="menu-title">Model provider</div>
-          <div className="menu-note">What a new thread starts on.</div>
-          {(providers?.providers ?? []).map((p) => (
-            <div key={p.name} className={cx('menu-item', p.name === providers?.default && 'current')}>
-              <span className="opt-mark">{p.name === providers?.default && <Check size={12} />}</span>
-              <span className="opt-text">
-                <span className="opt-title">{p.name}</span>
-                <span className="opt-desc mono">{p.model}</span>
-              </span>
-            </div>
-          ))}
-          {(providers?.providers.length ?? 0) === 0 && <div className="menu-note">No providers yet — add one under Model…</div>}
-          <div className="menu-sep" />
-          <button type="button" className="menu-item" onClick={() => navigate('/admin/model')}>
-            <Cpu size={14} /> Model…
-          </button>
-          <button type="button" className="menu-item" onClick={onHelp}>
-            <Keyboard size={14} /> Keyboard shortcuts
-          </button>
-        </Menu>
-        <FreshnessChip />
-      </div>
+      <Foot state={state} provider={fallback?.name} onHelp={onHelp} />
     </aside>
   );
 }

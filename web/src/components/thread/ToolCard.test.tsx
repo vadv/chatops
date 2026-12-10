@@ -52,7 +52,7 @@ describe('ToolCard', () => {
     );
     fireEvent.click(screen.getByRole('button', { expanded: false }));
     const button = paste()!;
-    expect(button).toHaveTextContent('ubuntu');
+    expect(button).toHaveAttribute('aria-label', 'Paste into a shell in ubuntu');
     fireEvent.click(button);
     expect(openDock).toHaveBeenCalledWith('c1', 'ubuntu', 'ls -la');
   });
@@ -99,7 +99,7 @@ describe('ToolCard', () => {
       />,
     );
     fireEvent.click(screen.getByRole('button', { expanded: false }));
-    const link = container.querySelector('.tool-pre a')!;
+    const link = container.querySelector('.fold-pre a')!;
     expect(link).toHaveAttribute('href', 'https://doc.rust-lang.org/book');
     expect(link).toHaveAttribute('target', '_blank');
     expect(link).toHaveAttribute('rel', 'noopener noreferrer');
@@ -171,5 +171,74 @@ describe('ToolCard', () => {
     expect(screen.getByText('question recorded')).toBeInTheDocument();
     expect(screen.queryByText('answered')).toBeNull();
     expect(screen.queryByText('waiting for your answer')).toBeNull();
+  });
+  it('reads the exit code of a shell call out of its output, and keeps it out of the body', () => {
+    const { container } = render(
+      <ToolCard
+        part={call({ args: '{"script":"false"}', input: { name: 'w', script: 'false' } })}
+        streaming={false}
+        result={done({ output: 'exit code 7 · 1.1 s\nboom' })}
+      />,
+    );
+    // The call itself succeeded, so this is the only place a failed command can show.
+    expect(screen.getByText('exit 7')).toBeInTheDocument();
+    expect(screen.getByText('exit 7').closest('.tool-state')).not.toHaveTextContent('boom');
+    expect(container.textContent).not.toContain('exit code 7');
+  });
+
+  it('leaves a zero exit looking like the success it is', () => {
+    render(
+      <ToolCard
+        part={call({ args: '{}', input: { name: 'w', script: 'true' } })}
+        streaming={false}
+        result={done({ output: 'exit code 0 · 0.1 s\n' })}
+      />,
+    );
+    expect(screen.getByText('exit 0')).toBeInTheDocument();
+  });
+
+  it('shows a script as code in its own language, and the rest behind a link', () => {
+    const { container } = render(
+      <ToolCard
+        part={call({ args: '{}', input: { name: 'w', script: Array.from({ length: 20 }, (_, i) => `line ${i}`).join('\n') } })}
+        streaming={false}
+        result={done({ output: 'exit code 0 · 0.1 s' })}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    const pre = container.querySelector('.fold-pre.code')!;
+    expect(pre).toHaveTextContent('line 0');
+    expect(pre).not.toHaveTextContent('line 19');
+    // 20 lines, twelve shown.
+    expect(screen.getByRole('button', { name: '8 more' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '8 more' }));
+    expect(container.querySelector('.fold-pre.code')).toHaveTextContent('line 19');
+  });
+
+  it('reads the arguments per tool, and keeps the JSON behind a link', () => {
+    const { container } = render(
+      <ToolCard
+        part={call({ name: 'workspace_grep', args: '{"query":"TODO"}', input: { query: 'TODO', path: 'src' } })}
+        streaming={false}
+        result={done({ output: 'src/a.ts:1: TODO' })}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    expect(container.querySelector('.args')!.textContent).toBe('queryTODOpathsrc');
+    expect(container.textContent).not.toContain('{"query"');
+    fireEvent.click(screen.getByRole('button', { name: 'as it was sent' }));
+    expect(container.textContent).toContain('"query": "TODO"');
+  });
+
+  it('counts an output in lines, not in characters', () => {
+    render(
+      <ToolCard
+        part={call({ name: 'memory_read', args: '{}', input: { path: 'a.md' } })}
+        streaming={false}
+        result={done({ output: 'one line' })}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    expect(screen.getByText('1 line')).toBeInTheDocument();
   });
 });

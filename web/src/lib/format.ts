@@ -26,6 +26,16 @@ export function relTime(ts: string, now = Date.now()): string {
   return new Date(ts).toLocaleDateString();
 }
 
+/** The same age without "ago", for the narrow right-hand slot of a row: 2m · 3h · 6d. */
+export function age(ts: string, now = Date.now()): string {
+  const seconds = (now - new Date(ts).getTime()) / 1000;
+  if (seconds < 45) return 'now';
+  if (seconds < 3600) return `${Math.round(seconds / 60)}m`;
+  if (seconds < 86_400) return `${Math.round(seconds / 3600)}h`;
+  if (seconds < 30 * 86_400) return `${Math.round(seconds / 86_400)}d`;
+  return new Date(ts).toLocaleDateString();
+}
+
 /** A finished duration: 0 ms · 840 ms · 1.2 s · 2m 05s */
 export function duration(ms: number): string {
   if (ms < 1000) return `${ms} ms`;
@@ -75,4 +85,9 @@ export function compact(n: number): string {
 
 export function words(text: string): number {
   return text.trim().match(/\S+/g)?.length ?? 0;
+}
+
+/** `3 steps`, `1 call` — the counts a timeline row prints. */
+export function plural(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? '' : 's'}`;
 }

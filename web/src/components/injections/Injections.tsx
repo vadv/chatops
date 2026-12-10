@@ -9,12 +9,12 @@ import { Modal } from '../ui';
 import { InjectionForm } from './InjectionForm';
 import { EmptyJobs, JobCard } from './JobCard';
 
-/** Other parts of the page ask for the panel: either its list, or a new injection. */
+/** Other parts of the page ask for the panel: its list, a new injection, or one existing job. */
 const requests = new EventTarget();
 
-/** Open the panel on the list of this thread's injections. */
-export function openInjections() {
-  requests.dispatchEvent(new CustomEvent('open', { detail: null }));
+/** Open the panel on this thread's list of injections, or on one of them. */
+export function openInjections(job?: Job) {
+  requests.dispatchEvent(new CustomEvent<Job | null>('open', { detail: job ?? null }));
 }
 
 /** Open the panel on a new injection, the message prefilled when there is one. */
@@ -32,9 +32,15 @@ export function Injections({ thread }: { thread: string }) {
 
   useEffect(() => {
     const onOpen = (e: Event) => {
-      const prompt = (e as CustomEvent<string | null>).detail;
+      const detail = (e as CustomEvent<Job | null | string>).detail;
       setOpen(true);
-      setEditing(prompt === null ? { kind: 'list' } : { kind: 'new', prompt });
+      setEditing(
+        detail === null || detail === undefined
+          ? { kind: 'list' }
+          : typeof detail === 'string'
+            ? { kind: 'new', prompt: detail }
+            : { kind: 'edit', job: detail },
+      );
     };
     requests.addEventListener('open', onOpen);
     return () => requests.removeEventListener('open', onOpen);

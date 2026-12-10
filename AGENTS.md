@@ -23,18 +23,22 @@ This has been broken before by re-rendering the transcript on every call. It is 
 6. **Budget relief is compaction only.** It moves the digest pointer (`digest_upto`) forward. No elide, no drop, no
    squeeze of anything already sent.
 7. **Masked at birth.** The entry is masked when written; `sweep()` is for the chat view.
-8. **Three logged rewrites exist**, and each keeps the prefix it did not touch byte-identical:
-   a version migration; a **mid-log hole** (a block with no entry while a later block has one —
-   the file is rendered anew in block order, `w` is not restarted); and the **tail placeholder**
-   written at load for an assistant sealed with calls but no result, which is written *before*
-   any notice appended after it. A legacy transcript with an unpaired assistant in the middle
-   fails the load with a diagnostic; it is not repaired silently.
+8. **Three logged rewrites exist**, each keeping the prefix it did not touch byte-identical: a
+   version migration; a **mid-log hole** (the file is rendered anew in block order, `w` is not
+   restarted); and the **tail placeholder** for an assistant whose calls are not all answered,
+   found by shape rather than by the last block's position.
+9. **A mid-log unpaired assistant is reported, not repaired.** When the log already answers its
+   calls the load goes on and the file stays byte-identical; otherwise it refuses and names the
+   block. Inserting placeholders would renumber every later `seq`, and `seq` keys `artifacts.json`,
+   names the artifact files and is printed inside the prompt — so it costs the prefix it saves.
 
 ### Tests that hold the rule
 
 `context::tests::a_longer_log_keeps_the_shorter_logs_prefix` — the prefix of a shorter log is
 byte-identical in a longer one. `wire::tests` — golden entries per kind, masking on every
 field. `engine::turn::tests::the_wire_log_pairs_each_assistant_with_its_tools_and_is_append_only`.
+`engine::turn::tests::a_crash_between_two_tool_results_is_repaired_on_load` — the gap found by
+shape, with the results that did land left alone.
 
 Any change to context assembly, `commit()`, `run_tools`, `stream_step`, or compaction must
 keep these green and add a case when it adds a path.

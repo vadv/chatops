@@ -1,10 +1,8 @@
 // Following a stream of text with the view: stay at the bottom while the reader is
 // there, let go the moment the reader leaves, come back when they do.
 //
-// The rule that matters: the reader's intent is read from their input — a wheel tick, a
-// finger, a key, a hand on the scrollbar — never from how far they got. A trackpad moves
-// the view in steps of a few dozen pixels, and a fast stream re-sticks it between them:
-// measured, fourteen moves up by 36 px, fourteen times pulled back within 110 ms.
+// Intent is read from the reader's input — a wheel tick, a key, a hand on the scrollbar — never
+// from how far they got: a fast stream re-sticks the view between trackpad steps.
 
 /** Whether the view follows the stream after a scroll event. A scroll the page made
  * itself says nothing of the reader, and changes nothing. The reader's own: they follow
@@ -17,4 +15,17 @@ export function stickAfter(_current: boolean, near: boolean, down: boolean, prog
 /** A key that moves the view up, and so means the reader is leaving. */
 export function leavesUpward(key: string): boolean {
   return key === 'ArrowUp' || key === 'PageUp' || key === 'Home';
+}
+
+/**
+ * The element whose children are the timeline's rows.
+ *
+ * The scroller holds a wrapper, because the minimap has to be positioned against the content and
+ * not against the viewport — and walking that wrapper's children anchors to the map, whose rect
+ * moves one-for-one with the scroll. The correction then undoes the scroll, the scroll moves the
+ * map, and the view shakes. So the walk goes to the `<ol>`; when there is no timeline yet (an
+ * empty thread, a failed one) the wrapper is the only thing there.
+ */
+export function rowsBox(scroller: Element | null): Element | null {
+  return scroller?.querySelector('.timeline') ?? scroller?.firstElementChild ?? null;
 }

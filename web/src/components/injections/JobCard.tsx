@@ -1,6 +1,6 @@
 // One injection: is it on, when is the next run, how did the last one go.
 
-import { CalendarClock, ChevronDown, ChevronUp, Pause, Pencil, Play, Trash2 } from 'lucide-react';
+import { CalendarClock, ChevronDown, ChevronUp, Pause, Pencil, Play, Plus, Trash2 } from 'lucide-react';
 import { api, messageOf } from '../../lib/api';
 import { confirm } from '../../lib/confirm';
 import { cx } from '../../lib/cx';
@@ -162,17 +162,12 @@ export function JobCard({ job, onEdit, showThread }: { job: Job; onEdit: (job: J
 }
 
 export function EmptyJobs({ onStart, wide }: { onStart: () => void; wide?: boolean }) {
+  // §9.2: one line and a button. The paragraph that used to sit here explained what an injection
+  // is, which is the form's job — the form is one click away and says it better.
   return (
     <div className={cx('jobs-empty', wide && 'wide')}>
-      <div className="empty-icon">
-        <CalendarClock size={20} />
-      </div>
-      <h2>Nothing scheduled</h2>
-      <p>
-        An injection puts a message into a thread on a schedule — a nightly check, a morning report, a poll every few minutes — and the
-        thread works on it in the background.
-      </p>
-      <Button variant="primary" icon={<CalendarClock size={14} />} onClick={onStart}>
+      <p>Nothing is scheduled.</p>
+      <Button variant="primary" icon={<Plus size={14} />} onClick={onStart}>
         New injection
       </Button>
     </div>
