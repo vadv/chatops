@@ -238,10 +238,13 @@
 }
 
 .job-schedule {
+  flex: 1;
+  min-width: 0;
   color: var(--fg-1);
 }
 
 .job-next {
+  flex: none;
   margin-left: auto;
   color: var(--acc);
   font-size: var(--fs-2);

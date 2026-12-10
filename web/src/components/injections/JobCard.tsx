@@ -85,11 +85,20 @@ export function JobCard({ job, onEdit, showThread }: { job: Job; onEdit: (job: J
     }
   }
 
-  const next = !job.enabled
-    ? 'paused'
-    : job.next_run
-      ? `next ${countdown(job.next_run, now)} · ${timeOfDay(job.next_run)} UTC`
-      : 'no next run';
+  const spent = job.schedule.trim().startsWith('once') && !!job.last_run && !job.next_run;
+  const next = spent
+    ? 'done'
+    : !job.enabled
+      ? 'paused'
+      : job.next_run
+        ? `next ${countdown(job.next_run, now)} · ${timeOfDay(job.next_run)} UTC`
+        : 'no next run';
+  // A one-shot's raw ISO stamp is noise; show the day and time it was set for.
+  const onceAt = job.schedule.trim().startsWith('once') ? job.schedule.trim().slice(4).trim() : '';
+  const scheduleLabel =
+    onceAt && !Number.isNaN(Date.parse(onceAt))
+      ? `Once · ${new Date(onceAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' })} UTC`
+      : job.schedule_text;
   const last = job.last_run ? `last ${statusText(job.last_status, job.kind)} · ${relTime(job.last_run, now)}` : 'never run';
 
   return (
@@ -119,7 +128,7 @@ export function JobCard({ job, onEdit, showThread }: { job: Job; onEdit: (job: J
       )}
       <div className="job-when">
         <span className="job-schedule ellipsis" data-tip={job.schedule}>
-          {job.schedule_text}
+          {scheduleLabel}
         </span>
         <span className={cx('job-next num', !job.enabled && 'paused')}>{next}</span>
       </div>
@@ -146,9 +155,15 @@ export function JobCard({ job, onEdit, showThread }: { job: Job; onEdit: (job: J
         </span>
         <span className="job-run">
           {running && <Spinner size={12} />}
-          <Button size="s" variant="ghost" icon={<Play size={12} />} disabled={running} onClick={() => void runJob(job)}>
-            Run
-          </Button>
+          {spent ? (
+            <Button size="s" variant="ghost" icon={<Trash2 size={12} />} onClick={() => void remove()}>
+              Delete
+            </Button>
+          ) : (
+            <Button size="s" variant="ghost" icon={<Play size={12} />} disabled={running} onClick={() => void runJob(job)}>
+              Run
+            </Button>
+          )}
         </span>
         <Menu label="Injection actions">
           <button type="button" className="menu-item" onClick={() => void toggleJob(job)}>
