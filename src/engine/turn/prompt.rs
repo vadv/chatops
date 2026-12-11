@@ -43,8 +43,12 @@ pub async fn system_prompt(
     let hands = crate::containers::prompt_section(&policy)
         .map(|section| format!("{section}\n\n"))
         .unwrap_or_default();
-    // The web and eyes are on for every chat, so every prompt says of them.
-    let web = format!("{}\n", crate::web::prompt_section());
+    // The web and eyes are on for every chat, so every prompt says of them. Which provider
+    // searches is a fact of the deployment, not of the turn: it does not move the head.
+    let web = format!(
+        "{}\n",
+        crate::web::prompt_section(crate::web::Web::brave_key(app).await.is_some())
+    );
     let code = crate::sandbox::prompt_section();
     let artifacts = "\
 ## Tool artifacts\n\
