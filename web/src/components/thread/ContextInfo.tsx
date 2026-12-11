@@ -128,7 +128,7 @@ export function ContextBreakdown({ report, thread }: { report: ContextReport | n
       </ul>
       <div className="ctx-fold">
         <button type="button" className="btn btn-ghost btn-s" disabled={folding} onClick={() => void fold()}>
-          {folding ? 'Folding…' : 'Fold now'}
+          {folding ? 'Compacting…' : 'Compact'}
         </button>
         <span className="ctx-fold-note">
           {/* What the button does is in the button; what it does not do — take the last three
