@@ -67,6 +67,8 @@ describe('ContextBreakdown', () => {
     reply: 32_000,
     reported: 66_600,
     parts: { system: 2972, tools: 9150, digest: 0, user: 186, assistant: 2684, reasoning: 21700, tool_calls: 2040, tool_results: 28800 },
+    whole_turns: 5,
+    foldable: true,
   } as never;
 
   // One closing band: the estimate's numbers on the left, the action on the right, and the accent
@@ -82,5 +84,15 @@ describe('ContextBreakdown', () => {
     const full = { ...(report as object), estimated: 230_000 } as never;
     rerender(<ContextBreakdown report={full} thread="t1" />);
     expect(screen.getByRole('button', { name: 'Compact' }).className).toContain('btn-primary');
+  });
+
+  // The service refuses a fold on a thread younger than the verbatim tail; the button has to stop
+  // inviting that press and say what it waits for, in the same numbers the refusal will use.
+  it('does not invite a fold that can only be refused', () => {
+    const young = { ...(report as object), foldable: false, whole_turns: 2 } as never;
+    render(<ContextBreakdown report={young} thread="t1" />);
+    const button = screen.getByRole('button', { name: 'Compact' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(button.dataset.tip).toContain('2 whole turns after the digest');
   });
 });

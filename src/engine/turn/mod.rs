@@ -393,9 +393,16 @@ fn newest_turn_target(blocks: &[Block]) -> Option<u64> {
     blocks[..last_assistant].iter().map(|b| b.seq).max()
 }
 
+/// Whole turns waiting to be folded: the user blocks above the digest pointer. A fold needs one
+/// more than `keep`, because those `keep` turns are what stays verbatim.
+fn whole_turns(blocks: &[Block], digest_upto: u64) -> usize {
+    blocks.iter().filter(|b| b.kind == Kind::User && b.seq > digest_upto).count()
+}
+
 /// Where to fold up to: the block before the `keep`-th newest turn starts. `None` when there are
 /// not that many turns after the digest, or when the boundary would split a call from its
 /// results.
+
 fn fold_target(blocks: &[Block], digest_upto: u64, keep: usize) -> Option<u64> {
     let starts: Vec<u64> = blocks
         .iter()
@@ -496,6 +503,10 @@ pub async fn context_report(app: &App, id: &str) -> Result<serde_json::Value, Ap
         "window_from": built.window_from,
         "over_budget": built.over_budget,
         "digest_upto": meta.digest_upto,
+        // Whether the operator's Compact button has anything to do, and how far from having it.
+        // The button used to invite a press that the service could only refuse.
+        "whole_turns": whole_turns(&h.blocks(), meta.digest_upto),
+        "foldable": fold_target(&h.blocks(), meta.digest_upto, COMPACT_KEEP).is_some(),
         "reported": reported,
         "parts": {
             "instructions": t.system.saturating_sub(digest_tokens),

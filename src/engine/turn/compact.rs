@@ -133,10 +133,17 @@ pub(super) async fn fold_requested(
         }
     };
     let before = h.meta().digest_upto;
+    // The refusal names its numbers: "too few turns" made an operator reach for the button again,
+    // because it did not say how many there are or how many a fold needs.
+    let have = whole_turns(&h.blocks(), before);
     let Some(to) = fold_target(&h.blocks(), before, COMPACT_KEEP) else {
-        return Err(AppError::conflict(
-            "nothing to fold: too few whole turns sit after the digest",
-        ));
+        return Err(AppError::conflict(format!(
+            "nothing to fold: {have} whole {plural} sit after the digest and the newest \
+             {COMPACT_KEEP} stay verbatim — {needed} more {plural2} and this becomes possible",
+            plural = if have == 1 { "turn" } else { "turns" },
+            needed = COMPACT_KEEP + 1 - have,
+            plural2 = if COMPACT_KEEP + 1 - have == 1 { "turn" } else { "turns" },
+        )));
     };
     let model = app.model(&provider);
     phase(app, h, "compacting");

@@ -144,8 +144,15 @@ export function ContextBreakdown({ report, thread }: { report: ContextReport | n
         <button
           type="button"
           className={cx('btn btn-s', share > 0.8 && 'btn-primary')}
-          disabled={folding}
-          data-tip="Folds the older blocks into the digest. The newest three turns stay verbatim."
+          disabled={folding || report.foldable === false}
+          /* A fold needs one more whole turn than the verbatim tail keeps, so on a young thread
+             the button had nothing to do and every press came back refused. It says so instead.
+             `=== false` keeps an older service's payload (no such field) pressing as before. */
+          data-tip={
+            report.foldable === false
+              ? `${report.whole_turns} whole ${report.whole_turns === 1 ? 'turn' : 'turns'} after the digest; the newest three stay verbatim, so a fold needs a fourth.`
+              : 'Folds the older blocks into the digest. The newest three turns stay verbatim.'
+          }
           onClick={() => void fold()}
         >
           {folding ? 'Compacting…' : 'Compact'}

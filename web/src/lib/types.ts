@@ -316,6 +316,10 @@ export interface ContextReport {
   /** Seq of the first block sent after the digest. */
   window_from: number;
   digest_upto: number;
+  /** Whole turns sitting after the digest — what a fold would have to work with. */
+  whole_turns: number;
+  /** Whether a fold has anything to do yet: more whole turns than the verbatim tail keeps. */
+  foldable: boolean;
   /** The prompt is larger than the budget and nothing older could be folded. */
   over_budget: boolean;
   /** Input tokens of the newest model call, as the model server counted them. */
