@@ -86,8 +86,7 @@ describe('ContextBreakdown', () => {
     expect(screen.getByRole('button', { name: 'Compact' }).className).toContain('btn-primary');
   });
 
-  // The service refuses a fold on a thread younger than the verbatim tail; the button has to stop
-  // inviting that press and say what it waits for, in the same numbers the refusal will use.
+  // A thread younger than the verbatim tail: the button must not invite the refusal.
   it('does not invite a fold that can only be refused', () => {
     const young = { ...(report as object), foldable: false, whole_turns: 2 } as never;
     render(<ContextBreakdown report={young} thread="t1" />);

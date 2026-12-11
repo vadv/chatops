@@ -26,7 +26,7 @@ pub struct ToolSpec {
     pub category: &'static str,
     pub description: &'static str,
     pub parameters: Value,
-    /// True when the tool only looks at things; such tools work in plan mode too.
+    /// True when a `plan` chat may use it: plan withholds the host, stored state and lifecycle.
     pub read_only: bool,
     /// On for every chat, whatever its categories or mode: a read-only tool that touches
     /// nothing of the chat's own — the web, an image.
@@ -370,7 +370,7 @@ pub fn build() -> Registry {
         ToolSpec {
             name: "compact_context",
             category: "thread",
-            read_only: false,
+            read_only: true,
             always: false,
             timeout: None,
             description: "Fold the oldest whole turns into a digest summary to free context room; the newest three turns stay verbatim. Nothing is deleted from the transcript. Use it when the old part is no longer needed verbatim — not every step: a fold costs a model call and loses detail.",

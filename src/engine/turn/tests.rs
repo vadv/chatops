@@ -1619,14 +1619,12 @@ fn a_fold_never_stops_between_an_assistant_and_the_results_it_lost() {
     assert_eq!(fold_target(&blocks, 0, 2), None);
     // The next one is sound and folds up to the last answer of the first turn.
     assert_eq!(fold_target(&blocks, 0, 1), Some(4));
-    // The same count the readout reports, so the disabled button and the refusal agree.
+    // The count the readout reports, so the button and the refusal agree.
     assert_eq!(whole_turns(&blocks, 0), 3);
     assert_eq!(whole_turns(&blocks, 2), 2);
 }
 
-/// A young thread has nothing to fold. The refusal used to say "too few turns", which sent the
-/// operator back to the button; it names its numbers now, and the readout carries the same two so
-/// the panel can disable the press instead of inviting it.
+/// A young thread refuses a fold with its numbers, and the readout carries the same two.
 #[tokio::test]
 async fn a_fold_on_a_young_thread_refuses_and_says_what_it_waits_for() {
     let dir = tempfile::tempdir().unwrap();
@@ -1652,10 +1650,16 @@ async fn a_fold_on_a_young_thread_refuses_and_says_what_it_waits_for() {
     assert!(err.message.contains("2 whole turns"), "{err}");
     assert!(err.message.contains("2 more turns"), "{err}");
 
-    // One more turn and both agree again: the fourth is what a fold can reach.
-    app.post_message(&h, "And the memory usage?").await.unwrap();
-    assert!(wait_until(Duration::from_secs(30), || answered(&h, 3)).await);
-    assert_eq!(context_report(&app, &h.id).await.unwrap()["foldable"], json!(true));
+    // The fourth turn is where a fold becomes possible: the tail keeps three.
+    for i in 2..4 {
+        app.post_message(&h, format!("And the memory usage, {i}"))
+            .await
+            .unwrap();
+        assert!(wait_until(Duration::from_secs(30), || answered(&h, i + 1)).await);
+    }
+    let report = context_report(&app, &h.id).await.unwrap();
+    assert_eq!(report["whole_turns"], json!(4));
+    assert_eq!(report["foldable"], json!(true));
 }
 
 /// The request follows the digest, not `digest_w`, which is only a mirror for the pages: a fold

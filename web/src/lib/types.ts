@@ -316,9 +316,9 @@ export interface ContextReport {
   /** Seq of the first block sent after the digest. */
   window_from: number;
   digest_upto: number;
-  /** Whole turns sitting after the digest — what a fold would have to work with. */
+  /** Whole turns above the digest. */
   whole_turns: number;
-  /** Whether a fold has anything to do yet: more whole turns than the verbatim tail keeps. */
+  /** Whether a fold has anything to do yet. */
   foldable: boolean;
   /** The prompt is larger than the budget and nothing older could be folded. */
   over_budget: boolean;

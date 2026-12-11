@@ -106,8 +106,7 @@ export function ContextBreakdown({ report, thread }: { report: ContextReport | n
     <>
       <div className="ctx-head">
         <span>Context</span>
-        {/* The caveat the footer used to spend a sentence on: these numbers are an estimate, and
-            the number in the head is the one place that belongs. */}
+        {/* Every number here is an estimate, so the caveat sits on the number. */}
         <span className="num" data-tip="An estimate of the next prompt.">
           {(share * 100).toFixed(share < 0.1 ? 1 : 0)}% of {compact(report.window)}
         </span>
@@ -129,11 +128,8 @@ export function ContextBreakdown({ report, thread }: { report: ContextReport | n
           );
         })}
       </ul>
-      {/* One closing band, not two strips. A lone accent button under a list of numbers is an
-          island, and the fine print below it was an orphan; together they are the panel's last
-          line, action at the edge. The accent belongs to the state, not to the button: past the
-          same four fifths the status line starts saying "fold it", this raises its hand too, and
-          below that there is nothing here for the operator to do. */}
+      {/* The accent belongs to the state: past the four fifths the status line calls "fold it",
+          the button is accent; below that there is nothing here to do. */}
       <div className="ctx-fold">
         <span className="ctx-fold-note">
           {folded ||
@@ -145,9 +141,7 @@ export function ContextBreakdown({ report, thread }: { report: ContextReport | n
           type="button"
           className={cx('btn btn-s', share > 0.8 && 'btn-primary')}
           disabled={folding || report.foldable === false}
-          /* A fold needs one more whole turn than the verbatim tail keeps, so on a young thread
-             the button had nothing to do and every press came back refused. It says so instead.
-             `=== false` keeps an older service's payload (no such field) pressing as before. */
+          /* `=== false` keeps a service without the field pressing as before. */
           data-tip={
             report.foldable === false
               ? `${report.whole_turns} whole ${report.whole_turns === 1 ? 'turn' : 'turns'} after the digest; the newest three stay verbatim, so a fold needs a fourth.`
