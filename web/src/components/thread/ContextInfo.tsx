@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { api, messageOf } from '../../lib/api';
+import { cx } from '../../lib/cx';
 import { compact } from '../../lib/format';
 import { toast } from '../../lib/toasts';
 import type { ContextReport } from '../../lib/types';
@@ -105,7 +106,9 @@ export function ContextBreakdown({ report, thread }: { report: ContextReport | n
     <>
       <div className="ctx-head">
         <span>Context</span>
-        <span className="num">
+        {/* The caveat the footer used to spend a sentence on: these numbers are an estimate, and
+            the number in the head is the one place that belongs. */}
+        <span className="num" data-tip="An estimate of the next prompt.">
           {(share * 100).toFixed(share < 0.1 ? 1 : 0)}% of {compact(report.window)}
         </span>
       </div>
@@ -126,26 +129,28 @@ export function ContextBreakdown({ report, thread }: { report: ContextReport | n
           );
         })}
       </ul>
+      {/* One closing band, not two strips. A lone accent button under a list of numbers is an
+          island, and the fine print below it was an orphan; together they are the panel's last
+          line, action at the edge. The accent belongs to the state, not to the button: past the
+          same four fifths the status line starts saying "fold it", this raises its hand too, and
+          below that there is nothing here for the operator to do. */}
       <div className="ctx-fold">
+        <span className="ctx-fold-note">
+          {folded ||
+            `${compact(report.reply)} kept free for the reply${
+              report.reported != null ? ` · last counted ${compact(report.reported)}` : ''
+            }`}
+        </span>
         <button
           type="button"
-          className="btn btn-primary btn-s"
+          className={cx('btn btn-s', share > 0.8 && 'btn-primary')}
           disabled={folding}
           data-tip="Folds the older blocks into the digest. The newest three turns stay verbatim."
           onClick={() => void fold()}
         >
           {folding ? 'Compacting…' : 'Compact'}
         </button>
-        {/* Primary, not ghost or plain: the panel is --bg-3 and a plain .btn is --bg-4, a step the
-            eye does not take — this row is the panel's one action and has to look like one. The
-            three verbatim turns are the tooltip's, not a sentence beside it: at rest this row is the
-            button and nothing else, and the outcome of a fold is the only line worth here. */}
-        {folded && <span className="ctx-fold-note">{folded}</span>}
       </div>
-      <p className="ctx-foot">
-        An estimate of the next prompt. {compact(report.reply)} kept free for the reply
-        {report.reported != null && ` · last counted ${compact(report.reported)}`}.
-      </p>
     </>
   );
 }

@@ -69,12 +69,18 @@ describe('ContextBreakdown', () => {
     parts: { system: 2972, tools: 9150, digest: 0, user: 186, assistant: 2684, reasoning: 21700, tool_calls: 2040, tool_results: 28800 },
   } as never;
 
-  it('is a real button with the fold fact in its tooltip, and no sentence beside it', () => {
-    render(<ContextBreakdown report={report} thread="t1" />);
+  // One closing band: the estimate's numbers on the left, the action on the right, and the accent
+  // only when the window is the thing to watch — the same four fifths the status line uses.
+  it('puts the action beside the estimate, and raises the accent only under pressure', () => {
+    const { rerender } = render(<ContextBreakdown report={report} thread="t1" />);
     const button = screen.getByRole('button', { name: 'Compact' });
     expect((button as HTMLElement).dataset.tip).toContain('newest three turns stay verbatim');
-    expect(button.className).toContain('btn-primary');
-    // The outcome of a fold is the only line this row gets; at rest there is none.
-    expect(screen.queryByText(/verbatim\.$/)).toBeNull();
+    // 7003 of 262144 is nowhere near full: a bordered button, not an island of accent.
+    expect(button.className).not.toContain('btn-primary');
+    expect(screen.getByText(/32\.0k kept free for the reply/)).toBeTruthy();
+
+    const full = { ...(report as object), estimated: 230_000 } as never;
+    rerender(<ContextBreakdown report={full} thread="t1" />);
+    expect(screen.getByRole('button', { name: 'Compact' }).className).toContain('btn-primary');
   });
 });

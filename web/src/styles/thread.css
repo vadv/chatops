@@ -1149,17 +1149,26 @@
   color: var(--fg-4);
 }
 
+/* The panel's last line: the estimate's fine print at the left, the one action at the right edge.
+   One band, because a button alone under a list of numbers reads as an island and the print under
+   it as an orphan. */
 .ctx-fold {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
-  margin-top: var(--sp-2);
+  justify-content: space-between;
+  gap: var(--sp-3);
+  margin-top: var(--sp-3);
 }
 
 .ctx-fold-note {
   font-size: var(--fs-2);
   line-height: 1.4;
-  color: var(--fg-4);
+  color: var(--fg-3);
+}
+
+/* Never squeezed: the note wraps, the action keeps its width. */
+.ctx-fold .btn {
+  flex: none;
 }
 
 .ctx-foot {
