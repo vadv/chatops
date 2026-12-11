@@ -12,3 +12,4 @@ nohup.out
 .env.*
 *.tsbuildinfo
 /node_modules/
+.pi/mnemo.json
