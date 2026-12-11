@@ -97,8 +97,9 @@ into what takes the room. The digest chip appears once older turns have folded.
 
 ### Mode and tools — what the model may do
 
-Per chat, because trust is per purpose: **plan** is read-only (look, search,
-plan), **act** allows changes. Categories (`memory`, `thread`, `workspace`,
+Per chat, because trust is per purpose: **plan** may look, search, plan and run inside
+a container the chat owns, but changes no stored state; **act** allows changes. Categories
+(`memory`, `thread`, `workspace`,
 `docker`, `secrets`, `jobs`) decide which kinds of tools exist for the chat at
 all; a new chat starts in plan with all of today's categories written down, so
 tools added later are never granted behind your back. The switch sits in the
@@ -135,8 +136,9 @@ and containers run with bounded memory, CPU and processes. Each chat has its own
 route at all — the containers see each other by name, and no host NAT can leak
 it — plus a publishable one the moment a port is asked for (on a host that NATs
 everything, a published service may still reach out), and an egress one for a
-container given `internet: true`. In plan mode
-the agent reads and lists, but runs nothing. Deleting a chat removes its
+container given `internet: true`. In plan mode the agent runs inside the chat's own
+containers — reading and writing files there, starting processes — while the host, the stored
+state and the containers' own lifecycle stay act-only. Deleting a chat removes its
 containers, volumes, networks and images.
 
 ### Shells — a terminal you share with the agent

@@ -4,7 +4,7 @@
 
 import { render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useContextReport } from './ContextInfo';
+import { ContextBreakdown, useContextReport } from './ContextInfo';
 
 type Call = [RequestInfo | URL, RequestInit | undefined];
 const calls = () => (fetch as unknown as { mock: { calls: Call[] } }).mock.calls;
@@ -55,5 +55,43 @@ describe('useContextReport', () => {
       setTimeout(r, 20);
     });
     expect(contextGets()).toHaveLength(1);
+  });
+});
+
+// The fold row: the button has to read as a button, and the fact about the three verbatim turns
+// belongs in its tooltip rather than in a sentence nobody reads beside it.
+describe('ContextBreakdown', () => {
+  const report = {
+    window: 262_144,
+    estimated: 7003,
+    reply: 32_000,
+    reported: 66_600,
+    parts: { system: 2972, tools: 9150, digest: 0, user: 186, assistant: 2684, reasoning: 21700, tool_calls: 2040, tool_results: 28800 },
+    whole_turns: 5,
+    foldable: true,
+  } as never;
+
+  // One closing band: the estimate's numbers on the left, the action on the right, and the accent
+  // only when the window is the thing to watch — the same four fifths the status line uses.
+  it('puts the action beside the estimate, and raises the accent only under pressure', () => {
+    const { rerender } = render(<ContextBreakdown report={report} thread="t1" />);
+    const button = screen.getByRole('button', { name: 'Compact' });
+    expect((button as HTMLElement).dataset.tip).toContain('newest three turns stay verbatim');
+    // 7003 of 262144 is nowhere near full: a bordered button, not an island of accent.
+    expect(button.className).not.toContain('btn-primary');
+    expect(screen.getByText(/32\.0k kept free for the reply/)).toBeTruthy();
+
+    const full = { ...(report as object), estimated: 230_000 } as never;
+    rerender(<ContextBreakdown report={full} thread="t1" />);
+    expect(screen.getByRole('button', { name: 'Compact' }).className).toContain('btn-primary');
+  });
+
+  // A thread younger than the verbatim tail: the button must not invite the refusal.
+  it('does not invite a fold that can only be refused', () => {
+    const young = { ...(report as object), foldable: false, whole_turns: 2 } as never;
+    render(<ContextBreakdown report={young} thread="t1" />);
+    const button = screen.getByRole('button', { name: 'Compact' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(button.dataset.tip).toContain('2 whole turns after the digest');
   });
 });

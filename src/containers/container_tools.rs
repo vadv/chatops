@@ -51,7 +51,7 @@ pub(super) fn register_running(r: &mut Registry) {
         spec(
             "container_run",
             "docker",
-            false,
+            true,
             "Start a container of this chat in the background and return at once. `image` is \
              a public reference (`postgres:17`) or one of this chat's tags (`workspace`, \
              `tools`). It joins the chat's own network, where the others reach it by `name`. \
@@ -169,7 +169,7 @@ pub(super) fn register_running(r: &mut Registry) {
             ..ToolSpec::new(
                 "container_exec",
                 "docker",
-                false,
+                true,
                 "Run something inside a running container of this chat and wait for it. Give \
                  exactly one of: `script` — a whole shell script, any number of lines, run as \
                  written with no quoting to fight your way through (prefer this for anything \

@@ -393,6 +393,14 @@ fn newest_turn_target(blocks: &[Block]) -> Option<u64> {
     blocks[..last_assistant].iter().map(|b| b.seq).max()
 }
 
+/// Whole turns above the digest pointer: a fold needs one more than `keep`.
+fn whole_turns(blocks: &[Block], digest_upto: u64) -> usize {
+    blocks
+        .iter()
+        .filter(|b| b.kind == Kind::User && b.seq > digest_upto)
+        .count()
+}
+
 /// Where to fold up to: the block before the `keep`-th newest turn starts. `None` when there are
 /// not that many turns after the digest, or when the boundary would split a call from its
 /// results.
@@ -496,6 +504,9 @@ pub async fn context_report(app: &App, id: &str) -> Result<serde_json::Value, Ap
         "window_from": built.window_from,
         "over_budget": built.over_budget,
         "digest_upto": meta.digest_upto,
+        // Whether the Compact button has anything to do, and how far from having it.
+        "whole_turns": whole_turns(&h.blocks(), meta.digest_upto),
+        "foldable": fold_target(&h.blocks(), meta.digest_upto, COMPACT_KEEP).is_some(),
         "reported": reported,
         "parts": {
             "instructions": t.system.saturating_sub(digest_tokens),

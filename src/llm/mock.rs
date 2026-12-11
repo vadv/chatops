@@ -11,7 +11,7 @@ Here's where things stand, as acted out by the built-in **mock provider** in pla
 1. Reasoned about the request.
 2. Looked at the chat memory with `memory_list`.
 
-Nothing was changed: this chat is in plan mode, so only read-only tools were offered. \
+Nothing was stored: this chat is in plan mode, so the tools that write were not offered. \
 The next step would be to save a note with `memory_write`, which needs the chat switched \
 to act mode.
 ";

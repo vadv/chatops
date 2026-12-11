@@ -53,8 +53,8 @@ pub(super) fn register(r: &mut Registry) {
         spec(
             "secret_read",
             "secrets",
-            false,
-            "One secret's value, as text. Act mode only. The value reaches you once, here: \
+            true,
+            "One secret's value, as text. The value reaches you once, here: \
              what is kept of this call is `‹secret:name›`, so read it again if a later step \
              needs it. Prefer using the file at `/run/secrets/<name>` over copying the value \
              around.",

@@ -7,6 +7,7 @@ import { cx } from '../../lib/cx';
 import { countdown, relTime, timeOfDay } from '../../lib/format';
 import type { Job } from '../../lib/types';
 import { toast } from '../../lib/toasts';
+import { navigate } from '../../lib/router';
 import { useState } from 'react';
 import { Button, Menu, Spinner, useNow } from '../ui';
 
@@ -84,29 +85,50 @@ export function JobCard({ job, onEdit, showThread }: { job: Job; onEdit: (job: J
     }
   }
 
-  const next = !job.enabled
-    ? 'paused'
-    : job.next_run
-      ? `next ${countdown(job.next_run, now)} · ${timeOfDay(job.next_run)} UTC`
-      : 'no next run';
+  const spent = job.schedule.trim().startsWith('once') && !!job.last_run && !job.next_run;
+  const next = spent
+    ? 'done'
+    : !job.enabled
+      ? 'paused'
+      : job.next_run
+        ? `next ${countdown(job.next_run, now)} · ${timeOfDay(job.next_run)} UTC`
+        : 'no next run';
+  // A one-shot's raw ISO stamp is noise; show the day and time it was set for.
+  const onceAt = job.schedule.trim().startsWith('once') ? job.schedule.trim().slice(4).trim() : '';
+  const scheduleLabel =
+    onceAt && !Number.isNaN(Date.parse(onceAt))
+      ? `Once · ${new Date(onceAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' })} UTC`
+      : job.schedule_text;
   const last = job.last_run ? `last ${statusText(job.last_status, job.kind)} · ${relTime(job.last_run, now)}` : 'never run';
 
   return (
     <article className={cx('job', !job.enabled && 'paused', TROUBLE.includes(job.last_status ?? '') && 'trouble')}>
-      <button
-        type="button"
-        className="job-head"
-        onClick={() => void toggleJob(job)}
-        data-tip={job.enabled ? 'Click to pause' : 'Click to switch on'}
-      >
-        <span className={cx('job-light', job.enabled ? 'on' : 'off')} />
-        <span className="job-name ellipsis">{job.name}</span>
+      <div className="job-head">
+        <button
+          type="button"
+          className="job-light-btn"
+          onClick={() => void toggleJob(job)}
+          data-tip={job.enabled ? 'Click to pause' : 'Click to switch on'}
+          aria-label={job.enabled ? `Pause ${job.name}` : `Switch on ${job.name}`}
+        >
+          <span className={cx('job-light', job.enabled ? 'on' : 'off')} />
+        </button>
+        <button type="button" className="job-name ellipsis" onClick={() => onEdit(job)} data-tip="Edit">
+          {job.name}
+        </button>
         {script && <span className="job-kind">script</span>}
         <span className="job-runs num">{job.runs === 1 ? '1 run' : `${job.runs} runs`}</span>
-      </button>
+      </div>
+      {showThread && (
+        <button type="button" className="job-thread" onClick={() => navigate(`/t/${job.thread}`)} data-tip="Open the thread">
+          <CalendarClock size={11} />
+          {job.chat_title ? `${job.chat_title} › ` : ''}
+          {job.thread_title || 'untitled'}
+        </button>
+      )}
       <div className="job-when">
         <span className="job-schedule ellipsis" data-tip={job.schedule}>
-          {job.schedule_text}
+          {scheduleLabel}
         </span>
         <span className={cx('job-next num', !job.enabled && 'paused')}>{next}</span>
       </div>
@@ -129,25 +151,31 @@ export function JobCard({ job, onEdit, showThread }: { job: Job; onEdit: (job: J
       )}
       <div className="job-foot">
         <span className="job-last num" data-tip={job.last_run ?? undefined}>
-          {showThread && (
-            <span className="job-where">
-              <CalendarClock size={11} /> {job.thread_title || 'untitled'}
-              {job.chat_title ? ` · ${job.chat_title}` : ''}
-            </span>
-          )}
           {last}
         </span>
         <span className="job-run">
           {running && <Spinner size={12} />}
-          <Button size="s" variant="ghost" icon={<Play size={12} />} disabled={running} onClick={() => void runJob(job)}>
-            Run
-          </Button>
+          {spent ? (
+            <Button size="s" variant="ghost" icon={<Trash2 size={12} />} onClick={() => void remove()}>
+              Delete
+            </Button>
+          ) : (
+            <Button size="s" variant="ghost" icon={<Play size={12} />} disabled={running} onClick={() => void runJob(job)}>
+              Run
+            </Button>
+          )}
         </span>
         <Menu label="Injection actions">
-          <button type="button" className="menu-item" onClick={() => void toggleJob(job)}>
-            {job.enabled ? <Pause size={13} /> : <Play size={13} />}
-            {job.enabled ? 'Pause' : 'Switch on'}
-          </button>
+          {spent ? (
+            <button type="button" className="menu-item" disabled={running} onClick={() => void runJob(job)}>
+              <Play size={13} /> Run again
+            </button>
+          ) : (
+            <button type="button" className="menu-item" onClick={() => void toggleJob(job)}>
+              {job.enabled ? <Pause size={13} /> : <Play size={13} />}
+              {job.enabled ? 'Pause' : 'Switch on'}
+            </button>
+          )}
           <button type="button" className="menu-item" onClick={() => onEdit(job)}>
             <Pencil size={13} /> Edit
           </button>
