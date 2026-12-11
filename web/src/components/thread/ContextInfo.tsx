@@ -127,14 +127,20 @@ export function ContextBreakdown({ report, thread }: { report: ContextReport | n
         })}
       </ul>
       <div className="ctx-fold">
-        <button type="button" className="btn btn-ghost btn-s" disabled={folding} onClick={() => void fold()}>
+        <button
+          type="button"
+          className="btn btn-primary btn-s"
+          disabled={folding}
+          data-tip="Folds the older blocks into the digest. The newest three turns stay verbatim."
+          onClick={() => void fold()}
+        >
           {folding ? 'Compacting…' : 'Compact'}
         </button>
-        <span className="ctx-fold-note">
-          {/* What the button does is in the button; what it does not do — take the last three
-              turns — is the only part worth a sentence. */}
-          {folded || 'The newest three turns stay verbatim.'}
-        </span>
+        {/* Primary, not ghost or plain: the panel is --bg-3 and a plain .btn is --bg-4, a step the
+            eye does not take — this row is the panel's one action and has to look like one. The
+            three verbatim turns are the tooltip's, not a sentence beside it: at rest this row is the
+            button and nothing else, and the outcome of a fold is the only line worth here. */}
+        {folded && <span className="ctx-fold-note">{folded}</span>}
       </div>
       <p className="ctx-foot">
         An estimate of the next prompt. {compact(report.reply)} kept free for the reply
