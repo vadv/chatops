@@ -16,6 +16,11 @@ export interface StreamHandlers {
  *  through, just waits, and the screen keeps showing whatever it last learned. */
 const SILENCE_LIMIT = 45_000;
 
+/** The service answers a stream request with its headers at once. A connection that never
+ *  does is a socket into nothing, and the silence watchdog only starts once headers land —
+ *  without this the page waits on the connection forever and the thread stays blank. */
+const HEADER_LIMIT = 15_000;
+
 export function openStream(path: string, handlers: StreamHandlers): () => void {
   const lifecycle = { closed: false };
   let attempt = 0;
@@ -27,7 +32,9 @@ export function openStream(path: string, handlers: StreamHandlers): () => void {
       // The watchdog aborts a quiet connection, which is the same shape as any other failure: the
       // loop below waits out the backoff and opens a fresh one.
       let quiet = false;
+      let noHeaders = false;
       let silence: ReturnType<typeof setTimeout> | undefined;
+      let headers: ReturnType<typeof setTimeout> | undefined;
       const beat = () => {
         clearTimeout(silence);
         silence = setTimeout(() => {
@@ -37,10 +44,16 @@ export function openStream(path: string, handlers: StreamHandlers): () => void {
       };
       try {
         const k = key.get();
+        headers = setTimeout(() => {
+          noHeaders = true;
+          controller?.abort();
+        }, HEADER_LIMIT);
         const res = await fetch(`/api${path}`, {
           headers: { Accept: 'text/event-stream', ...(k ? { Authorization: `Bearer ${k}` } : {}) },
           signal: controller.signal,
         });
+        clearTimeout(headers);
+        headers = undefined;
         if (res.status === 401) {
           window.dispatchEvent(new Event('chat:unauthorized'));
           return;
@@ -67,9 +80,12 @@ export function openStream(path: string, handlers: StreamHandlers): () => void {
         if (!lifecycle.closed) handlers.onFail?.('The server closed the stream');
       } catch (err) {
         if (lifecycle.closed) return;
-        handlers.onFail?.(quiet ? 'The stream went quiet' : err instanceof Error ? err.message : 'stream failed');
+        handlers.onFail?.(
+          noHeaders ? 'The stream never answered' : quiet ? 'The stream went quiet' : err instanceof Error ? err.message : 'stream failed',
+        );
       } finally {
         clearTimeout(silence);
+        clearTimeout(headers);
       }
       if (lifecycle.closed) return;
       await sleep(Math.min(15_000, 400 * 2 ** attempt++) * (0.6 + Math.random() * 0.8));

@@ -1,14 +1,15 @@
 // §9.1: `/` is a duty screen, not a landing. What is checked here is the part a screenshot cannot
 // show — which sections are drawn where, and the two that belong to the rail and not to the page.
 
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mockMedia } from '../test/media';
 import type { State } from '../lib/store';
+import { api } from '../lib/api';
 import { Home } from './Home';
 
 vi.mock('../lib/api', () => ({
-  api: { containers: vi.fn().mockResolvedValue({ containers: [], engine: 'up' }), createChat: vi.fn() },
+  api: { createChat: vi.fn(), containers: vi.fn() },
   messageOf: (e: unknown) => String(e),
 }));
 
@@ -39,6 +40,28 @@ const withWaiting = {
       digest_upto: 0,
       last_error: null,
       waiting_for_user: { question: 'Delete volume pgdata?' },
+      queue: [],
+      blocks: 0,
+      last_seq: 0,
+    },
+  },
+} as unknown as State;
+
+/** The same store with a thread mid-turn: what an operator resumes. */
+const withRunning = {
+  ...state,
+  threads: {
+    t2: {
+      id: 't2',
+      chat: 'c1',
+      title: 'probe two',
+      status: 'running',
+      provider: '',
+      phase: 'tools',
+      created: '',
+      updated: '',
+      digest_upto: 0,
+      last_error: null,
       queue: [],
       blocks: 0,
       last_seq: 0,
@@ -86,10 +109,10 @@ describe('the duty screen', () => {
     expect(document.querySelector('.composer-box.hero')).not.toBeNull();
   });
 
-  it('draws the four sections of its own, and one grey line for the empty one', () => {
+  it('draws the sections of its own, and one grey line for the empty one', () => {
     wide(false);
     render(<Home />);
-    expect(headings()).toEqual(['soon 0', 'models 1', 'hands 0', 'recent']);
+    expect(headings()).toEqual(['recent', 'soon 0', 'models 1', 'containers show']);
     expect(screen.getByText('Nothing is scheduled.')).not.toBeNull();
   });
 
@@ -98,7 +121,7 @@ describe('the duty screen', () => {
     // twice on one screen would be noise and the page drops them.
     wide(true);
     render(<Home />);
-    expect(headings()).toEqual(['soon 0', 'models 1', 'hands 0', 'recent']);
+    expect(headings()).toEqual(['recent', 'soon 0', 'models 1', 'containers show']);
     expect(document.querySelector('.side-heading')).toBeNull();
   });
 
@@ -110,5 +133,42 @@ describe('the duty screen', () => {
     expect(document.querySelector('.side-heading')?.textContent).toContain('Needs you');
     expect(screen.getAllByText('probe one').length).toBeGreaterThan(0);
     expect(screen.getByText('Delete volume pgdata?')).not.toBeNull();
+  });
+
+  it('lists the threads mid-turn where the rail is not, and drops them where it is', () => {
+    wide(false);
+    box.current = withRunning;
+    const { unmount } = render(<Home />);
+    expect(headings()).toContain('resume 1');
+    unmount();
+    wide(true);
+    render(<Home />);
+    expect(headings()).not.toContain('resume 1');
+  });
+
+  it('asks the engine about running containers only when the page says so', async () => {
+    // The overview fans out once per chat, so it is a question the reader asks, not a poll on load.
+    wide(false);
+    const running = {
+      name: 'probe',
+      id: 'k1',
+      image: 'img',
+      state: 'running',
+      status: 'Up 3 minutes',
+      role: 'service',
+      command: null,
+      ports: [],
+      secrets: [],
+      workspace: false,
+      internet: false,
+      thread: null,
+      exit_code: null,
+    };
+    vi.mocked(api.containers).mockResolvedValue({ containers: [running], engine: { ok: true } });
+    render(<Home />);
+    expect(api.containers).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+    expect(api.containers).toHaveBeenCalledWith('c1');
+    expect(await screen.findByText('probe')).not.toBeNull();
   });
 });

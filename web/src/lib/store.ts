@@ -80,6 +80,9 @@ class Store {
     stream: { up: false, changedAt: Date.now(), readAt: 0 },
   };
 
+  /** Bumped by every load: only the newest request may write its snapshot. */
+  private loadGen = 0;
+
   private listeners = new Set<() => void>();
 
   subscribe = (fn: () => void) => {
@@ -97,16 +100,41 @@ class Store {
   }
 
   async load() {
+    const gen = ++this.loadGen;
+    // What the stream has touched since the request went out. The answer describes the world
+    // as of before the request: anything that differs from these is an event, and newer.
+    const beforeThreads = this.state.threads;
+    const beforeChats = this.state.chats;
     const b = await api.bootstrap();
+    // An older request resolving after a newer one is answered by the newer snapshot alone.
+    if (gen !== this.loadGen) return;
     const threads: Record<string, ThreadMeta> = {};
-    for (const t of b.threads) threads[t.id] = t;
+    for (const t of b.threads) {
+      const live = this.state.threads[t.id];
+      if (live === beforeThreads[t.id])
+        threads[t.id] = t; // untouched by events: the snapshot speaks
+      else if (live) threads[t.id] = live; // an event touched it in flight: the event is newer
+      // else an event deleted it after the request went out: the deletion stands
+    }
+    // A thread the snapshot never saw but the stream brought in while the request was out
+    // stays; one merely still on screen from before is the snapshot's to drop.
+    for (const [id, t] of Object.entries(this.state.threads)) if (!(id in threads) && t !== beforeThreads[id]) threads[id] = t;
+    const chats: ChatMeta[] = [];
+    for (const c of b.chats) {
+      const live = this.state.chats.find((x) => x.id === c.id);
+      const before = beforeChats.find((x) => x.id === c.id);
+      if (live === before) chats.push(c);
+      else if (live) chats.push(live);
+      // else deleted after the request went out: stays deleted
+    }
+    for (const c of this.state.chats) if (!chats.some((x) => x.id === c.id) && c !== beforeChats.find((x) => x.id === c.id)) chats.push(c);
     // A thread met for the first time is read up to its last event: history is not unread.
     const seen = { ...this.state.seen };
     if (!this.state.ready) for (const t of b.threads) if (!(t.id in seen)) seen[t.id] = t.last_seq;
     this.set({
       ready: true,
       providers: b.providers,
-      chats: [...b.chats].sort(byNewest),
+      chats: chats.sort(byNewest),
       threads,
       seen,
       prompts: b.prompts,
@@ -116,6 +144,21 @@ class Store {
       secrets: b.secrets,
       stream: { ...this.state.stream, readAt: Date.now() },
     });
+  }
+
+  /** A chat this browser just created: on screen at once, with or without the stream. An
+   *  event newer than the answer is the truth and is never overwritten by it. */
+  upsertChat(chat: ChatMeta) {
+    const prev = this.state.chats.find((c) => c.id === chat.id);
+    if (prev && prev.updated > chat.updated) return;
+    this.set({ chats: [chat, ...this.state.chats.filter((c) => c.id !== chat.id)].sort(byNewest) });
+  }
+
+  /** A thread this browser just created: on screen at once, with or without the stream. */
+  upsertThread(thread: ThreadMeta) {
+    const prev = this.state.threads[thread.id];
+    if (prev && prev.updated > thread.updated) return;
+    this.set({ threads: { ...this.state.threads, [thread.id]: thread } });
   }
 
   /** The event stream is a separate connection from every request: it can be down while the rest

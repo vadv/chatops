@@ -15,7 +15,7 @@ import { ApiError, key } from './lib/api';
 import { toggleChatMode } from './lib/actions';
 import { commandKey, isTyping } from './lib/dom';
 import { faviconActivity } from './lib/favicon';
-import { routeFromServiceWorker, useRoute } from './lib/router';
+import { originThreadId, routeFromServiceWorker, useRoute } from './lib/router';
 import { openStream } from './lib/sse';
 import { closeDrawer, dragSidebar, narrow, sidebarWidthNow, toggleSidebar, useSidebar } from './lib/shell';
 import { useChatRedirect } from './lib/redirect';
@@ -145,9 +145,16 @@ export default function App() {
   const last = chat ? lastActiveThread(state, chat) : null;
   useChatRedirect(last);
   const settings = chat && route.parts[2] === 'settings' ? chat : undefined;
+  // A sheet opened from a thread keeps that thread mounted under it: the sheet is an overlay,
+  // so the thread never unmounts — its scroll and the stream under it survive the trip into
+  // settings and back. The origin rides in the pushed entry's state; a direct or legacy entry
+  // has none, and then the sheet stands alone, as it always has.
+  const fromThread = settings ? originThreadId((history.state as { from?: unknown } | null)?.from) : null;
+  const over = fromThread !== null && state.threads[fromThread] !== undefined ? fromThread : null;
 
   let view;
-  if (settings) view = <ChatSettings id={settings} key={settings} />;
+  if (over !== null) view = <ThreadView id={over} key={over} />;
+  else if (settings) view = <ChatSettings id={settings} key={settings} />;
   else if (page === 't' && id) view = <ThreadView id={id} key={id} />;
   else if (page === 'admin') view = <Admin tab={id ?? 'prompts'} />;
   else if (page === 'jobs') view = <JobsPage key="jobs" />;
@@ -187,9 +194,10 @@ export default function App() {
           <Sidebar onHelp={() => setHelp(true)} />
           <SidebarEdge />
           <main className="main">{view}</main>
+          {settings !== undefined && over !== null && <ChatSettings id={settings} key={settings} />}
           {/* A thread keeps its composer where the bar would be (§10.1), so the bar is for the
-              screens that start somewhere. */}
-          {page !== 't' && <TabBar page={page} />}
+              screens that start somewhere. A sheet over a thread is that thread's screen. */}
+          {page !== 't' && over === null && <TabBar page={page} />}
           <button type="button" className="scrim" aria-label="Close menu" onClick={closeDrawer} />
         </div>
       )}

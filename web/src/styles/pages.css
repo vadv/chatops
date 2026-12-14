@@ -22,12 +22,20 @@
 
 .home-grid > .composer-box {
   grid-column: 1 / -1;
-  /* Auto margins in a grid cell shrink the box to its content — the thread's composer is a block
-     child, this one is a grid item — and a 270px box wrapped its controls into two rows. */
-  justify-self: center;
+  /* The composer sits on the grid, edge to edge with the sections below it — not a floating box
+     of its own. It is a grid item, so the block composer's auto margins do not apply here. */
+  justify-self: stretch;
   width: 100%;
-  max-width: 760px;
+  max-width: none;
   margin: 0;
+}
+
+/* One column under the rail's own breakpoint: two columns of sections on a phone are two
+   columns of rows that wrap before they finish reading. */
+@media (max-width: 700px) {
+  .home-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* The controls get a row of their own under the text: the policy and the agent at the left, the
@@ -50,15 +58,18 @@
 
 .now-sec {
   min-width: 0;
+  /* A lightweight panel: one hairline above and air below it, no frame of its own. */
+  border-top: 1px solid var(--line-1);
+  padding-top: var(--sp-3);
 }
 
 .now-head {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  margin: 0 0 var(--sp-1);
-  color: var(--fg-3);
-  font-size: var(--fs-1);
+  margin: 0 0 var(--sp-2);
+  color: var(--fg-2);
+  font-size: var(--fs-2);
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -72,6 +83,29 @@
   color: var(--fg-4);
 }
 
+/* The section's own ask — a quiet text button that rests at the head's right edge. */
+.now-head .now-ask {
+  margin-left: auto;
+  padding: 2px var(--sp-2);
+  border: 0;
+  border-radius: var(--r-6);
+  background: none;
+  color: var(--fg-3);
+  font-size: var(--fs-2);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.now-head .now-ask:hover {
+  background: var(--bg-2);
+  color: var(--fg-1);
+}
+
+.now-head .now-ask:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 /* One grey line, not an empty box: a section with nothing in it is a sentence, not a frame. */
 .now-empty {
   margin: 0;
@@ -82,6 +116,7 @@
 
 .now-list {
   display: grid;
+  gap: var(--sp-0);
 }
 
 /* A row is a flex, not a grid: the sections do not agree on how many cells they have — a model
@@ -117,6 +152,26 @@
   min-width: 0;
   color: var(--fg-3);
   font-size: var(--fs-2);
+}
+
+/* A recent row and the chat it belongs to. The subtitle hangs under the row so two threads of
+   one name can be told apart; it lines up with the row's leading edge — the signal glyph before
+   the title is 7px or 13px depending on state, so no single indent lands under the title. */
+.now-item {
+  min-width: 0;
+  border-radius: var(--r-8);
+}
+
+.now-sub {
+  display: block;
+  padding: 0 var(--sp-2) var(--sp-1);
+  color: var(--fg-3);
+  font-size: var(--fs-2);
+}
+
+.now-item:hover .now-sub,
+.now-item:focus-within .now-sub {
+  color: var(--fg-2);
 }
 
 .now-state {

@@ -61,4 +61,31 @@ describe('Markdown', () => {
     fireEvent.click(container.querySelector('.codeblock-copy')!);
     await waitFor(() => expect(container.querySelector('.codeblock-copy')).toHaveTextContent('Press ⌘C'));
   });
+
+  it('hands a link to a local file to the caller instead of navigating away', () => {
+    const opened: string[] = [];
+    const { container } = render(
+      <Markdown text="[отчёт](reports/file.md) и [external](https://example.com/x.md)" onLocalLink={(path) => opened.push(path)} />,
+    );
+    const [local, external] = container.querySelectorAll('a');
+    // The click is taken, and the page does not follow the link.
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+    local.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    expect(opened).toEqual(['reports/file.md']);
+    // An external link is left alone: not the caller's, and still a plain link.
+    expect(external).toHaveAttribute('href', 'https://example.com/x.md');
+    expect(opened).toEqual(['reports/file.md']);
+  });
+
+  it('decodes a percent-encoded href once, so the link and the card resolve the same file', () => {
+    const opened: string[] = [];
+    const { container } = render(
+      <Markdown text="[отчёт](%D0%BE%D1%82%D1%87%D1%91%D1%82.md) [report](my%20report.md)" onLocalLink={(path) => opened.push(path)} />,
+    );
+    const [cyrillic, report] = container.querySelectorAll('a');
+    cyrillic.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    report.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    expect(opened).toEqual(['отчёт.md', 'my report.md']);
+  });
 });

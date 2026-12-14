@@ -61,4 +61,47 @@ describe('openStream', () => {
     expect(seen.length).toBeGreaterThan(1);
     expect(calls).toBeGreaterThan(1);
   });
+
+  it('gives up on a connection that never sends headers, and reconnects', async () => {
+    // A socket accepted but silent: fetch settles only when the watchdog aborts it.
+    const fetcher = vi.fn(
+      (_path: string, init?: RequestInit) =>
+        new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+        }),
+    );
+    vi.stubGlobal('fetch', fetcher);
+    const seen: Array<[string, boolean | undefined]> = [];
+    let close = () => {};
+    const first = new Promise<void>((resolve) => {
+      close = openStream('/threads/t/stream', {
+        onEvent: () => {},
+        onFail: (message, terminal) => {
+          seen.push([message, terminal]);
+          resolve();
+        },
+      });
+    });
+    await vi.advanceTimersByTimeAsync(15_000); // HEADER_LIMIT
+    await first;
+    expect(seen).toEqual([['The stream never answered', undefined]]);
+    // The loop keeps going: a fresh connection after the backoff.
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fetcher.mock.calls.length).toBeGreaterThanOrEqual(2);
+    close();
+  });
+
+  it('does not give up on a connection that answers within the limit', async () => {
+    const body = new ReadableStream<Uint8Array>({ start() {} }); // open, and silent
+    const fetcher = vi.fn(async () => new Response(body, { status: 200 }));
+    vi.stubGlobal('fetch', fetcher);
+    const seen: string[] = [];
+    const close = openStream('/threads/t/stream', {
+      onEvent: () => {},
+      onFail: (message) => seen.push(message),
+    });
+    await vi.advanceTimersByTimeAsync(20_000); // past HEADER_LIMIT, before SILENCE_LIMIT
+    expect(seen).toEqual([]);
+    close();
+  });
 });

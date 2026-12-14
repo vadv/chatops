@@ -260,6 +260,7 @@
 
 .ws-tools {
   margin-bottom: var(--sp-2);
+  flex-wrap: wrap;
 }
 
 .btn-upload {
@@ -334,6 +335,24 @@
 .secret-actions {
   display: flex;
   gap: var(--sp-0);
+}
+
+@media (max-width: 700px) {
+  /* A phone's width is the row's limit: the name breaks and the controls wrap
+     rather than push the row past the card. */
+  .secret-row {
+    flex-wrap: wrap;
+  }
+
+  .secret-name {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .secret-actions {
+    flex-wrap: wrap;
+  }
 }
 
 .secret-value {

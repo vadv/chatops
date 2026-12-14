@@ -123,8 +123,20 @@ export function foldTurns(blocks: Block[], openFrom = Number.POSITIVE_INFINITY):
     const broke = turn.some((i) => blocks[i].kind === 'tool' && blocks[i].ok === false);
     const folded = steps.slice(0, -1);
     // Two folded steps at the least: one would leave a summary saying `1 step · 1 call` above the
-    // answer, which is less than the card it replaced.
-    if (!live && !broke && folded.length > 1) {
+    // answer, which is less than the card it replaced. A single folded step folds only when it
+    // carried a call and finished, and the answer has text of its own to speak over it; a plain,
+    // failed, active, or unfinished step never folds alone.
+    const solo = folded.length === 1 ? blocks[folded[0]] : undefined;
+    const answer = steps.length > 0 ? blocks[steps[steps.length - 1]] : undefined;
+    const oneFold =
+      solo !== undefined &&
+      solo.kind === 'assistant' &&
+      solo.complete &&
+      solo.parts.some((p) => p.t === 'tool') &&
+      answer !== undefined &&
+      answer.kind === 'assistant' &&
+      answer.parts.some((p) => p.t === 'text' && p.text.trim() !== '');
+    if (!live && !broke && (folded.length > 1 || oneFold)) {
       out[folded[0]] = { fold: folded[0], into: folded };
       for (const i of folded.slice(1)) out[i] = { fold: folded[0] };
     }

@@ -1,5 +1,5 @@
 // The model's reasoning: open while the turn runs, so a short thought can still be read;
-// folded to a preview once the turn is over; a click always wins.
+// folded to a quiet disclosure once the turn is over; a click always wins.
 
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
@@ -15,6 +15,7 @@ describe('Thinking', () => {
     render(<Thinking text={text.slice(0, 10)} live turnLive open={true} />);
     expect(expanded()).toBe('true');
     expect(screen.getByText('Thinking')).toBeInTheDocument();
+    expect(screen.getByText('3 words')).toBeInTheDocument();
   });
 
   it('stays open after it is over, as long as the turn runs', () => {
@@ -25,10 +26,17 @@ describe('Thinking', () => {
     expect(screen.getByText(/The user wants a shell/)).toBeVisible();
   });
 
-  it('folds to a preview once the turn is over', () => {
+  it('folds once the turn is over, the header leaks no thought', () => {
     render(<Thinking text={text} live={false} turnLive={false} open={true} ms={526} />);
     expect(expanded()).toBe('false');
-    expect(screen.getByText('The user wants a shell.')).toBeInTheDocument();
+    // The header keeps the label, the duration and the chevron — no preview, no word count.
+    expect(head()).not.toHaveTextContent(/The user wants/);
+    expect(screen.queryByText('11 words')).not.toBeInTheDocument();
+    // A click still reveals it.
+    fireEvent.click(head());
+    expect(expanded()).toBe('true');
+    expect(screen.getByText('11 words')).toBeInTheDocument();
+    expect(screen.getByText(/The user wants a shell/)).toBeVisible();
   });
 
   it('follows the preference, but a click always wins', () => {

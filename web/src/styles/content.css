@@ -2,7 +2,7 @@
 
 .md {
   font-size: var(--fs-4);
-  line-height: 1.7;
+  line-height: var(--lh-prose);
   overflow-wrap: anywhere;
 }
 

@@ -1,8 +1,8 @@
 // The duty screen (§9.1). Not a landing: the heading, the paragraph and the prompt examples are
 // gone, and what is left is the composer and the six things an operator reads first.
 
-import { ArrowUp, Boxes, Bot, CalendarClock, Clock, Sparkles } from 'lucide-react';
-import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { ArrowUp, Bot, Boxes, CalendarClock, Clock, Play, Sparkles } from 'lucide-react';
+import { useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useAxis } from '../lib/axes';
 import { api, messageOf } from '../lib/api';
 import { cx } from '../lib/cx';
@@ -12,9 +12,9 @@ import { PREF_PROMPT } from '../lib/keys';
 import { usePref } from '../lib/prefs';
 import { navigate } from '../lib/router';
 import { providerHealth } from '../lib/signals';
-import { allThreads, jobsByNext, useStoreState } from '../lib/store';
+import { allThreads, jobsByNext, store, useStoreState } from '../lib/store';
 import { toast } from '../lib/toasts';
-import type { Container, ToolPolicy } from '../lib/types';
+import type { ChatMeta, Container, ToolPolicy } from '../lib/types';
 import { Attention } from './rail/Attention';
 import { ThreadRow } from './Sidebar';
 import { Hamburger, PolicyControl } from './ui';
@@ -24,32 +24,48 @@ function Nothing({ text }: { text: string }) {
   return <p className="now-empty">{text}</p>;
 }
 
-function Section({ label, icon, count, rows }: { label: string; icon: ReactNode; count?: number; rows: ReactNode }) {
+function Section({
+  label,
+  icon,
+  count,
+  rows,
+  action,
+}: {
+  label: string;
+  icon: ReactNode;
+  count?: number;
+  rows: ReactNode;
+  action?: ReactNode;
+}) {
   return (
     <section className="now-sec">
       <h2 className="now-head">
         {icon}
         {label}
         {count !== undefined && <span className="now-count num">{count}</span>}
+        {action}
       </h2>
       {rows}
     </section>
   );
 }
 
-/** A container and the chat that owns it — the service answers per chat and does not say. */
+/** One container and the chat that owns it — the service answers per chat and does not say. */
 type Hand = Container & { chat: string };
 
 /**
- * The containers of every chat, up only. There is no global endpoint for them, so this asks once
- * per chat and again whenever the service says something changed.
+ * The running containers across every chat, asked for only when the page says so. There is no
+ * global endpoint, so showing the overview fans out once per chat — which is exactly why it is not
+ * fetched on load: a reader arrives to read, not to poll the engine.
  */
-function useHands(chats: { id: string; title: string }[], version: Record<string, number>): Hand[] {
-  const [up, setUp] = useState<Hand[]>([]);
-  const stamp = chats.map((c) => `${c.id}:${version[c.id] ?? 0}`).join('|');
+function Containers({ chats }: { chats: ChatMeta[] }) {
+  const [shown, setShown] = useState(false);
+  const [hands, setHands] = useState<Hand[] | null>(null);
+  const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    let live = true;
+  function load() {
+    setShown(true);
+    setBusy(true);
     void Promise.all(
       chats.map((c) =>
         api
@@ -57,19 +73,44 @@ function useHands(chats: { id: string; title: string }[], version: Record<string
           .then((r) => r.containers)
           .catch(() => []),
       ),
-    ).then((all) => {
-      if (!live) return;
-      setUp(all.flatMap((list, i) => list.filter((c) => c.state === 'running').map((c) => ({ ...c, chat: chats[i].title }))));
-    });
-    return () => {
-      live = false;
-    };
-    // `stamp` is the change: `chats` and `version` are read through it, so a new container anywhere
-    // re-asks and nothing re-asks when neither moved.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stamp]);
+    )
+      .then((all) => {
+        setHands(all.flatMap((list, i) => list.filter((c) => c.state === 'running').map((c) => ({ ...c, chat: chats[i].title }))));
+      })
+      .finally(() => setBusy(false));
+  }
 
-  return up;
+  return (
+    <Section
+      label="Containers"
+      icon={<Boxes size={12} />}
+      count={hands ? hands.length : undefined}
+      rows={
+        !shown ? (
+          <Nothing text="Ask to see what is running." />
+        ) : busy && !hands ? (
+          <Nothing text="Asking the engine…" />
+        ) : hands && hands.length ? (
+          <div className="now-list">
+            {hands.map((c) => (
+              <div className="now-row" key={c.id}>
+                <span className="now-name ellipsis">{c.name}</span>
+                <span className="now-where ellipsis">{c.chat}</span>
+                <span className="now-state num ellipsis">{c.status}</span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <Nothing text="Nothing is running. A container starts with the agent's first command." />
+        )
+      }
+      action={
+        <button type="button" className="now-ask" onClick={load} disabled={busy}>
+          {shown ? 'Refresh' : 'Show'}
+        </button>
+      }
+    />
+  );
 }
 
 export function Home() {
@@ -90,7 +131,9 @@ export function Home() {
   const recent = threads.filter((t) => t.status !== 'running').slice(0, 6);
   const chatTitle = (chat: string) => state.chats.find((c) => c.id === chat)?.title ?? 'chat';
   const providers = state.providers?.providers ?? [];
-  const hands = useHands(state.chats, state.containersVersion);
+  // What an operator resumes: the threads mid-turn. The rail carries the same list when it is
+  // pinned; on a narrow screen it renders under the composer instead.
+  const running = threads.filter((t) => t.status === 'running');
 
   async function start() {
     const message = text.trim();
@@ -102,7 +145,10 @@ export function Home() {
         prompt: prompt?.id ?? 'default',
         ...policy,
       });
+      // On screen at once, without waiting for the stream: a down SSE must not hide the chat.
+      store.upsertChat(chat);
       const thread = await api.createThread(chat.id);
+      store.upsertThread(thread);
       await api.postMessage(thread.id, message);
       setText('');
       navigate(`/t/${thread.id}`);
@@ -125,7 +171,7 @@ export function Home() {
       <header className="topbar">
         <Hamburger />
         <div className="topbar-heading">
-          <span className="page-title">Now</span>
+          <span className="page-title">Workspace</span>
         </div>
       </header>
 
@@ -169,6 +215,44 @@ export function Home() {
         {/* Drawn by the rail's own component: an operator reads the same two lists in the same
             order in both places, and two implementations of one list is two to keep in step. */}
         {!wide && <Attention state={state} />}
+
+        {/* The rail's running section, for the screen without the rail: one tap back into a
+            thread that is still working. */}
+        {!wide && running.length > 0 && (
+          <Section
+            label="Resume"
+            icon={<Play size={12} />}
+            count={running.length}
+            rows={
+              <div className="now-list">
+                {running.map((t) => (
+                  <ThreadRow key={t.id} thread={t} active={false} seen={state.seen} />
+                ))}
+              </div>
+            }
+          />
+        )}
+
+        <Section
+          label="Recent"
+          icon={<Clock size={12} />}
+          rows={
+            recent.length ? (
+              <div className="now-list">
+                {/* The wrapper carries the key and the subtitle: two threads of one name are told
+                    apart by the chat underneath. ThreadRow keeps its own shape. */}
+                {recent.map((t) => (
+                  <div className="now-item" key={t.id}>
+                    <ThreadRow thread={t} active={false} seen={state.seen} />
+                    <span className="now-sub ellipsis">{chatTitle(t.chat)}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <Nothing text="No threads yet." />
+            )
+          }
+        />
 
         <Section
           label="Soon"
@@ -232,42 +316,7 @@ export function Home() {
           }
         />
 
-        <Section
-          label="Hands"
-          icon={<Boxes size={12} />}
-          count={hands.length}
-          rows={
-            hands.length ? (
-              <div className="now-list">
-                {hands.map((c) => (
-                  <div className="now-row" key={c.id}>
-                    <span className="now-name ellipsis">{c.name}</span>
-                    <span className="now-where ellipsis">{c.chat}</span>
-                    <span className="now-state ellipsis">{c.status}</span>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <Nothing text="Nothing is running. A container starts with the agent's first command." />
-            )
-          }
-        />
-
-        <Section
-          label="Recent"
-          icon={<Clock size={12} />}
-          rows={
-            recent.length ? (
-              <div className="now-list">
-                {recent.map((t) => (
-                  <ThreadRow key={t.id} thread={t} active={false} seen={state.seen} />
-                ))}
-              </div>
-            ) : (
-              <Nothing text="No threads yet." />
-            )
-          }
-        />
+        <Containers chats={state.chats} />
       </div>
     </div>
   );

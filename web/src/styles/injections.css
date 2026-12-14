@@ -361,7 +361,7 @@
 }
 .jobs-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
   gap: var(--sp-3);
   align-items: start;
 }
@@ -720,9 +720,9 @@ button.job-name:hover {
    stick to the bottom of what scrolls, and bleed into its padding. */
 .dialog .inj-actions {
   position: sticky;
-  bottom: 0;
+  bottom: calc(-1 * var(--sp-4));
   z-index: 2;
-  margin: var(--sp-1) -18px -16px;
+  margin: var(--sp-1) -16px -16px;
   padding: var(--sp-2) var(--sp-4) var(--sp-3);
   background: var(--bg-2);
   border-top: 1px solid var(--line-1);

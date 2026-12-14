@@ -10,8 +10,29 @@ const listeners = new Set<(path: string) => void>();
 
 const current = () => location.pathname + location.search;
 
+/** An in-app path: it starts at the root, and is not a protocol-relative one. */
+export function isLocalPath(to: unknown): boolean {
+  return typeof to === 'string' && to.startsWith('/') && !to.startsWith('//');
+}
+
+/**
+ * The thread a settings entry was opened from, by its id: the origin rides in the pushed
+ * entry's state (`navigate`), and only a `/t/:id` route can name one. Anything else — home,
+ * admin, a foreign path, or the nothing a direct or legacy entry remembers — is null.
+ */
+export function originThreadId(from: unknown): string | null {
+  if (typeof from !== 'string' || !isLocalPath(from)) return null;
+  const parts = from.split('?')[0].split('/').filter(Boolean);
+  return parts[0] === 't' && parts[1] !== undefined ? parts[1] : null;
+}
+
 export function navigate(to: string, replace = false) {
-  history[replace ? 'replaceState' : 'pushState'](null, '', to);
+  // A settings sheet pushed from inside the app remembers where it was opened from, so
+  // closing it can return to the thread it came from. A replace — the legacy redirect — and
+  // a direct load remember no origin, and closing falls back to home.
+  const settings = to.split('?')[0].endsWith('/settings');
+  const state = !replace && settings ? { from: current() } : null;
+  history[replace ? 'replaceState' : 'pushState'](state, '', to);
   const path = current();
   // Same tick: the address bar and the screen never disagree.
   flushSync(() => {

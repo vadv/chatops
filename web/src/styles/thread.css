@@ -222,13 +222,43 @@
   max-width: none;
 }
 
-/* Whose line it is, said once above the message rather than by the colour of a box. */
-.tl-who {
-  display: block;
+/* Whose line it is, said once above the message rather than by the colour of a box: a small
+   strip holding the author and the copy button. The copy icon is quiet but visible, and takes
+   its full colour on hover or focus; it keeps its place, so nothing shifts around it. */
+.message-head {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+/* The user's strip sits above the bubble; the assistant's sits in the step's own gap. */
+.tl-row[data-kind='user'] .message-head {
   margin-bottom: var(--sp-1);
+}
+
+.tl-who {
   color: var(--blue);
   font-size: var(--fs-2);
+  font-weight: 500;
   letter-spacing: var(--track-label);
+}
+
+.step-author {
+  color: var(--fg-1);
+  font-size: var(--fs-2);
+  font-weight: 500;
+  letter-spacing: var(--track-label);
+}
+
+.message-copy {
+  opacity: 0.55;
+  transition: opacity var(--t-1) var(--ease);
+}
+
+.message-head:hover .message-copy,
+.message-copy:hover,
+.message-copy:focus-visible {
+  opacity: 1;
 }
 
 /* A notice sits on the left like every other row (§8.8). Centred, it read as a toast floating
@@ -248,11 +278,17 @@
 
 .user-msg {
   position: relative;
-  padding: 0 var(--sp-3);
+  /* A soft, subtly tinted block that hugs the operator's words, in place of the old 2px
+     bar. It reads as the human's voice in the timeline: rounded and calm, on a wash of
+     the thread's blue, and it keeps its own shape however short or long the message is. */
+  width: fit-content;
+  max-width: 100%;
+  padding: var(--sp-2) var(--sp-4);
+  border: 1px solid color-mix(in oklab, var(--blue) 20%, transparent);
+  border-radius: var(--r-10);
+  background: color-mix(in oklab, var(--blue) 10%, transparent);
   font-size: var(--fs-4);
   line-height: 1.6;
-  /* A 2px blue bar on the left, the way the injection's own bar says whose it is. */
-  border-left: 2px solid var(--blue);
 }
 
 /* The operator's words are Markdown like the model's: a code block pasted in a message
@@ -275,8 +311,7 @@
 
 .user-msg.ghost {
   padding-right: var(--sp-6);
-  border-style: dashed;
-  border-color: var(--amber-line);
+  border: 1px dashed var(--amber-line);
   background: var(--amber-soft);
   color: var(--fg-1);
   white-space: pre-wrap;
@@ -376,29 +411,22 @@
   }
 }
 
-/* The row the step ends on. It is `--h-row` tall — exactly the height of the copy button in it —
-   and the meta figures already filled it, so hosting the button here costs a step no height.
-   Floating it at the step's top-right instead put it in the reasoning head's corner: both are 28px
-   wide and both sat at `right: 0`, so the button covered the chevron that unfolds the reasoning. */
+/* The row the step ends on: the token figures, and nothing else — the copy button moved up into
+   the author strip. It takes no height of its own, so a step with nothing to report costs no
+   empty row. */
 .step-foot {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: var(--sp-2);
-  min-height: var(--h-row);
+}
+
+.step-foot:empty {
+  display: none;
 }
 
 .step-foot .step-meta {
   min-height: 0;
-}
-
-.step-copy {
-  opacity: 0;
-  transition: opacity var(--t-1) var(--ease);
-}
-
-.step:hover .step-copy {
-  opacity: 1;
 }
 
 .thinking {
@@ -410,7 +438,7 @@
   align-items: center;
   gap: var(--sp-2);
   width: 100%;
-  min-height: 28px;
+  min-height: var(--h-row);
   padding: var(--sp-0) var(--sp-1) var(--sp-0) 0;
   color: var(--fg-2);
   font-size: var(--fs-2);
@@ -425,10 +453,8 @@
 }
 
 .thinking-label {
-  color: var(--violet);
   font-weight: 500;
 }
-
 .thinking.live .thinking-label {
   background: linear-gradient(90deg, var(--violet) 20%, var(--fg-0) 50%, var(--violet) 80%);
   background-size: 200% 100%;
@@ -444,15 +470,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-.thinking-preview {
-  flex: 1;
-  min-width: 0;
-  color: var(--fg-3);
-  font-style: italic;
-}
-
 .thinking-head .chev {
-  margin-left: auto;
+  flex: none;
   color: var(--fg-4);
 }
 
@@ -534,32 +553,32 @@
 /* the left rail says what state the call is in, without shifting the layout */
 .tool.streaming {
   box-shadow:
-    inset 3px 0 0 var(--fg-4),
+    inset 2px 0 0 var(--fg-4),
     var(--shadow-1);
 }
 
 .tool.running {
   box-shadow:
-    inset 3px 0 0 var(--amber),
+    inset 2px 0 0 color-mix(in oklab, var(--amber) 70%, var(--bg-2)),
     var(--shadow-1);
 }
 
 .tool.ok {
   box-shadow:
-    inset 3px 0 0 var(--mint),
+    inset 2px 0 0 color-mix(in oklab, var(--mint) 62%, var(--bg-2)),
     var(--shadow-1);
 }
 
 .tool.fail {
   box-shadow:
-    inset 3px 0 0 var(--red),
+    inset 2px 0 0 color-mix(in oklab, var(--red) 78%, var(--bg-2)),
     var(--shadow-1);
 }
 
 /* a call the process died on: nothing more will arrive, so it is not waiting */
 .tool.interrupted {
   box-shadow:
-    inset 3px 0 0 var(--fg-3),
+    inset 2px 0 0 var(--fg-3),
     var(--shadow-1);
 }
 
@@ -698,6 +717,8 @@
 }
 
 .turn-steps .chev {
+  flex: none;
+  color: var(--fg-4);
   transition: transform var(--t-1) var(--ease);
 }
 
@@ -709,7 +730,7 @@
   display: grid;
   gap: var(--sp-1);
   margin: 0;
-  padding: 0 0 var(--sp-2);
+  padding: var(--sp-1) 0 var(--sp-2);
   list-style: none;
 }
 
@@ -1556,14 +1577,14 @@
 
 .composer-box {
   display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  /* One row of message and controls, 44px, and a second line of text when the message is long. */
-  min-height: var(--h-row-touch);
-  gap: var(--sp-1);
+  flex-direction: column;
+  /* One dock, two rows: the message takes the top, the toolbar sits under it. The radius and
+     the lift are what make it read as a single elevated surface rather than a flat field. */
+  gap: var(--sp-2);
+  padding: var(--sp-2);
   max-width: var(--content);
   margin: 0 auto;
-  border-radius: var(--r-10);
+  border-radius: var(--r-16);
   background: var(--bg-2);
   border: 1px solid var(--line-2);
   box-shadow: var(--shadow-2);
@@ -1581,26 +1602,35 @@
 
 .composer-box textarea {
   display: block;
-  /* The message and its controls share one 44px row (§7): the text takes what is left. */
-  flex: 1;
+  /* The message owns the dock's top row: full width, a comfortable measure, and it grows
+     with the draft up to the dock's own ceiling instead of sharing one cramped line. */
+  width: 100%;
+  flex: none;
   min-width: 0;
-  /* One line of 20px in a 44px box with the bar's padding under it. */
-  min-height: 20px;
+  min-height: 44px;
   max-height: 40dvh;
   field-sizing: content;
   resize: none;
   border: 0;
   outline: 0;
   background: none;
-  align-self: center;
-  padding: 0 var(--sp-1) 0 var(--sp-4);
+  padding: var(--sp-1) var(--sp-2);
   color: var(--fg-0);
   font-size: var(--fs-4);
-  line-height: 20px;
+  line-height: 1.5;
 }
 
 .composer-box textarea::placeholder {
   color: var(--fg-3);
+}
+
+/* The toolbar row: actions on the left, the provider and the quiet secondary readouts in the
+   middle, send and stop on the right — all on the dock's own surface. */
+.composer-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
 }
 
 .composer-bar {
@@ -1608,17 +1638,21 @@
   align-items: center;
   flex: none;
   gap: var(--sp-1);
-  /* The controls sit on the text's own line, at its foot: the box is 44 until the message
-     grows past one line. */
-  align-self: center;
-  padding: 0 var(--sp-2) 0 0;
+}
+
+.composer-send {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: var(--sp-1);
+  margin-left: auto;
 }
 
 .composer-bar .icon-btn {
-  width: 26px;
-  height: 26px;
-  min-width: 26px;
-  min-height: 26px;
+  width: var(--h-row);
+  height: var(--h-row);
+  min-width: var(--h-row);
+  min-height: var(--h-row);
 }
 
 .composer-chip {
@@ -1673,8 +1707,8 @@
 .send {
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: var(--h-control);
+  height: var(--h-control);
   flex: none;
   border-radius: var(--r-8);
   background: var(--acc);
@@ -1822,9 +1856,10 @@
 }
 
 @media (max-width: 700px) {
-  /* A phone has no room for the attach button, the chips and the send button on one line. The
-     send button stays in place; the rest scrolls inside their group. */
-  .composer-right .menu:has(.num) {
+  /* A phone has no room for the readouts beside the provider and the send. The context, cache
+     and agent readouts give up their space; the provider keeps the toolbar's middle. */
+  .statusline .sl-seg.num,
+  .statusline > button.sl-seg {
     display: none;
   }
 }
@@ -1836,9 +1871,9 @@
   align-items: center;
   flex-wrap: wrap;
   gap: var(--sp-2);
-  /* Its own row above the message, not a chip among the controls. */
-  flex: 1 0 100%;
-  padding: var(--sp-2) var(--sp-4) 0;
+  /* Its own row in the dock, between the message and the toolbar — not a chip among controls. */
+  flex: none;
+  padding: var(--sp-1) 0 0;
 }
 
 .pending {
@@ -1950,26 +1985,22 @@
   text-underline-offset: 2px;
 }
 
-/* ---- the status line under the composer (§7) --------------------------------------------- */
+/* ---- the status line in the composer dock (§7) -------------------------------------------- */
 
-/* One line of values, 24px: what the thread costs and who it asks. It sits under the box rather
-   than inside it — the box is the message, and a value does not belong in the message. */
+/* One line of values riding the dock's toolbar row: the provider the thread asks, and the quiet
+   readouts of what the next prompt costs. It is part of the dock now, not a bar beneath it. */
 .statusline {
   display: flex;
   align-items: center;
   gap: var(--sp-1);
-  max-width: var(--content);
+  /* It rides the dock's toolbar row now, between the actions and the send: it takes the space
+     that is left, and clips rather than let a long readout reach the send. */
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
   min-height: var(--h-status);
-  margin: var(--sp-1) auto 0;
-  padding: 0 var(--sp-2);
-  overflow-x: auto;
-  scrollbar-width: none;
   color: var(--fg-3);
   font-size: var(--fs-2);
-}
-
-.statusline::-webkit-scrollbar {
-  display: none;
 }
 
 /* A segment is a value with its own hover, whether it opens something or only explains. */
@@ -1994,6 +2025,14 @@ button.sl-seg:hover,
 .menu-trigger:hover .sl-seg {
   background: var(--bg-3);
   color: var(--fg-1);
+}
+
+/* The provider is the value an operator acts on from the dock, so it rests as a chip — a step
+   brighter than the readouts around it — and the picker stays one click away. */
+.statusline > :first-child .sl-seg {
+  color: var(--fg-1);
+  background: var(--bg-3);
+  font-weight: 500;
 }
 
 /* The dot is the server's health, and the only red on a healthy line is a refusal. */
@@ -2023,6 +2062,17 @@ button.sl-seg:hover,
 
 .sl-seg.bad {
   color: var(--red);
+}
+
+/* The picker's mark on the service's preselected server: what a new thread starts with, named
+   so the chip's concrete name has a reference. It is no choice this thread has made. */
+.menu-item .opt-default {
+  margin-left: var(--sp-1);
+  padding: 0 var(--sp-1);
+  border-radius: var(--pill);
+  background: var(--bg-3);
+  color: var(--fg-4);
+  font-size: var(--fs-1);
 }
 
 /* The delivery control is the one that acts on the next message, so it sits apart from the

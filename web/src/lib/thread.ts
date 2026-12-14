@@ -31,6 +31,15 @@ export interface ThreadState {
 /** Only the end of a long stream is kept while it runs: that is the part being read. */
 const LIVE_TAIL = 60_000;
 
+/** The snapshot opens every connection, and it usually lands at once; a socket that stays
+ *  open without one would leave the page blank. After this grace with no snapshot and no
+ *  cache, ask for the history over GET instead. */
+const SNAPSHOT_GRACE = 2_000;
+
+/** A fallback GET that has not answered within this long is not coming: the spin ends with
+ *  the failure state, like any other unreachable history. */
+const HISTORY_TIMEOUT = 5_000;
+
 type Event = Record<string, unknown>;
 
 interface Snapshot {
@@ -61,8 +70,31 @@ function upsert(blocks: Block[], block: Block): Block[] {
 }
 
 /** Fold `incoming` into `existing`; on the same seq the incoming block wins. */
+/** Fold `incoming` into `existing`, both ascending by seq; on the same seq the incoming
+ *  block wins. One pass, because the old reduce copied the whole list per incoming block —
+ *  a sixty-block window into a thousand-block cache copied it sixty times. */
 function merge(existing: Block[], incoming: Block[]): Block[] {
-  return incoming.reduce((acc, block) => upsert(acc, block), existing);
+  if (incoming.length === 0) return existing;
+  if (existing.length === 0) return incoming.slice();
+  const out: Block[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < existing.length || j < incoming.length) {
+    if (j < incoming.length && (i >= existing.length || existing[i].seq >= incoming[j].seq)) {
+      const block = incoming[j++];
+      while (i < existing.length && existing[i].seq === block.seq) i++; // the incoming wins
+      out.push(block);
+    } else {
+      out.push(existing[i++]);
+    }
+  }
+  return out;
+}
+
+/** True when `blocks` is one unbroken run spanning `total` blocks: nothing older is missing. */
+function coversTotal(blocks: Block[], total: number): boolean {
+  if (blocks.length < total) return false;
+  return blocks.every((b, i) => i === 0 || b.seq === blocks[i - 1].seq + 1);
 }
 
 export class ThreadStore {
@@ -83,6 +115,10 @@ export class ThreadStore {
   private frame = 0;
   private fallback: ReturnType<typeof setTimeout> | undefined;
   private close: (() => void) | null = null;
+  /** Waiting for the snapshot that opens a connection: see `scheduleHistory`. */
+  private grace: ReturnType<typeof setTimeout> | undefined;
+  /** Bumped per fallback request and on disconnect; a response from an older epoch is stale. */
+  private historyEpoch = 0;
   private loadingOlder = false;
   private samples: Array<{ at: number; chars: number }> = [];
 
@@ -125,12 +161,21 @@ export class ThreadStore {
       // Not `live` yet: the socket being open says nothing about the transcript. Every
       // connection starts with a snapshot, and that is what makes the thread live — calling it
       // live here shows an empty thread for the moment the snapshot is still in flight.
-      onOpen: () => this.set({ error: null }),
+      // A failure with no snapshot behind it stays: the socket opening is not history, and
+      // clearing the error here would hide a thread whose history has not landed.
+      onOpen: () => {
+        if (this.state.meta) this.set({ error: null });
+      },
       onFail: (message, terminal) => this.set({ connection: terminal ? 'failed' : 'reconnecting', error: message }),
     });
+    this.scheduleHistory();
   }
 
   private disconnect() {
+    clearTimeout(this.grace);
+    this.grace = undefined;
+    // A fallback request in flight answers to a connection that is gone.
+    this.historyEpoch++;
     this.close?.();
     this.close = null;
   }
@@ -142,15 +187,82 @@ export class ThreadStore {
     this.connect();
   }
 
+  /** The snapshot is what makes the thread live, and it usually lands at once; a socket that
+   *  stays open without one would leave the page on "Opening thread…" forever. After a short
+   *  grace with no snapshot and nothing cached, ask for the history over GET, so the thread
+   *  shows something while the connection is still being made. */
+  private scheduleHistory() {
+    clearTimeout(this.grace);
+    if (this.state.meta || this.state.blocks.length) return;
+    this.grace = setTimeout(() => {
+      this.grace = undefined;
+      void this.fetchHistory();
+    }, SNAPSHOT_GRACE);
+  }
+
+  private async fetchHistory() {
+    // The stream already answered 404 for this thread: a GET cannot make it less gone, and
+    // a history landing here would hide the 404 the operator has to see.
+    if (this.state.error === 'not-found') return;
+    const epoch = ++this.historyEpoch;
+    // The fallback ends the spin, it does not join it: a GET that never answers is answered
+    // with the failure state, and whatever lands later is stale like any other.
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    const stalled = new Promise<never>((_, reject) => {
+      deadline = setTimeout(() => reject(new Error('the history request did not answer')), HISTORY_TIMEOUT);
+    });
+    try {
+      const page = await Promise.race([api.thread(this.id), stalled]);
+      // Stale: the snapshot itself has spoken since, the connection moved on, or the thread
+      // is gone — a success here would hide the 404.
+      if (epoch !== this.historyEpoch || this.state.meta || this.state.error === 'not-found') return;
+      this.set({
+        meta: page.meta,
+        blocks: page.blocks,
+        total: page.total,
+        hasMore: page.has_more,
+        error: null,
+        // Joined while a turn was running: the service stamped when it began.
+        runningSince: page.meta.status === 'running' ? Date.parse(page.meta.updated) : null,
+      });
+    } catch (err) {
+      // The socket is open but silent and the history is unreachable: say so rather than spin
+      // on "Opening thread…". The stream keeps trying; retry() opens a fresh connection.
+      if (epoch !== this.historyEpoch || this.state.meta || this.state.error === 'not-found') return;
+      this.set({ connection: 'failed', error: messageOf(err) });
+    } finally {
+      clearTimeout(deadline);
+    }
+  }
+
+  /** True when the cached range connects to the window: nothing cached, nothing incoming,
+   *  overlap, or the window starts right where the cache ends. */
+  private joins(window: Block[]): boolean {
+    const cached = this.state.blocks;
+    if (cached.length === 0 || window.length === 0) return true;
+    return window[0].seq <= cached[cached.length - 1].seq + 1;
+  }
+
   apply(event: Event) {
     switch (event.type) {
       case 'snapshot': {
         const s = event as unknown as Snapshot;
+        clearTimeout(this.grace);
+        this.grace = undefined;
+        // The window is the newest blocks. If the cached range is disjoint from it — blocks
+        // arrived while the thread was away — joining would splice two ranges with a hole
+        // between, and the older-page API paginates from the oldest visible seq, so nothing
+        // could ever fill the hole. Drop the stale slice instead: paging down from the
+        // window's first seq refills what is missing. A contiguous cache keeps its older
+        // pages.
+        const blocks = this.joins(s.blocks) ? merge(this.state.blocks, s.blocks) : s.blocks;
         this.set({
           meta: s.meta,
-          blocks: merge(this.state.blocks, s.blocks),
+          blocks,
           total: s.total,
-          hasMore: s.has_more,
+          // The window's has_more counts from the window, not from the cache: a joined cache
+          // that already spans every block has nothing older to page in.
+          hasMore: s.has_more && !coversTotal(blocks, s.total),
           connection: 'live',
           error: null,
           // Joined while a turn was running: the service stamped when it began.
@@ -258,6 +370,10 @@ export class ThreadStore {
     this.loadingOlder = true;
     try {
       const page = await api.blocksBefore(this.id, first);
+      // The range moved while the page was in flight — a reconnect window the cache could not
+      // join replaced it — and splicing this page under a window it no longer touches would
+      // leave a gap no later page can fill: paging goes down from the oldest visible seq.
+      if (this.state.blocks[0]?.seq !== first) return;
       this.set({ blocks: merge(this.state.blocks, page.blocks), hasMore: page.has_more });
     } catch (err) {
       toast(messageOf(err), 'error');

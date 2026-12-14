@@ -1,15 +1,14 @@
 // One model call: its reasoning, its text, the tools it called, and what they returned.
 
-import { Check, ChevronDown, Copy, Wrench, X } from 'lucide-react';
-import { copyText } from '../../lib/clipboard';
-import { memo, useEffect, useState } from 'react';
+import { Check, ChevronDown, Wrench, X } from 'lucide-react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { cx } from '../../lib/cx';
 import { compact, duration } from '../../lib/format';
 import { callRuns } from '../../lib/timeline';
-import { toast } from '../../lib/toasts';
 import type { AssistantBlock, ToolBlock } from '../../lib/types';
 import { Markdown } from '../Markdown';
-import { IconButton } from '../ui';
+import { AssistantAttachments, type AssistantAttachmentsHandle } from './AssistantAttachments';
+import { MessageHead } from './MessageHead';
 import { Thinking } from './Thinking';
 import { ToolCard } from './ToolCard';
 
@@ -180,14 +179,22 @@ export const AssistantStep = memo(function AssistantStep({
     .map((p) => p.text)
     .join('\n\n');
 
+  // Files the answer mentions, and the preview a clicked link opens: one handle, so a
+  // link in the text and a card are the same door.
+  const filesRef = useRef<AssistantAttachmentsHandle>(null);
+  const openLocalFile = useCallback((path: string) => filesRef.current?.open(path), []);
+
   return (
     <div className={cx('step', live && 'live')}>
+      {text.trim() && <MessageHead who="Assistant" text={text} live={live} />}
       {live && block.parts.length === 0 && <Thinking text="" live turnLive open={showThinking} />}
       {block.parts.map((part, i) => {
         if (part.t === 'thinking') {
           return <Thinking key={i} text={part.text} ms={part.ms} live={isLive(block, i)} turnLive={turnLive} open={showThinking} />;
         }
-        if (part.t === 'text') return <Markdown key={i} text={part.text} caret={isLive(block, i)} />;
+        // A local link is taken here even while the text streams: the click must not leave
+        // the page, and there is simply nothing to open until the answer is finished.
+        if (part.t === 'text') return <Markdown key={i} text={part.text} caret={isLive(block, i)} onLocalLink={openLocalFile} />;
         // A run of calls is one line; a lone call is its own card (§8.6).
         const run = runs.find((r) => r.includes(i));
         if (run && run.length > 1 && run[0] !== i) return null;
@@ -219,26 +226,13 @@ export const AssistantStep = memo(function AssistantStep({
           />
         );
       })}
-      {/* The step's own row: what it cost, and the button that takes it away. Both were at the
-          step's right edge and both are 28px, so the floating copy button sat on the reasoning
-          chevron — same corner, same column. In a row of them they simply sit side by side. */}
+      {/* Files the finished answer mentions: cards under it, never while it streams. */}
+      {!live && text.trim() && <AssistantAttachments ref={filesRef} chat={chat} text={text} />}
+
+      {/* The step's own row: what it cost. The copy button lives in the head of the message. */}
       {!live && (
         <div className="step-foot">
           <StepMeta block={block} prev={prev} />
-          {text.trim() && (
-            <IconButton
-              size="s"
-              label="Copy message"
-              icon={<Copy size={13} />}
-              className="step-copy"
-              onClick={() =>
-                void copyText(text).then(
-                  () => toast('Copied', 'ok'),
-                  () => toast('Could not copy', 'error'),
-                )
-              }
-            />
-          )}
         </div>
       )}
     </div>

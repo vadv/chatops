@@ -47,10 +47,12 @@ import { pendingQuestionCall, resultsByCall, threadStore, useThread } from '../l
 import { toast } from '../lib/toasts';
 import type { AssistantBlock, Block, Job } from '../lib/types';
 import { Markdown } from './Markdown';
+import { ChatActions } from './ChatActions';
 import { useDockShortcut } from '../lib/terminals';
 import { Injections, openInjections } from './injections/Injections';
 import { AssistantStep } from './thread/AssistantStep';
 import { Attachment } from './thread/Attachment';
+import { MessageHead } from './thread/MessageHead';
 import { Minimap } from './thread/Minimap';
 import { Composer, putInComposer } from './thread/Composer';
 import { QueueCard } from './thread/QueueCard';
@@ -237,7 +239,7 @@ function TurnSummary({
       <Row seq={steps[0].block.seq} ts={steps[0].block.ts} kind="assistant" mark="tool" time={time}>
         <button type="button" className="turn-steps" onClick={() => setOpen(!open)} aria-expanded={open}>
           <ChevronRight size={12} className={cx('chev', open && 'open')} />
-          <span>{bits.join(' · ')}</span>
+          <span>Activity · {bits.join(' · ')}</span>
         </button>
       </Row>
       {/* The steps as they were, each on its own row of the same rail: a summary is a record that
@@ -576,7 +578,12 @@ export function ThreadView({ id }: { id: string }) {
       <header className={`topbar${chat?.mode === 'act' ? ' is-act' : ''}`}>
         <Hamburger />
         <div className="topbar-heading">
-          <button type="button" className="crumb" onClick={() => navigate(chat ? `/c/${chat.id}` : '/')}>
+          <button
+            type="button"
+            className="crumb"
+            data-tip={chat ? "Open the chat's settings" : undefined}
+            onClick={() => navigate(chat ? `/c/${chat.id}/settings` : '/')}
+          >
             {chat?.title ?? 'chat'}
           </button>
           <span className="crumb-sep" aria-hidden="true">
@@ -616,6 +623,7 @@ export function ThreadView({ id }: { id: string }) {
             since={state.runningSince}
             rate={state.rate}
           />
+          {chat && <ChatActions chat={chat} currentThread={id} />}
           {meta && chat && (
             <PolicyControl
               policy={policyOf(chat)}
@@ -674,6 +682,8 @@ export function ThreadView({ id }: { id: string }) {
           <div className="scroller" ref={scroller} onScroll={onScroll}>
             <div className="tl-wrap">
               <Minimap blocks={state.blocks} onJump={jumpTo} />
+              {/* A loaded meta is history even at zero blocks: the service answered, so the wait
+                  ends and the connection shows honestly beside an empty thread. */}
               {empty && state.connection === 'failed' ? (
                 <div className="thread-wait failed" role="alert">
                   <TriangleAlert size={15} /> <span>{state.error ?? 'This thread could not be opened.'}</span>
@@ -681,7 +691,7 @@ export function ThreadView({ id }: { id: string }) {
                     Try again
                   </Button>
                 </div>
-              ) : empty && state.connection !== 'live' ? (
+              ) : empty && state.connection !== 'live' && state.meta == null ? (
                 <div className="thread-wait" role="status">
                   <Spinner /> <span className="shimmer">Opening thread…</span>
                 </div>
@@ -730,7 +740,7 @@ export function ThreadView({ id }: { id: string }) {
                     } else if (b.kind === 'user') {
                       rows.push(
                         <Row key={b.seq} seq={b.seq} ts={b.ts} kind="user" mark="user" time={time}>
-                          <span className="tl-who">you</span>
+                          <MessageHead who="You" text={b.text} />
                           <div className="user-msg">
                             <Markdown text={b.text} />
                             {b.attachments && b.attachments.length > 0 && (
@@ -823,7 +833,7 @@ export function ThreadView({ id }: { id: string }) {
               thread={id}
               chat={state.meta?.chat}
               running={running}
-              disabled={state.connection !== 'live' && state.blocks.length === 0}
+              disabled={state.connection !== 'live' && state.blocks.length === 0 && state.meta == null}
               promptId={chat?.prompt}
               provider={state.meta?.provider}
               contextStamp={state.blocks.at(-1)?.seq ?? 0}
