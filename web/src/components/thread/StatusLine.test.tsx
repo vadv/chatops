@@ -1,23 +1,43 @@
 // The status line: what it says about the model when there is none, and how the four parts of
 // the window are split. Both are the numbers an operator acts on, so both are pinned.
-import { cleanup, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { State } from '../../lib/store';
 import { CacheBreakdown, cacheShare, cacheTotals, contextParts, modelState, StatusLine } from './StatusLine';
+
+// The store is module-level, so the mock reads a box that each test fills, as Home.test.tsx does:
+// the status line reads the service default off it.
+const box: { current: State } = {
+  current: {
+    chats: [],
+    threads: {},
+    jobs: {},
+    prompts: [],
+    tools: [],
+    providers: { providers: [], default: '' },
+    seen: {},
+    containersVersion: {},
+  } as unknown as State,
+};
+vi.mock('../../lib/store', async (orig) => {
+  const real = await orig<typeof import('../../lib/store')>();
+  return { ...real, useStoreState: () => box.current };
+});
 
 afterEach(cleanup);
 
 describe('modelState', () => {
-  it('names the server the thread follows when it has chosen none', () => {
-    expect(modelState(null, ['local', 'remote'], 'local')).toEqual({ kind: 'ok', name: 'local' });
+  it('treats a thread that has chosen no server as having none — the service default answers no thread', () => {
+    expect(modelState(null, ['local', 'remote'])).toEqual({ kind: 'none' });
+    expect(modelState(undefined, ['local'])).toEqual({ kind: 'none' });
   });
 
-  it('is the one fault that stops sending when there is no server to follow either', () => {
-    expect(modelState(null, ['local'], '')).toEqual({ kind: 'none' });
-    expect(modelState(null, [], '')).toEqual({ kind: 'none' });
+  it('names the server a thread has chosen when it is one that exists', () => {
+    expect(modelState('remote', ['local', 'remote'])).toEqual({ kind: 'ok', name: 'remote' });
   });
 
   it('says so when the thread names a server that is gone', () => {
-    expect(modelState('retired', ['local'], 'local')).toEqual({ kind: 'bad', name: 'retired', why: 'gone' });
+    expect(modelState('retired', ['local'])).toEqual({ kind: 'bad', name: 'retired', why: 'gone' });
   });
 });
 
@@ -155,5 +175,61 @@ describe('StatusLine', () => {
     expect(kids).toHaveLength(2);
     // The last one is the one that acts, so the line pushes it to the far side.
     expect(kids[1].className).toContain('menu');
+  });
+});
+
+describe('the provider menu', () => {
+  const providers = [
+    { name: 'local', base_url: 'http://localhost:8000/v1', model: 'qwen3', key_hint: null, mock: false },
+    { name: 'remote', base_url: 'https://api.example.com/v1', model: 'gpt-oss', key_hint: null, mock: false },
+    { name: 'mock', base_url: '', model: 'mock:chat', key_hint: null, mock: true },
+  ] as never;
+
+  const renderLine = (choice: string, onPick = () => {}) =>
+    render(
+      <StatusLine
+        model={{ kind: 'ok', name: choice }}
+        providers={providers}
+        choice={choice}
+        onPick={onPick}
+        report={null}
+        thread="t1"
+        running={false}
+      />,
+    );
+
+  const openMenu = () => fireEvent.click(screen.getByRole('button', { name: 'The server this thread asks' }));
+
+  it('names what it picks on its own face', () => {
+    renderLine('local');
+    expect(screen.getByText('Provider')).toBeInTheDocument();
+  });
+
+  it('picks with one click and closes, and opens to the left of the rail', () => {
+    const onPick = vi.fn();
+    renderLine('local', onPick);
+    openMenu();
+    expect(screen.getByRole('button', { name: 'The server this thread asks' }).closest('.menu')!.className).toContain('menu-left');
+    fireEvent.click(screen.getByRole('button', { name: /remote/ }));
+    expect(onPick).toHaveBeenCalledWith('remote');
+    expect(document.querySelector('.menu-pop')).toBeNull();
+  });
+
+  it('marks the chosen one and the service default, and says "no key" only where one is owed', () => {
+    box.current = { ...box.current, providers: { providers: [], default: 'local' } } as State;
+    renderLine('remote');
+    openMenu();
+    const remote = screen.getByRole('button', { name: /remote/ });
+    const local = screen.getByRole('button', { name: /local/ });
+    // The chosen one carries the check; the other does not.
+    expect(remote.querySelector('.opt-mark svg')).not.toBeNull();
+    expect(local.querySelector('.opt-mark svg')).toBeNull();
+    // The service default carries its badge.
+    expect(screen.getByText('default')).toBeInTheDocument();
+    // A server on this machine, and the built-in one, owe no key.
+    expect(local.textContent).not.toContain('no key');
+    expect(screen.getByRole('button', { name: /mock/ }).textContent).not.toContain('no key');
+    // A remote one without a key still says so.
+    expect(remote.textContent).toContain('no key');
   });
 });

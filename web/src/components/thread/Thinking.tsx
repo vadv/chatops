@@ -1,6 +1,6 @@
 // The model's reasoning. Open while the turn runs — while it streams and after it is
-// over, because a thought of half a second cannot be read as it comes; folded to a
-// one-line preview once the turn is over. A click always wins over the default.
+// over, because a thought of half a second cannot be read as it comes; folded to a quiet
+// one-line disclosure once the turn is over. A click always wins over the default.
 
 import { Brain, ChevronDown, ChevronRight } from 'lucide-react';
 import { useState } from 'react';
@@ -23,11 +23,6 @@ export function Thinking({
 }) {
   const [manual, setManual] = useState<boolean | null>(null);
   const expanded = manual ?? (open && (live || turnLive));
-  const preview =
-    text
-      .split('\n')
-      .find((line) => line.trim())
-      ?.trim() ?? '';
   const count = words(text);
 
   return (
@@ -42,8 +37,7 @@ export function Thinking({
         <Brain size={13} />
         <span className="thinking-label">{live ? 'Thinking' : 'Thought'}</span>
         {!live && ms != null && <span className="thinking-meta">{duration(ms)}</span>}
-        {count > 0 && <span className="thinking-meta">{count} words</span>}
-        {!expanded && !live && preview && <span className="thinking-preview ellipsis">{preview}</span>}
+        {(live || expanded) && count > 0 && <span className="thinking-meta">{count} words</span>}
         {expanded ? <ChevronDown size={13} className="chev" /> : <ChevronRight size={13} className="chev" />}
       </button>
       <Collapsible open={expanded}>

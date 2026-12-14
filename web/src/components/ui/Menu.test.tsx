@@ -70,6 +70,43 @@ it('closes on an outside click, on Escape, and after a choice', () => {
   expect(panel()).toBeNull();
 });
 
+it('portals into the dialog it was opened in, so the modal does not hide it', () => {
+  render(
+    <dialog open>
+      <Menu label="Actions">
+        <button type="button">One</button>
+      </Menu>
+    </dialog>,
+  );
+  const dialog = document.querySelector('dialog')!;
+  openMenu();
+  expect(document.querySelector<HTMLElement>('.menu-pop')!.parentElement).toBe(dialog);
+});
+
+it('closes on Escape, and protects the dialog around it from the cancel', () => {
+  render(
+    <div>
+      <Menu label="Plain">
+        <button type="button">One</button>
+      </Menu>
+      <dialog open>
+        <Menu label="In dialog">
+          <button type="button">Two</button>
+        </Menu>
+      </dialog>
+    </div>,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Plain' }));
+  // No dialog around it: the keydown is left alone.
+  expect(fireEvent.keyDown(document, { key: 'Escape' })).toBe(true);
+  expect(document.querySelector('.menu-pop')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'In dialog' }));
+  // Inside a native modal the prevented keydown is what keeps the dialog's cancel from
+  // closing the whole sheet along with the menu.
+  expect(fireEvent.keyDown(document, { key: 'Escape' })).toBe(false);
+  expect(document.querySelector('.menu-pop')).toBeNull();
+});
+
 it('stays open across clicks when it holds an editor, not a list of commands', () => {
   render(
     <Menu label="Actions" keepOpen>
@@ -124,6 +161,43 @@ describe('a menu on a phone', () => {
     fireEvent.touchStart(panel, { touches: [{ clientY: 300 }] });
     fireEvent.touchEnd(panel, { changedTouches: [{ clientY: 420 }] });
     expect(document.querySelector('.menu-pop')).toBeNull();
+  });
+
+  it('selects on a tap — a pointerdown inside the sheet is not an outside click', () => {
+    phone(true);
+    const onPick = vi.fn();
+    render(
+      <Menu label="Actions">
+        <button type="button" onClick={onPick}>
+          One
+        </button>
+      </Menu>,
+    );
+    openMenu();
+    // A real tap arrives as pointerdown then click, and the sheet is a portal on the body:
+    // if "away" reads only the panel ref, the pointerdown unmounts the sheet and the click
+    // never lands on the item.
+    const item = screen.getByRole('button', { name: 'One' });
+    fireEvent.pointerDown(item);
+    expect(document.querySelector('.menu-pop')).not.toBeNull();
+    fireEvent.click(item);
+    expect(onPick).toHaveBeenCalledOnce();
+    expect(document.querySelector('.menu-pop')).toBeNull();
+  });
+
+  it('portals the sheet and its scrim into the dialog around it', () => {
+    phone(true);
+    render(
+      <dialog open>
+        <Menu label="Actions">
+          <button type="button">One</button>
+        </Menu>
+      </dialog>,
+    );
+    const dialog = document.querySelector('dialog')!;
+    openMenu();
+    expect(document.querySelector<HTMLElement>('.menu-pop')!.parentElement).toBe(dialog);
+    expect(document.querySelector<HTMLElement>('.sheet-scrim')!.parentElement).toBe(dialog);
   });
 
   it('is a panel with a place on a wide screen', () => {

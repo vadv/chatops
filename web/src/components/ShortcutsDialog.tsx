@@ -9,7 +9,7 @@ const ROWS: ReadonlyArray<readonly [string, string]> = [
   [`${mod} ⇧ M`, 'Switch this chat between plan and act'],
   ['⇧ Enter', 'New line'],
   ['Esc', 'Stop the running turn · close a dialog'],
-  ['/', 'Focus the sidebar filter'],
+  ['/', 'Focus the sidebar search'],
   [`${mod} \``, 'Show or hide the terminals'],
   ['?', 'This sheet'],
 ];

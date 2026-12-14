@@ -4,9 +4,11 @@
 
 import { CloudOff, RefreshCw } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { messageOf } from '../lib/api';
 import { duration, utcClock } from '../lib/format';
 import { freshness } from '../lib/fresh';
 import { store, useStoreState } from '../lib/store';
+import { toast } from '../lib/toasts';
 
 export function FreshnessChip() {
   const { stream } = useStoreState();
@@ -35,7 +37,7 @@ export function FreshnessChip() {
     <span className="fresh lost" role="status" title="No connection to the service since then — what is on screen is older than it looks.">
       <CloudOff size={12} />
       data from {utcClock(fresh.dataAt)}
-      <button type="button" onClick={() => void store.load()}>
+      <button type="button" onClick={() => void store.load().catch((err) => toast(`Reload failed: ${messageOf(err)}`, 'error'))}>
         Reload
       </button>
     </span>

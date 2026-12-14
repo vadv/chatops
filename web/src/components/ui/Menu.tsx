@@ -35,6 +35,9 @@ export function Menu({
   onOpen?: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  // A menu inside a native modal portals into that dialog: the top layer paints over anything
+  // left in the document body, so a panel portaled there would hide behind the modal.
+  const [portal, setPortal] = useState<HTMLElement>(document.body);
   const [placed, setPlaced] = useState(false);
   const [style, setStyle] = useState<{ left: number; top: number; up: boolean }>({ left: 0, top: 0, up: false });
   const trigger = useRef<HTMLButtonElement>(null);
@@ -78,7 +81,14 @@ export function Menu({
   useLayoutEffect(() => {
     // A sheet carries its own place; the trigger's coordinates mean nothing there. Flipping the
     // axis while the menu is open re-runs this, so a phone turned sideways gets placed again.
-    if (open && !sheet) place();
+    if (!open) return;
+    if (sheet) {
+      // The node is the panel's, still wearing the inline geometry the wide layout gave it:
+      // a flip down to the phone must not carry that cap into the sheet.
+      if (sheetRef.current) sheetRef.current.style.maxHeight = '';
+      return;
+    }
+    place();
   }, [open, place, sheet]);
 
   // Content can arrive after the open (the context readout measures itself, a list
@@ -86,20 +96,30 @@ export function Menu({
   // toward the top, never over its own trigger or past the window's edge.
   useEffect(() => {
     const p = panel.current;
-    if (!open || !p || typeof ResizeObserver === 'undefined') return;
+    // The sheet carries its own place: watching it would run the panel's placement against a
+    // trigger it does not follow. The axis is a dep, so a flip while open re-reads the mode.
+    if (!open || sheet || !p || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => place());
     observer.observe(p);
     return () => observer.disconnect();
-  }, [open, place]);
+  }, [open, place, sheet]);
 
   // An outside click closes; so do Escape and a scroll, which moves the trigger away.
   useEffect(() => {
+    // Only while open: a closed menu must not answer Escape for the dialog around it.
+    if (!open) return;
     const away = (e: PointerEvent) => {
       const el = trigger.current;
-      if (e.target instanceof Node && !panel.current?.contains(e.target) && !el?.contains(e.target as Node)) close();
+      // "Away" is away from what is on screen: on a phone the items live in the sheet, in a
+      // portal, and testing only the panel ref would call every tap on one an outside click.
+      const pop = (sheet ? sheetRef : panel).current;
+      if (e.target instanceof Node && !pop?.contains(e.target) && !el?.contains(e.target as Node)) close();
     };
     const key = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
+      // Inside a native modal the Escape belongs to the menu first: left to the default the
+      // dialog's cancel would close the whole sheet along with the menu.
+      if (trigger.current?.closest('dialog')) e.preventDefault();
       close();
       trigger.current?.focus();
     };
@@ -130,9 +150,10 @@ export function Menu({
         aria-label={label}
         aria-haspopup="menu"
         aria-expanded={open}
-        onClick={() => {
+        onClick={(event) => {
           if (open) close();
           else {
+            setPortal(event.currentTarget.closest<HTMLElement>('dialog') ?? document.body);
             setOpen(true);
             onOpen?.();
           }
@@ -140,7 +161,7 @@ export function Menu({
       >
         {summary ?? icon ?? <Ellipsis size={15} />}
       </button>
-      {open && sheet && createPortal(<div className="sheet-scrim" onClick={close} />, document.body)}
+      {open && sheet && createPortal(<div className="sheet-scrim" onClick={close} />, portal)}
       {open &&
         createPortal(
           <div
@@ -182,7 +203,7 @@ export function Menu({
             {sheet && <div className="sheet-handle" aria-hidden />}
             {children}
           </div>,
-          document.body,
+          portal,
         )}
     </div>
   );

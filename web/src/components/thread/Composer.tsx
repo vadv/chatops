@@ -1,7 +1,7 @@
 // Message input. Enter sends, Shift+Enter breaks the line, Esc stops the running turn.
 // Drafts survive navigation: one per thread, for as long as the tab lives.
 
-import { ArrowUp, CalendarClock, Paperclip, Square, StepForward, X, Zap } from 'lucide-react';
+import { ArrowUp, CalendarClock, Expand, Paperclip, Shrink, Square, StepForward, X, Zap } from 'lucide-react';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { api, messageOf } from '../../lib/api';
 import type { Delivery } from '../../lib/types';
@@ -53,18 +53,6 @@ const MAX_FILE = 32 << 20;
 // Enter sends on a keyboard; a touch screen has the send button, Enter makes a new line.
 const COARSE = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
 
-/** Point the thread at a server. The chip changes at once and goes back if the service says
- * no: a chip showing a choice the service refused is the same lie as a stale one. */
-function pick(
-  name: string | null,
-  onChange: (name: string | null) => Promise<void> | void,
-  previous: string | null,
-  setChoice: (name: string | null) => void,
-) {
-  setChoice(name);
-  void Promise.resolve(onChange(name)).catch(() => setChoice(previous));
-}
-
 export function Composer({
   thread,
   running,
@@ -86,9 +74,9 @@ export function Composer({
   promptId?: string;
   /** Changes with the transcript: the context readout reads its numbers again. */
   contextStamp?: number;
-  /** The named server this thread asks, or nothing to follow the service. */
+  /** The named server this thread asks. Empty means nothing has been chosen yet. */
   provider?: string | null;
-  onProviderChange?: (name: string | null) => void;
+  onProviderChange?: (name: string) => Promise<void> | void;
   /** When true and something is typed, offer to put it on a schedule instead of sending it. */
   canSchedule?: boolean;
   onSent?: () => void;
@@ -97,6 +85,15 @@ export function Composer({
   const [text, setText] = useState(() => drafts.get(thread) ?? '');
   const [attached, setAttached] = useState<Pending[]>([]);
   const [uploading, setUploading] = useState(0);
+
+  // The one-row box hides more than a couple of lines; the toggle appears when there is
+  // something to hide, and the box grows while it stands.
+  const [expanded, setExpanded] = useState(false);
+  const multiline = text.split('\n').length >= 3 || text.length > 250;
+  // A draft that shrank below the line no longer needs the tall box.
+  useEffect(() => {
+    if (!multiline) setExpanded(false);
+  }, [multiline]);
   // How to deliver while the agent is busy; the default is the next step, as always.
   const [delivery, setDelivery] = useState<Delivery>('queue');
   useEffect(() => setDelivery('queue'), [thread]);
@@ -107,13 +104,40 @@ export function Composer({
 
   // Which server this thread asks: its own, and the only one. Seeded from the thread's record,
   // so a reload shows what is really set. An empty name means nobody chose yet — the thread
-  // then refuses to run and says so; nothing here picks a server on its behalf.
+  // then refuses to run and says so; nothing here picks a server on its behalf. A change is
+  // optimistic on the chip, but nothing else moves until the service confirms it: a second pick
+  // cannot race the first, the send stays shut, and the context window re-reads for the
+  // confirmed name. A refusal puts the chip back and keeps the draft.
   const [providerChoice, setProviderChoice] = useState<string | null>(provider || null);
-  useEffect(() => setProviderChoice(provider || null), [thread, provider]);
+  const [providerPending, setProviderPending] = useState(false);
+  const [providerSettled, setProviderSettled] = useState<string | null>(provider || null);
+  // While a turn runs it is locked to the server it started with, so a pick made mid-turn is for
+  // the next one; remember that to say so on the chip.
+  const [providerForNextTurn, setProviderForNextTurn] = useState(false);
+  // The thread the chips were seeded for: the record alone cannot tell a new thread from the
+  // service's answer to a pick, and only the first starts clean.
+  const seeded = useRef(thread);
+  useEffect(() => {
+    const fresh = seeded.current !== thread;
+    seeded.current = thread;
+    setProviderChoice(provider || null);
+    setProviderSettled(provider || null);
+    setProviderPending(false);
+    // The service answers a pick by making it the thread's record, and that answer lands here
+    // while the running turn is still on the server it started with — the pick still belongs
+    // to the next turn, so the mark stands until the turn ends. A new thread seeds from its
+    // own record and starts clean.
+    if (fresh) setProviderForNextTurn(false);
+  }, [thread, provider]);
+
+  // A pick made mid-turn is spent once the turn ends; the next turn simply starts on it.
+  useEffect(() => {
+    if (!running) setProviderForNextTurn(false);
+  }, [running]);
 
   const providers = state.providers?.providers ?? [];
   const chosen = providers.find((p) => p.name === providerChoice);
-  const report = useContextReport(thread, running, contextStamp, provider);
+  const report = useContextReport(thread, running, contextStamp, providerSettled);
   // The config's preselected server: the value the new-thread form starts with. It answers no
   // thread; it is named here only so the image hint has something to say when this thread's own
   // server has gone and the real one is unknown.
@@ -123,8 +147,8 @@ export function Composer({
   // eyes would send the operator looking at the wrong bill.
   const eyes = chosen ?? fallback;
   const names = providers.map((p) => p.name);
-  const model = modelState(providerChoice, names, state.providers?.default ?? '');
-  const canSend = model.kind !== 'none';
+  const model = modelState(providerChoice, names);
+  const canSend = model.kind === 'ok' && !providerPending;
 
   useEffect(() => {
     ref.current?.focus();
@@ -202,19 +226,58 @@ export function Composer({
     });
   }
 
+  /** Point the thread at a server. The chip moves at once, but the choice only settles when the
+   * service confirms it: while one is on the way a second pick is ignored, the send stays shut,
+   * and a refusal puts the chip back and says why. The draft is never touched. */
+  function chooseProvider(name: string) {
+    if (providerPending || !onProviderChange) return;
+    const previous = providerChoice;
+    setProviderChoice(name);
+    setProviderPending(true);
+    void (async () => {
+      try {
+        await onProviderChange(name);
+        setProviderSettled(name);
+        if (running) setProviderForNextTurn(true);
+      } catch {
+        // The action has already reported the failure; this only puts the chip back.
+        setProviderChoice(previous);
+      } finally {
+        setProviderPending(false);
+      }
+    })();
+  }
+
   async function send() {
+    // Enter reaches here straight from the keyboard: it honours every gate the Send button has.
+    if (!canSend || disabled || uploading > 0) return;
+
     const message = text.trim();
     const paths = attached.map((a) => a.path);
     if (!message && paths.length === 0) return;
+    // What the box held before the post cleared it, and the pictures it carried: a failed
+    // post puts both back, exactly.
+    const unsent = text;
+    const sent = attached;
     setText('');
     drafts.delete(thread);
     setAttached([]);
+    setExpanded(false);
     try {
       await api.postMessage(thread, message, paths, delivery);
+      // The post owns the pictures now; nothing here points at them again.
+      for (const a of sent) if (a.url) URL.revokeObjectURL(a.url);
       onSent?.();
     } catch (err) {
-      setText(message);
-      drafts.set(thread, message);
+      // A newer draft may have been typed while the post was in flight: the unsent text goes
+      // back first, then whatever arrived after it, so neither is lost.
+      const newer = drafts.get(thread) ?? '';
+      const restored = newer ? `${unsent}\n${newer}` : unsent;
+      setText(restored);
+      drafts.set(thread, restored);
+      // The attachments come back through the functional update: new ones may have landed
+      // while the post was in flight, and no path appears twice.
+      setAttached((all) => [...all, ...sent.filter((a) => !all.some((b) => b.path === a.path))]);
       toast(messageOf(err), 'error');
     }
   }
@@ -235,6 +298,8 @@ export function Composer({
         <textarea
           ref={ref}
           rows={1}
+
+          style={expanded && multiline ? { minHeight: '35dvh' } : undefined}
           value={text}
           disabled={disabled}
           spellCheck
@@ -286,60 +351,77 @@ export function Composer({
             e.target.value = '';
           }}
         />
-        <div className="composer-bar">
-          {chat && (
-            <IconButton
-              size="s"
-              label="Attach images — or paste, or drop them here"
-              icon={<Paperclip size={14} />}
-              onClick={() => fileInput.current?.click()}
-            />
-          )}
-          {canSchedule && text.trim() && (
-            <IconButton
-              size="s"
-              label="Schedule this message instead of sending it now"
-              icon={<CalendarClock size={14} />}
-              onClick={() => openNewInjection(text)}
-            />
-          )}
-          {running && (
-            <button
-              type="button"
-              className="send stop"
-              data-tip="Stop (Esc)"
-              aria-label="Stop"
-              onClick={() => api.stop(thread).catch((err) => toast(messageOf(err), 'error'))}
-            >
-              <Square size={13} fill="currentColor" />
-            </button>
-          )}
-          {(!running || text.trim() || attached.length > 0) && (
-            <button
-              type="button"
-              className="send"
-              data-tip={running ? `Send — ${DELIVERY.find(([id]) => id === delivery)?.[1]}` : 'Send (Enter)'}
-              aria-label="Send"
-              disabled={!canSend || disabled || uploading > 0 || (!text.trim() && attached.length === 0)}
-              onClick={() => void send()}
-            >
-              <ArrowUp size={17} strokeWidth={2.4} />
-            </button>
-          )}
+        <div className="composer-toolbar">
+          <div className="composer-bar">
+            {chat && (
+              <IconButton
+                size="s"
+                label="Attach images — or paste, or drop them here"
+                icon={<Paperclip size={14} />}
+                onClick={() => fileInput.current?.click()}
+              />
+            )}
+            {canSchedule && text.trim() && (
+              <IconButton
+                size="s"
+                label="Schedule this message instead of sending it now"
+                icon={<CalendarClock size={14} />}
+                onClick={() => openNewInjection(text)}
+              />
+            )}
+            {multiline && (
+              <IconButton
+                size="s"
+                label={expanded ? 'Collapse message' : 'Expand message'}
+                icon={expanded ? <Shrink size={14} /> : <Expand size={14} />}
+                onClick={() => {
+                  setExpanded((v) => !v);
+                  // The toggle is the operator's: the caret stays in the box it toggled.
+                  ref.current?.focus();
+                }}
+              />
+            )}
+          </div>
+          <StatusLine
+            model={model}
+            providers={providers}
+            choice={providerChoice}
+            onPick={chooseProvider}
+            report={report}
+            thread={thread}
+            agent={promptId}
+            chat={chat}
+            running={running}
+            nextTurn={providerForNextTurn}
+            delivery={{ value: delivery, set: setDelivery, options: DELIVERY, icons: DELIVERY_ICON }}
+          />
+          <div className="composer-send">
+            {running && (
+              <button
+                type="button"
+                className="send stop"
+                data-tip="Stop (Esc)"
+                aria-label="Stop"
+                onClick={() => api.stop(thread).catch((err) => toast(messageOf(err), 'error'))}
+              >
+                <Square size={13} fill="currentColor" />
+              </button>
+            )}
+            {(!running || text.trim() || attached.length > 0) && (
+              <button
+                type="button"
+                className="send"
+                data-tip={running ? `Send — ${DELIVERY.find(([id]) => id === delivery)?.[1]}` : 'Send (Enter)'}
+                aria-label="Send"
+                disabled={!canSend || disabled || uploading > 0 || (!text.trim() && attached.length === 0)}
+                onClick={() => void send()}
+              >
+                <ArrowUp size={17} strokeWidth={2.4} />
+              </button>
+            )}
+          </div>
         </div>
       </div>
-      <StatusLine
-        model={model}
-        providers={providers}
-        choice={providerChoice}
-        onPick={(name) => onProviderChange && pick(name, onProviderChange, providerChoice, setProviderChoice)}
-        report={report}
-        thread={thread}
-        agent={promptId}
-        chat={chat}
-        running={running}
-        delivery={{ value: delivery, set: setDelivery, options: DELIVERY, icons: DELIVERY_ICON }}
-      />
     </div>
   );
 }

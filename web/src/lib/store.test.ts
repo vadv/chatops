@@ -1,12 +1,14 @@
 import { beforeEach, expect, it, vi } from 'vitest';
+import { api } from './api';
 import { notificationStatus } from './notifications';
 import { store } from './store';
 import { toast } from './toasts';
-import type { ThreadMeta } from './types';
+import type { Bootstrap, ChatMeta, ThreadMeta } from './types';
 
 vi.mock('./notifications', () => ({ notificationStatus: vi.fn() }));
 vi.mock('./toasts', () => ({ toast: vi.fn() }));
 vi.mock('./router', () => ({ navigate: vi.fn() }));
+vi.mock('./api', () => ({ api: { bootstrap: vi.fn() } }));
 
 // The service's events as the page's store takes them.
 beforeEach(() => {
@@ -87,4 +89,74 @@ it('a stream still down keeps the moment it first dropped', () => {
   expect(store.state.stream).toEqual({ up: false, changedAt: droppedAt, readAt: 9 });
   store.streamUp();
   expect(store.state.stream.up).toBe(true);
+});
+
+const chatMeta = (id: string, updated: string): ChatMeta =>
+  ({ id, title: id, prompt: 'p', mode: 'plan', categories: [], created: updated, updated }) as ChatMeta;
+const threadMeta = (id: string, chatId: string, updated: string): ThreadMeta =>
+  ({
+    id,
+    chat: chatId,
+    title: id,
+    status: 'idle',
+    created: updated,
+    updated,
+    digest_upto: 0,
+    last_error: null,
+    queue: [],
+    blocks: 0,
+    last_seq: 1,
+  }) as ThreadMeta;
+const bootstrapAnswer = (chats: ChatMeta[], threads: ThreadMeta[]) =>
+  ({ providers: null, chats, threads, prompts: [], tools: [], jobs: [], docker: null, secrets: null }) as unknown as Bootstrap;
+
+it('a load that answers late keeps what the stream brought while it was out', async () => {
+  const c1 = chatMeta('c1', '2026-01-01T00:00:00.000Z');
+  const t1 = threadMeta('t1', 'c1', '2026-01-01T00:00:00.000Z');
+  store.state = { ...store.state, ready: true, chats: [c1], threads: { t1 }, seen: {} };
+  let answer!: (b: Bootstrap) => void;
+  vi.mocked(api.bootstrap).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+  );
+  const pending = store.load();
+  // While the request is out the stream creates a chat and a thread, and deletes t1.
+  store.apply({ type: 'chat', data: chatMeta('c2', '2026-01-02T00:00:00.000Z') } as never);
+  store.apply({ type: 'thread', data: threadMeta('t9', 'c2', '2026-01-02T00:00:00.000Z') } as never);
+  store.apply({ type: 'thread_deleted', data: { id: 't1' } } as never);
+  // The answer describes the world as of before the request: no c2, no t9, and t1 still there.
+  answer(bootstrapAnswer([c1], [t1]));
+  await pending;
+  expect(store.state.chats.some((c) => c.id === 'c2')).toBe(true);
+  expect(store.state.threads.t9?.id).toBe('t9');
+  // The deletion that arrived after the request went out stands.
+  expect(store.state.threads.t1).toBeUndefined();
+});
+
+it('a load answered after a newer load is not written over it', async () => {
+  store.state = { ...store.state, ready: true, chats: [], threads: {}, seen: {} };
+  let first!: (b: Bootstrap) => void;
+  let second!: (b: Bootstrap) => void;
+  vi.mocked(api.bootstrap)
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          first = resolve;
+        }),
+    )
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          second = resolve;
+        }),
+    );
+  const older = store.load();
+  const newer = store.load();
+  second(bootstrapAnswer([chatMeta('c2', '2026-01-02T00:00:00.000Z')], []));
+  await newer;
+  first(bootstrapAnswer([chatMeta('c1', '2026-01-01T00:00:00.000Z')], []));
+  await older;
+  expect(store.state.chats.map((c) => c.id)).toEqual(['c2']);
 });

@@ -1,12 +1,23 @@
-// The rail's view of one chat: its threads, and everything the chat owns — containers, shells,
-// schedule, files, secrets and the agent it runs on (ui-redesign §5.3). Every section says what
-// its thing is doing, not only what it is called, and an empty one is a single grey line.
-//
-// Containers, shells and secrets are fetched for the chat that is open and nothing else: the
-// rail must not turn two chats into six requests. They refresh on the store's version counter,
-// which the service bumps when a `containers` or `secrets` event arrives — no polling.
+// The column's resources view: one chat's things — containers, shells, schedule, files, secrets
+// and the agent it runs on (ui-redesign §5.3) — drawn in place of the conversation list, with
+// the chat's name above and the way back to conversations beside it. This view mounts only
+// when the operator asks for it, so navigating the chat list never spends a request on a
+// chat's resources; everything is fetched on demand and refreshed on the store's version
+// counters, which the service bumps when a `containers` or `secrets` event arrives.
 
-import { Boxes, CalendarClock, ChevronRight, Copy, FolderOpen, KeyRound, Plus, ScrollText, TerminalSquare, UserRound } from 'lucide-react';
+import {
+  Boxes,
+  CalendarClock,
+  ChevronRight,
+  Copy,
+  FolderOpen,
+  KeyRound,
+  Plus,
+  ScrollText,
+  TerminalSquare,
+  Undo2,
+  UserRound,
+} from 'lucide-react';
 import { memo, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { api } from '../../lib/api';
 import { cx } from '../../lib/cx';
@@ -15,16 +26,15 @@ import { usePref } from '../../lib/prefs';
 import { navigate } from '../../lib/router';
 import { newShell, openDock, showLogs } from '../../lib/terminals';
 import type { State } from '../../lib/store';
-import type { ChatMeta, Container, Job, ShellInfo, ThreadMeta } from '../../lib/types';
+import type { ChatMeta, Container, Job, ShellInfo } from '../../lib/types';
 import { IconButton, Menu, RelTime, useNow } from '../ui';
 import { WorkspaceTree } from '../hands/WorkspaceTree';
 import { FileWindow } from '../hands/FileWindow';
 import { SecretValue } from './SecretValue';
 import type { RailSection } from '../../lib/rail';
 import { copySecret } from '../../lib/secrets';
-import { ThreadRow } from '../Sidebar';
 
-/** What one section of the rail is worth: open by default when it has something in it. */
+/** What one section of the view is worth: open by default when it has something in it. */
 function useSection(chat: string, id: string, initial: boolean): [boolean, () => void] {
   const [open, setOpen] = usePref(`chat.rail.${chat}.${id}`, initial);
   return [open, () => setOpen(!open)];
@@ -46,9 +56,10 @@ function Section({
   id: string;
   label: string;
   icon: ReactNode;
-  count: number;
+  /** Omitted when the section's own content counts (the file tree fetches its own listing). */
+  count?: number;
   initial?: boolean;
-  /** Someone asked the rail to show this one: it unfolds, and the operator's own choice is
+  /** Someone asked the view to show this one: it unfolds, and the operator's own choice is
    *  left as it was so folding it again still sticks. */
   forced?: boolean;
   action?: ReactNode;
@@ -62,7 +73,7 @@ function Section({
           <ChevronRight size={12} className={cx('chev', open && 'open')} />
           {icon}
           <span className="rail-block-label">{label}</span>
-          <span className="side-count num">{count}</span>
+          {count !== undefined && <span className="side-count num">{count}</span>}
         </button>
         {action}
       </div>
@@ -188,30 +199,29 @@ function Containers({ chat, containers }: { chat: string; containers: Container[
   );
 }
 
-/** The chat's own files, one level deep: a folder and what is loose in it. */
+/** The chat's resources, in the column's place of the conversation list. */
 export const ChatRail = memo(function ChatRail({
   chat,
   state,
-  threads,
-  activeThread,
   forced,
+  onBack,
 }: {
   chat: ChatMeta;
   state: State;
-  threads: ThreadMeta[];
-  activeThread?: string;
   /** The section the rail was asked to show from outside. */
   forced?: RailSection;
+  /** Back to the conversations: the list the resources view stood in for. */
+  onBack: () => void;
 }) {
   const version = state.containersVersion[chat.id] ?? 0;
   const secretsVersion = state.secretsVersion[chat.id] ?? 0;
-  const memoryVersion = state.memoryVersion[chat.id] ?? 0;
   const [containers, setContainers] = useState<Container[] | null>(null);
   const [shells, setShells] = useState<ShellInfo[] | null>(null);
   const [secretNames, setSecretNames] = useState<string[]>([]);
   const [secret, setSecret] = useState<string | null>(null);
-  const [fileCount, setFileCount] = useState<number | null>(null);
   const [file, setFile] = useState<{ path: string; line?: number } | null>(null);
+  // The tree refreshes when the chat's memory does; the listing itself is the tree's own fetch.
+  const filesVersion = String(state.memoryVersion[chat.id] ?? 0);
   const jobs = useMemo(
     () =>
       Object.values(state.jobs)
@@ -220,8 +230,9 @@ export const ChatRail = memo(function ChatRail({
     [state.jobs, chat.id],
   );
 
-  // Everything the chat owns, loaded once the chat is open and again when the service says it
-  // changed. A failure leaves the section at its last good value rather than emptying it.
+  // Everything the chat owns, loaded when the view is asked for and again when the service
+  // says it changed. A failure leaves the section at its last good value rather than emptying it.
+  // The file listing belongs to the tree itself: a count fetched here would fetch it twice.
   useEffect(() => {
     api
       .containers(chat.id)
@@ -240,38 +251,45 @@ export const ChatRail = memo(function ChatRail({
       .then((r) => setSecretNames(r.secrets.map((x) => x.name)))
       .catch(() => {});
   }, [chat.id, secretsVersion]);
-  const filesVersion = `${memoryVersion}:${threads.reduce((newest, t) => (t.updated > newest ? t.updated : newest), '')}`;
-  useEffect(() => {
-    api
-      .workspace(chat.id)
-      .then((r) => setFileCount(r.entries.length))
-      .catch(() => {});
-  }, [chat.id, filesVersion]);
 
-  const open = threads.filter((t) => t.status !== 'closed');
-  const closed = threads.filter((t) => t.status === 'closed');
   const live = containers?.filter((c) => c.state === 'running') ?? [];
   const running = live.length;
   const prompt = state.prompts.find((p) => p.id === chat.prompt);
 
   return (
     <div className="chat-rail">
-      <Section chat={chat.id} id="threads" label="Threads" icon={null} count={open.length}>
-        {open.length === 0 && <Nothing text="No threads yet." />}
-        {open.map((t) => (
-          <ThreadRow key={t.id} thread={t} active={t.id === activeThread} seen={state.seen} />
-        ))}
-        {closed.length > 0 && <ClosedThreads threads={closed} />}
-      </Section>
+      <div className="resources-head">
+        <button type="button" className="resources-back" onClick={onBack} data-tip="Back to the conversations">
+          <Undo2 size={13} /> Conversations
+        </button>
+        <h3 className="resources-title ellipsis" data-tip={chat.title || 'untitled'}>
+          {chat.title || 'untitled'}
+        </h3>
+      </div>
 
-      <Section chat={chat.id} id="containers" label="Containers" icon={<Boxes size={12} />} count={containers?.length ?? 0}>
+      <Section
+        chat={chat.id}
+        id="containers"
+        label="Containers"
+        icon={<Boxes size={12} />}
+        count={containers?.length ?? 0}
+        forced={forced === 'containers'}
+      >
         <div className="rail-block-note num">
           {running} / {containers?.length ?? 0} up
         </div>
         {containers === null ? <Nothing text="Loading…" /> : <Containers chat={chat.id} containers={containers} />}
       </Section>
 
-      <Section chat={chat.id} id="shells" label="Shells" icon={<TerminalSquare size={12} />} count={shells?.length ?? 0} initial={false}>
+      <Section
+        chat={chat.id}
+        id="shells"
+        label="Shells"
+        icon={<TerminalSquare size={12} />}
+        count={shells?.length ?? 0}
+        initial={false}
+        forced={forced === 'shells'}
+      >
         {shells === null || shells.length === 0 ? (
           <Nothing text="No shells." />
         ) : (
@@ -304,20 +322,13 @@ export const ChatRail = memo(function ChatRail({
         </div>
       </Section>
 
-      <Section chat={chat.id} id="jobs" label="Schedule" icon={<CalendarClock size={12} />} count={jobs.length}>
+      <Section chat={chat.id} id="jobs" label="Schedule" icon={<CalendarClock size={12} />} count={jobs.length} forced={forced === 'jobs'}>
         <Jobs jobs={jobs} />
       </Section>
 
-      <Section
-        chat={chat.id}
-        id="files"
-        label="Files"
-        icon={<FolderOpen size={12} />}
-        count={fileCount ?? 0}
-        initial={false}
-        forced={forced === 'files'}
-      >
-        {/* The chat's own tree, and the window a file opens in: the rail points, this holds. */}
+      <Section chat={chat.id} id="files" label="Files" icon={<FolderOpen size={12} />} initial={false} forced={forced === 'files'}>
+        {/* The chat's own tree, and the window a file opens in: the rail points, this holds.
+            The tree fetches its own listing — the view does not count files ahead of it. */}
         <WorkspaceTree chat={chat.id} version={filesVersion} activePath={file?.path} onOpen={(path, line) => setFile({ path, line })} />
         {file && (
           <Suspense fallback={null}>
@@ -365,7 +376,7 @@ export const ChatRail = memo(function ChatRail({
         <button
           type="button"
           className="rail-item-link"
-          onClick={() => navigate(`/c/${chat.id}?tab=settings`)}
+          onClick={() => navigate(`/c/${chat.id}/settings`)}
           data-tip="The agent this chat runs on"
         >
           <span className="rail-item-mark" aria-hidden="true">
@@ -378,18 +389,5 @@ export const ChatRail = memo(function ChatRail({
         </button>
       </div>
     </div>
-  );
-});
-
-/** Closed threads are history: one line that says how many, and opens them. */
-const ClosedThreads = memo(function ClosedThreads({ threads }: { threads: ThreadMeta[] }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <button type="button" className="rail-more" onClick={() => setOpen(!open)}>
-        {open ? '—' : '+'} {threads.length} closed
-      </button>
-      {open && threads.map((t) => <ThreadRow key={t.id} thread={t} active={false} seen={{}} />)}
-    </>
   );
 });

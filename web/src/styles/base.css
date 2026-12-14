@@ -257,6 +257,7 @@ kbd {
   .step-copy,
   .row .menu,
   .row .row-add,
+  .row .row-res,
   .page-title .title-edit {
     opacity: 1;
   }

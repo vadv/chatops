@@ -5,6 +5,7 @@ import { api, messageOf } from './api';
 import { copyText } from './clipboard';
 import { confirm } from './confirm';
 import { navigate } from './router';
+import { store } from './store';
 import { toast } from './toasts';
 import type { ChatMeta, ThreadMeta } from './types';
 
@@ -14,7 +15,10 @@ const report = (err: unknown) => toast(messageOf(err), 'error');
 export async function startChat(prompt?: string, title = 'New chat'): Promise<ThreadMeta | null> {
   try {
     const chat = await api.createChat({ title, prompt: prompt ?? 'default' });
+    // On screen at once, without waiting for the stream: a down SSE must not hide the chat.
+    store.upsertChat(chat);
     const thread = await api.createThread(chat.id);
+    store.upsertThread(thread);
     navigate(`/t/${thread.id}`);
     return thread;
   } catch (err) {
@@ -26,6 +30,7 @@ export async function startChat(prompt?: string, title = 'New chat'): Promise<Th
 export async function startThread(chat: string): Promise<ThreadMeta | null> {
   try {
     const thread = await api.createThread(chat);
+    store.upsertThread(thread);
     navigate(`/t/${thread.id}`);
     return thread;
   } catch (err) {

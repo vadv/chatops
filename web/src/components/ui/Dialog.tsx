@@ -43,6 +43,8 @@ export function Modal({
       ref={ref}
       className={cx('dialog', wide && 'wide', variant)}
       onCancel={(e) => {
+        // A cancel bubbles: a dialog opened over this one must close alone, not both.
+        e.stopPropagation();
         e.preventDefault();
         onClose();
       }}

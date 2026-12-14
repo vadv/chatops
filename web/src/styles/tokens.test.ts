@@ -128,7 +128,7 @@ describe('the palettes', () => {
 describe('the type scale', () => {
   it('defines exactly seven sizes', () => {
     const sizes = [...css.matchAll(/(--fs-\d+):\s*([^;]+);/g)].map((m) => `${m[1]}=${m[2].trim()}`);
-    expect(sizes).toEqual(['--fs-1=11px', '--fs-2=12px', '--fs-3=13px', '--fs-4=14px', '--fs-5=16px', '--fs-6=20px', '--fs-7=28px']);
+    expect(sizes).toEqual(['--fs-1=11px', '--fs-2=12px', '--fs-3=13px', '--fs-4=15px', '--fs-5=16px', '--fs-6=20px', '--fs-7=28px']);
   });
 
   for (const [name, text] of STYLES) {
@@ -141,12 +141,12 @@ describe('the type scale', () => {
   }
 });
 
-// One 4px grid for spacing (§13), with 2 as the hairline exception, and three radii.
+// One 4px grid for spacing (§13), with 2 as the hairline exception, and four radii.
 describe('the spacing and shape scales', () => {
   const SPACE = /^(?:var\(--sp-[0-7]\)|0|auto)$/;
-  const SHAPE = /^(?:var\(--r-(?:6|8|10)\)|var\(--pill\)|50%|inherit)$/;
+  const SHAPE = /^(?:var\(--r-(?:6|8|10|16)\)|var\(--pill\)|50%|inherit)$/;
 
-  it('defines the grid and the three radii', () => {
+  it('defines the grid and the four radii', () => {
     const sp = [...css.matchAll(/(--sp-\d+):\s*([^;]+);/g)].map((m) => `${m[1]}=${m[2].trim()}`);
     expect(sp).toEqual([
       '--sp-0=2px',
@@ -162,6 +162,7 @@ describe('the spacing and shape scales', () => {
       '--r-6=6px',
       '--r-8=8px',
       '--r-10=10px',
+      '--r-16=16px',
     ]);
   });
 
@@ -173,7 +174,7 @@ describe('the spacing and shape scales', () => {
       expect(off, `off-grid spacing in ${name}.css: ${off.join(', ')}`).toEqual([]);
     });
 
-    it(`${name}.css rounds from the three radii`, () => {
+    it(`${name}.css rounds from the four radii`, () => {
       const off = [...text.matchAll(/^\s*border-radius\s*:\s*([^;]+);/gm)]
         .flatMap((m) => m[1].trim().split(/\s+/))
         .filter((v) => v !== '0' && !SHAPE.test(v) && !/^\dpx$/.test(v));
@@ -264,5 +265,25 @@ describe('the height axis gives up its room', () => {
   it('gives an iPad portrait drawer the width §11 names', () => {
     const drawer = STYLES.find(([name]) => name === 'shell')![1];
     expect(drawer).toMatch(/\.sidebar[^{]*\{[^}]*width: min\(86vw, 320px\)/);
+  });
+});
+
+// The conversation column is the width the window gives it (§8). A 1000px cap on the column
+// and a 74ch measure on the prose left the timeline, the composer and the message stranded in
+// the middle of a wide screen — the whitespace complaint that shipped. Only the user's bubble
+// keeps its own shape: it hugs its words, and never grows past the column.
+describe('the conversation column fills the width it is given', () => {
+  it('caps the column at nothing and holds no prose measure', () => {
+    expect(css).toContain('--content: 100%;');
+    expect(css).not.toContain('--measure');
+    const all = STYLES.map(([, text]) => text).join('\n');
+    expect(all).not.toContain('var(--measure)');
+    expect(all).not.toMatch(/max-width:\s*1000px/);
+  });
+
+  it('keeps the user bubble hugging its words, within the column', () => {
+    const block = /(?:^|\n)\s*\.user-msg\s*\{([^}]*)\}/.exec(thread)![1];
+    expect(block).toContain('width: fit-content');
+    expect(block).toContain('max-width: 100%');
   });
 });

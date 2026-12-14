@@ -4,13 +4,35 @@
 import { memo, type MouseEvent, useEffect, useMemo, useRef } from 'react';
 import { copyText } from '../lib/clipboard';
 import { renderMarkdown } from '../lib/markdown';
+import { decodeLinkHref, localFilePath } from '../lib/localFiles';
 
-export const Markdown = memo(function Markdown({ text, caret = false }: { text: string; caret?: boolean }) {
+export const Markdown = memo(function Markdown({
+  text,
+  caret = false,
+  onLocalLink,
+}: {
+  text: string;
+  caret?: boolean;
+  /** A relative link to a workspace file: the caller decides what opens, because the
+   *  page must not navigate away or fetch it without the operator's key. */
+  onLocalLink?: (path: string) => void;
+}) {
   const html = useMemo(() => renderMarkdown(text), [text]);
   const ref = useRef<HTMLDivElement>(null);
 
-  // One listener for every Copy button: the HTML is the renderer's, not React's.
+  // One listener for every Copy button and every link: the HTML is the renderer's, not React's.
   const onClick = async (e: MouseEvent<HTMLDivElement>) => {
+    // A link to a local file is the caller's to take: navigating there would leave the
+    // page, and fetching it here would carry no key.
+    if (onLocalLink) {
+      const anchor = (e.target as HTMLElement).closest<HTMLAnchorElement>('a');
+      const path = anchor ? localFilePath(decodeLinkHref(anchor.getAttribute('href') ?? '')) : null;
+      if (anchor && path) {
+        e.preventDefault();
+        onLocalLink(path);
+        return;
+      }
+    }
     const button = (e.target as HTMLElement).closest<HTMLButtonElement>('.codeblock-copy');
     if (!button) return;
     const code = button.closest('.codeblock')?.querySelector('pre code');

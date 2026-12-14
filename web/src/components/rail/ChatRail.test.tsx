@@ -1,13 +1,15 @@
-// The rail's view of a chat: what it lists, and what it does not fetch until the chat is open.
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+// The resources view's contract (ui-redesign §5.3): it stands in the column for the conversation
+// list, says which chat it is about, and fetches the chat's things only when it is asked for.
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../../lib/api';
+import type { State } from '../../lib/store';
 import type { ChatMeta, Container, Job, ShellInfo, ThreadMeta } from '../../lib/types';
 import { ChatRail } from './ChatRail';
 
 vi.mock('../../lib/api', () => ({
   api: { containers: vi.fn(), shells: vi.fn(), secrets: vi.fn(), workspace: vi.fn() },
-  messageOf: (e: unknown) => String(e),
+  messageOf: String,
 }));
 
 const chat: ChatMeta = { id: 'c1', title: 'Test chat', prompt: 'p1', mode: 'plan', categories: [], created: '', updated: '' };
@@ -82,11 +84,14 @@ function state(over: Record<string, unknown> = {}) {
     secretsVersion: { c1: 1 },
     memoryVersion: { c1: 1 },
     ...over,
-  } as never;
+  } as unknown as State;
 }
+
+const onBack = vi.fn();
 
 beforeEach(() => {
   localStorage.clear();
+  onBack.mockClear();
   vi.mocked(api.containers).mockResolvedValue({ containers: [container], engine: 'up' } as never);
   vi.mocked(api.shells).mockResolvedValue({ shells: [shell] } as never);
   vi.mocked(api.secrets).mockResolvedValue({ secrets: [], shared: null, key: {} } as never);
@@ -97,16 +102,23 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-describe('the chat rail', () => {
-  it('lists what the chat owns, each with its own count', async () => {
-    render(<ChatRail chat={chat} state={state()} threads={[thread('t1', 'idle', 'first'), thread('t2', 'closed', 'second')]} />);
+describe('the resources view', () => {
+  it('names the chat and offers the way back to the conversations', () => {
+    render(<ChatRail chat={chat} state={state()} onBack={onBack} />);
+    expect(screen.getByRole('heading', { name: 'Test chat' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /conversations/i }));
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('lists what the chat owns, each with its own count — and no threads', async () => {
+    render(<ChatRail chat={chat} state={state()} onBack={onBack} />);
     const labels = [...document.querySelectorAll('.rail-block-label')].map((e) => e.textContent);
-    expect(labels).toEqual(['Threads', 'Containers', 'Shells', 'Schedule', 'Files', 'Secrets']);
+    expect(labels).toEqual(['Containers', 'Shells', 'Schedule', 'Files', 'Secrets']);
     await waitFor(() => expect(screen.getByText('Ops engineer')).toBeTruthy());
   });
 
   it('says what a container is doing and shows the port it publishes', async () => {
-    render(<ChatRail chat={chat} state={state()} threads={[]} />);
+    render(<ChatRail chat={chat} state={state()} onBack={onBack} />);
     await waitFor(() => expect(screen.getByText('shell-test')).toBeTruthy());
     const row = screen.getByText('shell-test').closest('.rail-item');
     expect(row?.textContent).toContain('Up 2 days');
@@ -114,30 +126,47 @@ describe('the chat rail', () => {
   });
 
   it('counts down to the next run of a scheduled thing', async () => {
-    render(<ChatRail chat={chat} state={state()} threads={[]} />);
+    render(<ChatRail chat={chat} state={state()} onBack={onBack} />);
     await waitFor(() => expect(screen.getByText('nightly-check').closest('.rail-item')?.textContent).toMatch(/in \d+m/));
-  });
-
-  it('keeps closed threads behind one line instead of listing them', async () => {
-    render(<ChatRail chat={chat} state={state()} threads={[thread('t1', 'idle', 'first'), thread('t2', 'closed', 'second')]} />);
-    expect(screen.getByRole('button', { name: /1 closed/ })).toBeTruthy();
-    expect(screen.queryByText('second')).toBeNull();
   });
 
   it('fetches the chat once, and again when the service says it changed', async () => {
     const s = state();
-    const { rerender } = render(<ChatRail chat={chat} state={s} threads={[]} />);
+    const { rerender } = render(<ChatRail chat={chat} state={s} onBack={onBack} />);
     await waitFor(() => expect(api.containers).toHaveBeenCalledTimes(1));
-    rerender(<ChatRail chat={chat} state={state({ containersVersion: { c1: 2 } })} threads={[]} />);
+    rerender(<ChatRail chat={chat} state={state({ containersVersion: { c1: 2 } })} onBack={onBack} />);
     await waitFor(() => expect(api.containers).toHaveBeenCalledTimes(2));
   });
 
-  it('asks for the chat once, not on a timer', async () => {
-    render(<ChatRail chat={chat} state={state()} threads={[]} />);
-    await waitFor(() => expect(api.workspace).toHaveBeenCalledTimes(1));
-    await new Promise((r) => setTimeout(r, 30));
+  it('asks for the chat once, not on a timer, and leaves the file listing to the tree', async () => {
+    render(<ChatRail chat={chat} state={state()} onBack={onBack} />);
+    await waitFor(() => expect(api.containers).toHaveBeenCalledTimes(1));
+    await new Promise((r) => {
+      setTimeout(r, 30);
+    });
     expect(api.containers).toHaveBeenCalledTimes(1);
     expect(api.shells).toHaveBeenCalledTimes(1);
     expect(api.secrets).toHaveBeenCalledTimes(1);
+    // The Files section is folded: the listing belongs to the tree, and the tree is not mounted.
+    expect(api.workspace).not.toHaveBeenCalled();
+  });
+
+  it('fetches the file listing only when the section is opened', async () => {
+    render(<ChatRail chat={chat} state={state()} onBack={onBack} />);
+    const files = screen.getByRole('button', { name: /^files/i });
+    fireEvent.click(files);
+    await waitFor(() => expect(api.workspace).toHaveBeenCalledTimes(1));
+    // Folded again: the section's default stands for the tests that follow.
+    fireEvent.click(files);
+    await waitFor(() => expect(files.getAttribute('aria-expanded')).toBe('false'));
+  });
+
+  it('unfolds the section someone asked the rail to show, without spending a fetch on the rest', () => {
+    render(<ChatRail chat={chat} state={state()} forced="secrets" onBack={onBack} />);
+    // The secrets block is open because it was asked for, though it was folded by default.
+    const secrets = screen.getByRole('button', { name: /^secrets/i });
+    expect(secrets.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('Add a secret…')).toBeTruthy();
+    expect(api.workspace).not.toHaveBeenCalled();
   });
 });

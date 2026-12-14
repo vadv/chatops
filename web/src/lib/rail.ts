@@ -5,7 +5,7 @@
 import { useEffect, useState } from 'react';
 
 /** What the rail can be asked to show. */
-export type RailSection = 'threads' | 'containers' | 'shells' | 'jobs' | 'files' | 'secrets';
+export type RailSection = 'containers' | 'shells' | 'jobs' | 'files' | 'secrets';
 
 const requests = new EventTarget();
 

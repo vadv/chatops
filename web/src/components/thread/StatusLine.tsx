@@ -2,7 +2,7 @@
 // segment is a value and opens the home of that value: the model opens its picker, the context
 // and the cache open the breakdown, the agent opens the chat's settings.
 
-import { AlertTriangle, ChevronDown } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { compact, duration } from '../../lib/format';
 import { cx } from '../../lib/cx';
@@ -18,15 +18,26 @@ import { ContextBreakdown } from './ContextInfo';
 export type ModelState = { kind: 'ok'; name: string } | { kind: 'bad'; name: string; why: string } | { kind: 'none' };
 
 /**
- * What this thread's model looks like: the name, or what is wrong with it. An empty `provider` is
- * not a fault — it means the thread follows the service's default — so only a name no server now
- * carries, or no default to follow either, is the red one.
+ * What this thread's model looks like: the name, or what is wrong with it. A thread asks exactly
+ * the server its record names and nothing else — the service default preselects new threads but
+ * answers no existing one — so an empty `provider` means nothing has been chosen and the thread
+ * refuses to run, while a name no server now carries is gone. Both wait on the operator to pick.
  */
-export function modelState(provider: string | null | undefined, names: string[], defaultName: string): ModelState {
-  const name = provider || defaultName;
-  if (!name) return { kind: 'none' };
-  if (provider && !names.includes(provider)) return { kind: 'bad', name, why: 'gone' };
-  return { kind: 'ok', name };
+export function modelState(provider: string | null | undefined, names: string[]): ModelState {
+  if (!provider) return { kind: 'none' };
+  if (!names.includes(provider)) return { kind: 'bad', name: provider, why: 'gone' };
+  return { kind: 'ok', name: provider };
+}
+
+/** Whether a server owes a key the operator has not stored. The built-in model and a server on
+ *  this machine need none: "no key" beside them would read as a fault that is not there. */
+function wantsKey(p: Provider): boolean {
+  if (p.mock) return false;
+  try {
+    return !/^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|::1)$/i.test(new URL(p.base_url).hostname);
+  } catch {
+    return true;
+  }
 }
 
 /**
@@ -163,12 +174,13 @@ export function StatusLine({
   chat,
   delivery,
   running,
+  nextTurn,
 }: {
   model: ModelState;
   providers: Provider[];
   /** The name the picker shows as chosen, ahead of the service's answer to a change. */
   choice: string | null;
-  onPick: (name: string | null) => void;
+  onPick: (name: string) => void;
   report: ContextReport | null;
   thread: string;
   /** The chat's system prompt, by id; nothing is shown until it is set. */
@@ -182,8 +194,12 @@ export function StatusLine({
     icons: Record<Delivery, ReactNode>;
   };
   running: boolean;
+  /** True when the server was changed mid-turn: the running turn keeps its server, so the pick
+   * belongs to the next one, and the chip says so. */
+  nextTurn?: boolean;
 }) {
   const state = useStoreState();
+  const defaultName = state.providers?.default ?? '';
   const blocks = useThread(thread).blocks;
   const health = providerHealth(Object.values(state.threads), model.kind === 'none' ? undefined : model.name);
   const parts = contextParts(report, blocks);
@@ -195,41 +211,64 @@ export function StatusLine({
 
   return (
     <div className="statusline">
-      {model.kind === 'none' ? (
-        <span className="sl-seg bad" data-tip="No server is set — this thread refuses until it has one">
-          <AlertTriangle size={11} /> no model — choose one
-        </span>
-      ) : (
-        <Menu
-          label="The server this thread asks"
-          drop="up"
-          keepOpen
-          panelClassName="setup-pop"
-          summary={
-            <span className={cx('sl-seg', health?.kind === 'refused' && 'bad')} data-tip="The server this thread asks">
-              <span className="sl-dot" data-health={health?.kind ?? 'ok'} />
-              {model.name}
-              {health?.kind === 'refused' && <span className="sl-why"> · {health.code}</span>}
-              <ChevronDown size={10} className="chev" />
+      {/* One click picks and the menu is done — a list of commands, not an editor. It opens to
+          the left: it hangs under the first segment, and to the right it would cover the rail. */}
+      <Menu
+        label="The server this thread asks"
+        drop="up"
+        align="left"
+        panelClassName="setup-pop"
+        summary={
+          <span
+            className={cx('sl-seg', model.kind !== 'ok' && 'bad')}
+            data-tip={
+              model.kind === 'none'
+                ? 'This thread has no server yet — pick one to let it run'
+                : model.kind === 'bad'
+                  ? 'The server this thread names is gone — pick another'
+                  : 'The server this thread asks'
+            }
+          >
+            {model.kind === 'none' ? (
+              <AlertTriangle size={11} />
+            ) : (
+              <span className="sl-dot" data-health={model.kind === 'bad' ? 'failed' : (health?.kind ?? 'ok')} />
+            )}
+            <span className="sl-label">Provider</span>
+            {model.kind === 'none' ? 'no model — choose one' : model.name}
+            {model.kind === 'bad' && <span className="sl-why"> · gone</span>}
+            {model.kind === 'ok' && health?.kind === 'refused' && <span className="sl-why"> · {health.code}</span>}
+            {nextTurn && <span className="sl-why"> · next turn</span>}
+            <ChevronDown size={10} className="chev" />
+          </span>
+        }
+      >
+        <div className="menu-title">Model</div>
+        {providers.length === 0 ? (
+          <button type="button" className="menu-item" onClick={() => navigate('/admin/model')}>
+            <span className="opt-text">
+              <span className="opt-title">No servers yet</span>
+              <span className="opt-desc">Add one under Admin → Model</span>
             </span>
-          }
-        >
-          <div className="menu-title">Model</div>
-          <button type="button" className={cx('menu-item', !choice && 'current')} onClick={() => onPick(null)}>
-            <span className="opt-title">Follow the service</span>
-            <span className="opt-sub mono">{state.providers?.default || 'no default'}</span>
           </button>
-          {providers.map((p) => (
+        ) : (
+          providers.map((p) => (
             <button key={p.name} type="button" className={cx('menu-item', p.name === choice && 'current')} onClick={() => onPick(p.name)}>
-              <span className="opt-title">{p.name}</span>
-              <span className="opt-sub mono">
-                {p.model}
-                {p.key_hint ? ` · key ${p.key_hint}` : ' · no key'}
+              <span className="opt-mark">{p.name === choice && <Check size={12} />}</span>
+              <span className="opt-text">
+                <span className="opt-title">
+                  {p.name}
+                  {p.name === defaultName && <span className="opt-default">default</span>}
+                </span>
+                <span className="opt-sub mono">
+                  {p.model}
+                  {p.key_hint ? ` · key ${p.key_hint}` : wantsKey(p) ? ' · no key' : ''}
+                </span>
               </span>
             </button>
-          ))}
-        </Menu>
-      )}
+          ))
+        )}
+      </Menu>
 
       {report && (
         <Menu
@@ -271,7 +310,7 @@ export function StatusLine({
       )}
 
       {agentTitle && chat && (
-        <button type="button" className="sl-seg" data-tip="The chat's system prompt" onClick={() => navigate(`/c/${chat}?tab=settings`)}>
+        <button type="button" className="sl-seg" data-tip="The chat's system prompt" onClick={() => navigate(`/c/${chat}/settings`)}>
           agent {agentTitle}
         </button>
       )}

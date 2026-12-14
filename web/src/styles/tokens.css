@@ -23,12 +23,12 @@
   --fs-1: 11px;
   --fs-2: 12px;
   --fs-3: 13px;
-  --fs-4: 14px;
+  --fs-4: 15px;
   --fs-5: 16px;
   --fs-6: 20px;
   --fs-7: 28px;
   --lh-ui: 1.35;
-  --lh-prose: 1.55;
+  --lh-prose: 1.7;
   --track-label: 0.06em;
 
   /* Spacing is one 4px grid. --sp-0 is the hairline exception: the inset a badge or a
@@ -48,6 +48,7 @@
   --h-control: 32px;
   --h-control-touch: 40px;
   --h-header: 40px;
+  --h-topbar: 52px;
   --h-header-touch: 48px;
   --h-status: 24px;
   --h-status-touch: 28px;
@@ -59,11 +60,13 @@
      into the composer, where the composer already is. */
   --h-header-short: 36px;
 
-  /* Shape: three steps. 6 is a control, 8 a card or a sheet, 10 a dialog. A radius of 1 or
-     2px rounds a hairline bar rather than a surface, so those stay as written. */
+  /* Shape: four steps. 6 is a control, 8 a card or a sheet, 10 a dialog, 16 the elevated
+     dock that floats above the page. A radius of 1 or 2px rounds a hairline bar rather than
+     a surface, so those stay as written. */
   --r-6: 6px;
   --r-8: 8px;
   --r-10: 10px;
+  --r-16: 16px;
   --pill: 999px;
 
   /* motion */
@@ -78,8 +81,9 @@
   /* The timeline's time column (§8.1), and the narrow track the event dots sit in. */
   --gutter: 44px;
   --tl-track: 12px;
-  /* The thread's timeline and composer: as wide as the page, up to this. */
-  --content: 1920px;
+  /* The thread's timeline, composer dock and status line fill the width the window gives
+     them: the column is the space between the sidebar and the edge, not a fixed band. */
+  --content: 100%;
 }
 
 /* What every dark palette shares; the palettes below add the colors. */

@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const confirm = vi.hoisted(() => vi.fn());
 vi.mock('./confirm', () => ({ confirm }));
 
-const { deleteChat, deleteThread, toggleChatMode, copyLink, pointThreadAt } = await import('./actions');
+const { deleteChat, deleteThread, startChat, startThread, toggleChatMode, copyLink, pointThreadAt } = await import('./actions');
+import { store } from './store';
 import type { ChatMeta, ThreadMeta } from './types';
 
 const chat: ChatMeta = {
@@ -137,4 +138,38 @@ it('copies a link to the thread', async () => {
   Object.assign(navigator, { clipboard: { writeText: write } });
   await copyLink('t1');
   expect(write).toHaveBeenCalledWith(`${location.origin}/t/t1`);
+});
+
+describe('starting', () => {
+  it('puts a started thread on screen at once, without waiting for the stream', async () => {
+    const created = { ...thread, id: 't9', chat: 'c9' };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/api/chats/c9/threads') return new Response(JSON.stringify(created));
+        throw new Error(`unexpected ${url}`);
+      }),
+    );
+    await startThread('c9');
+    expect(store.state.threads.t9?.id).toBe('t9');
+    expect(store.state.threads.t9?.chat).toBe('c9');
+  });
+
+  it('puts a started chat and its first thread on screen at once', async () => {
+    const newChat = { ...chat, id: 'c9' };
+    const newThread = { ...thread, id: 't9', chat: 'c9' };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (init?.method === 'POST' && url === '/api/chats') return new Response(JSON.stringify(newChat));
+        if (init?.method === 'POST' && url === '/api/chats/c9/threads') return new Response(JSON.stringify(newThread));
+        throw new Error(`unexpected ${init?.method ?? 'GET'} ${url}`);
+      }),
+    );
+    await startChat();
+    expect(store.state.chats.some((c) => c.id === 'c9')).toBe(true);
+    expect(store.state.threads.t9?.id).toBe('t9');
+  });
 });

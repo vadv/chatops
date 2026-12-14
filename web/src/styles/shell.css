@@ -118,87 +118,96 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  container: side / inline-size;
   background: var(--bg-1);
   border-right: 1px solid var(--line-1);
 }
 
 .sidebar-top {
-  /* One row, one field. The touch step is the height: a 44px header the scale has no step
-     for would be the one number nobody can check against the others. */
-  height: var(--h-header-touch);
+  /* Two quiet rows: the mark and the one gesture, then the field. The rows are the height —
+     a fixed step would be the one number nobody can check against the others. */
   flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-2) var(--sp-1);
+}
+
+.sidebar-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-2);
-  padding: 0 var(--sp-2) 0 var(--sp-4);
+  min-width: 0;
 }
 
 .brand {
   display: inline-flex;
   align-items: center;
   gap: var(--sp-2);
+  min-width: 0;
+  margin-left: calc(var(--sp-1) * -1);
+  padding: var(--sp-1) var(--sp-2);
+  border-radius: var(--r-8);
   color: var(--fg-0);
   font-size: var(--fs-4);
   font-weight: 600;
   letter-spacing: -0.01em;
-  border-radius: var(--r-8);
+}
+
+.brand:hover {
+  background: var(--bg-3);
 }
 
 .brand-mark {
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border-radius: var(--r-6);
-  background: var(--acc);
-  color: var(--acc-ink);
-  font-size: var(--fs-1);
-  transition: transform var(--t-3) var(--ease-out);
+  flex: none;
+  color: var(--acc);
 }
 
-.brand:hover .brand-mark {
-  transform: rotate(90deg);
+.brand-word {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
-.sidebar-tools {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-1);
-}
-
-.jump-btn {
+/* The one primary gesture in the column. The word sits where the column has room for it;
+   narrow, the plus alone carries it and the label is the screen reader's copy. */
+.new-chat {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: var(--sp-1);
-  height: 28px;
-  padding: 0 var(--sp-1) 0 var(--sp-2);
-  border-radius: var(--r-8);
+  height: var(--h-row);
+  padding: 0 var(--sp-2);
   border: 1px solid var(--line-2);
+  border-radius: var(--r-8);
   background: var(--bg-2);
-  color: var(--fg-2);
-  transition:
-    background var(--t-1) var(--ease),
-    border-color var(--t-1) var(--ease),
-    color var(--t-1) var(--ease);
+  color: var(--fg-1);
+  font-size: var(--fs-2);
+  font-weight: 500;
 }
 
-.jump-btn:hover {
+.new-chat:hover {
   background: var(--bg-3);
-  border-color: var(--line-3);
   color: var(--fg-0);
 }
 
-.jump-btn kbd {
-  height: 16px;
-  min-width: 16px;
-  padding: 0 var(--sp-1);
-  font-size: var(--fs-1);
+.new-chat svg {
+  color: var(--acc);
 }
 
-.sidebar-top .filter {
-  flex: 1;
-  min-width: 0;
+.new-chat-word {
+  display: none;
+}
+
+@container side (min-width: 264px) {
+  .new-chat {
+    padding: 0 var(--sp-3);
+  }
+
+  .new-chat-word {
+    display: inline;
+  }
 }
 
 /* The filter's input has a width of its own. Left its automatic minimum, it keeps the track
@@ -208,7 +217,7 @@
   align-items: center;
   gap: var(--sp-2);
   min-width: 0;
-  height: 30px;
+  height: var(--h-control);
   padding: 0 var(--sp-1) 0 var(--sp-2);
   border-radius: var(--r-8);
   border: 1px solid var(--line-2);
@@ -240,6 +249,10 @@
   color: var(--fg-3);
 }
 
+.filter > kbd {
+  flex: none;
+}
+
 .filter-clear {
   display: grid;
   place-items: center;
@@ -258,6 +271,15 @@
   flex: 1;
   overflow-y: auto;
   padding: 0 var(--sp-2) var(--sp-3);
+}
+
+/* The resources view stands in the column for the conversation list: it takes the list's
+   place, its scroll and its width, and the list is gone while it is up. */
+.sidebar-resources {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .side-section {
@@ -317,7 +339,7 @@
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  height: 30px;
+  height: var(--h-control);
   padding: 0 var(--sp-0) 0 var(--sp-2);
   border-radius: var(--r-8);
   text-align: left;
@@ -342,9 +364,18 @@
 .row-time,
 .row-phase {
   font-size: var(--fs-1);
-  color: var(--fg-3);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+
+/* The title leads and the clock follows: the time dims to the faint tier, the phase keeps
+   its own signal. */
+.row-time {
+  color: var(--fg-4);
+}
+
+.row-phase {
+  color: var(--fg-3);
 }
 
 .row-phase {
@@ -438,7 +469,7 @@
 
 .row .menu,
 .row .row-add,
-.row .row-set {
+.row .row-res {
   opacity: 0;
   transition: opacity var(--t-1) var(--ease);
 }
@@ -449,21 +480,31 @@
 .row:hover .row-add,
 .row.active .row-add,
 .row:focus-within .row-add,
-.row:hover .row-set,
-.row.active .row-set,
-.row:focus-within .row-set,
+.row:hover .row-res,
+.row.active .row-res,
+.row:focus-within .row-res,
 .row .menu[open] {
   opacity: 1;
 }
 
-/* The row the operator is on, whether it is a thread or a page of the sidebar. */
+/* A finger has no hover to reveal with: on touch the row's controls are simply there. */
+@media (pointer: coarse) {
+  .row .menu,
+  .row .row-add,
+  .row .row-res {
+    opacity: 1;
+  }
+}
+
+/* The row the operator is on. */
 .thread-row.active,
-.nav-row.active {
+.pin-row.active {
   background: var(--bg-3);
   box-shadow: inset 2px 0 0 var(--acc);
 }
 
-.thread-row.active .row-link {
+.thread-row.active .row-link,
+.pin-row.active .row-link {
   color: var(--fg-0);
 }
 
@@ -484,6 +525,98 @@
 
 .chev.open {
   transform: rotate(90deg);
+}
+
+/* One chat and what hangs under it: unfolding is a gesture on the row, the threads are a
+   list on a hairline guide — never a tree, and never a navigation of its own. */
+.chat-chev {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: var(--r-6);
+  background: none;
+  color: var(--fg-4);
+}
+
+.chat-chev:hover {
+  color: var(--fg-1);
+  background: var(--bg-3);
+}
+
+.chat-threads {
+  margin: 1px 0 var(--sp-1) var(--sp-4);
+  padding-left: var(--sp-3);
+  border-left: 1px solid var(--line-1);
+}
+
+/* The archive and the older threads are each one quiet line under the threads, not a second list. */
+.chat-archive,
+.chat-older {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  width: 100%;
+  min-height: 26px;
+  padding: 0 var(--sp-2);
+  border: 0;
+  border-radius: var(--r-6);
+  background: none;
+  color: var(--fg-4);
+  font-size: var(--fs-1);
+  text-align: left;
+}
+
+.chat-archive:hover,
+.chat-older:hover {
+  color: var(--fg-2);
+  background: var(--bg-3);
+}
+
+/* The older line stays as compact as the archive's; on touch the hit area reaches past it (§12).
+   The house reach is 8px against the 28px rows and lands on 44; this line is 26px, so its vertical
+   reach runs one pixel longer. Sideways the house 8px stands — the list's padding absorbs it. */
+@media (pointer: coarse) {
+  .chat-older {
+    position: relative;
+  }
+
+  .chat-older::after {
+    content: '';
+    position: absolute;
+    inset: -9px -8px;
+  }
+}
+
+/* A pinned thread: the title, the chat it lives in, and the unpin one tap away — never
+   folded into a menu, and never a second copy of the row inside its chat. */
+.pin-remove {
+  flex: none;
+  margin-right: var(--sp-1);
+  color: var(--fg-4);
+}
+
+.pin-remove:hover {
+  color: var(--fg-1);
+}
+
+/* The result the arrows rest on: the row's own hover surface, one step quieter. */
+.side-option.selected {
+  background: var(--bg-3);
+}
+
+.side-option.selected .row-link {
+  color: var(--fg-0);
+}
+
+/* The chat a filter hit lives in, beside the hit's own time. */
+.row-chat {
+  min-width: 0;
+  max-width: 45%;
+  color: var(--fg-4);
+  font-size: var(--fs-1);
 }
 
 .side-empty {
@@ -620,7 +753,7 @@
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  min-height: var(--h-header);
+  min-height: var(--h-topbar);
   padding: calc(var(--sp-0) + env(safe-area-inset-top)) var(--sp-2) var(--sp-0) var(--sp-3);
   border-bottom: 1px solid var(--line-1);
   background: color-mix(in oklab, var(--bg-1) 88%, transparent);
@@ -668,6 +801,14 @@
 
 .crumb:hover {
   color: var(--fg-0);
+}
+
+/* The chat's name is one line that ends in an ellipsis — it does not bleed across the
+   title beside it, however long the chat is called. */
+.topbar .crumb {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .crumb-sep {
@@ -722,13 +863,6 @@
   align-items: center;
   gap: var(--sp-1);
   flex: none;
-}
-
-/* A thumb needs a taller header than a cursor does; the look stays the same row. */
-@media (pointer: coarse) {
-  .topbar {
-    min-height: var(--h-header-touch);
-  }
 }
 
 /* State on the left, actions in the middle, the menu on the right: the groups are
@@ -972,6 +1106,13 @@
     flex-wrap: wrap;
     row-gap: var(--sp-1);
   }
+
+  /* The thread's tools stay one row: compact labels and hidden icons make them fit
+     where wrapping would push the menu to a third row. */
+  .thread .topbar-tools {
+    flex-wrap: nowrap;
+    min-width: 0;
+  }
 }
 
 /* ---- the rail's two sections: what waits, what runs (§5.2) ---------------------------------- */
@@ -1101,12 +1242,56 @@
   visibility: hidden;
 }
 
-/* ── The chat as a whole: threads, what it runs, what it owns (ui-redesign §5.3). ────── */
+/* ── The resources view: one chat's things, in the column's place of the list (§5.3). ────── */
 
 .chat-rail {
-  margin: var(--sp-0) 0 var(--sp-1) var(--sp-4);
-  padding-left: var(--sp-2);
-  border-left: 1px solid var(--line-2);
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 var(--sp-2) var(--sp-3);
+}
+
+.resources-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: var(--h-row);
+  padding: var(--sp-2);
+  background: var(--bg-1);
+}
+
+.resources-back {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-2);
+  border: 0;
+  border-radius: var(--r-6);
+  background: none;
+  color: var(--fg-3);
+  font-size: var(--fs-2);
+}
+
+.resources-back:hover {
+  color: var(--fg-1);
+  background: var(--bg-3);
+}
+
+.resources-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: var(--fg-1);
+  font-size: var(--fs-2);
+  font-weight: 600;
+}
+
+.rail-block {
+  margin-bottom: var(--sp-1);
 }
 
 .rail-block-head {
@@ -1250,11 +1435,6 @@
 
 /* ── The rail's head and foot: one field on top, one line of health under it. ─────────── */
 
-.side-add {
-  flex: none;
-  margin-left: var(--sp-1);
-}
-
 .foot-model,
 .foot-run {
   flex: none;
@@ -1300,10 +1480,11 @@
 
 .settings-sheet {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--sp-6);
 }
 
-.settings-sheet h2 {
+.settings-sheet > section > h2 {
   display: flex;
   align-items: center;
   gap: var(--sp-1);
@@ -1316,7 +1497,7 @@
 }
 
 /* What takes the chat away is the one thing on the sheet that is not a setting. */
-.settings-sheet .danger {
+.settings-sheet > section.danger {
   padding-top: var(--sp-4);
   border-top: 1px solid var(--red-line);
 }

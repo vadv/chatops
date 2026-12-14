@@ -110,7 +110,13 @@ describe('callRuns', () => {
 });
 describe('foldTurns', () => {
   const step = (seq: number, parts: string[]): Block =>
-    ({ seq, kind: 'assistant', ts: '2026-12-04T09:00:00.000Z', parts: parts.map((t, i) => ({ t, id: `c${i}` })), complete: true }) as Block;
+    ({
+      seq,
+      kind: 'assistant',
+      ts: '2026-12-04T09:00:00.000Z',
+      parts: parts.map((t, i) => (t === 'text' ? { t, id: `c${i}`, text: 'said' } : { t, id: `c${i}` })),
+      complete: true,
+    }) as Block;
   const result = (seq: number, call: string, ok = true): Block =>
     ({ seq, kind: 'tool', ts: '2026-12-04T09:00:01.000Z', call, name: 'n', ok, output: '', complete: true }) as Block;
   const say = (seq: number): Block => ({ seq, kind: 'user', ts: '2026-12-04T09:00:02.000Z', text: '' }) as Block;
@@ -127,6 +133,23 @@ describe('foldTurns', () => {
     // The first two steps become one row that speaks for them; the answer stays.
     expect(folds.map((f) => f.fold)).toEqual([undefined, 1, undefined, 1, undefined, undefined]);
     expect(folds[1].into).toEqual([1, 3]);
+  });
+
+  it('folds one finished step that carried a call under an answer with text', () => {
+    const blocks = [say(1), step(2, ['tool']), result(3, 'c0'), step(4, ['text'])];
+    const folds = foldTurns(blocks);
+    // The detour is one row that speaks for itself; the answer stays.
+    expect(folds.map((f) => f.fold)).toEqual([undefined, 1, undefined, undefined]);
+    expect(folds[1].into).toEqual([1]);
+
+    // Alone, a step without a call does not fold, nor does an answer without text.
+    expect(foldTurns([say(1), step(2, ['text']), step(4, ['text'])]).map((f) => f.fold)).toEqual([undefined, undefined, undefined]);
+    expect(foldTurns([say(1), step(2, ['tool']), result(3, 'c0'), step(4, [])]).map((f) => f.fold)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
   });
 
   it('leaves the turn in play unfolded', () => {
