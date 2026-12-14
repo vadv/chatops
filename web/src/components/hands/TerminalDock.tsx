@@ -33,6 +33,7 @@ import {
   expandDock,
   newShell,
   refreshShells,
+  terminalTitle,
   toggleFull,
   useDock,
 } from '../../lib/terminals';
@@ -88,9 +89,12 @@ export function TerminalDock({ chat, thread }: { chat: string; thread: string })
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [shown, full]);
+  useEffect(() => {
+    if (shown) root.current?.querySelector('.tdock-tab.active')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [shown, dock.active, dock.logs]);
 
   if (strip) {
-    const names = dock.shells.map((s) => s.name + (s.exited ? ' (exited)' : ''));
+    const names = dock.shells.map((s) => terminalTitle(dock.shells, s) + (s.exited ? ' (exited)' : ''));
     return (
       <button type="button" className="tdock-collapsed" onClick={expandDock} data-tip="Show the terminals (Ctrl/⌘ `)">
         <TerminalIcon size={13} />
@@ -188,24 +192,29 @@ export function TerminalDock({ chat, thread }: { chat: string; thread: string })
       {!full && <div className="tdock-grip" onPointerDown={gripDown} data-tip="Drag to resize" />}
       <div className="tdock-tabs">
         <TerminalIcon size={13} className="tdock-mark" />
-        {dock.shells.map((s) => (
-          <span key={s.id} className={cx('tdock-tab', s.id === dock.active && 'active')} onClick={() => activate(s.id)}>
-            <span className={cx('tdock-dot', s.exited && 'off')} data-tip={s.exited ? 'exited' : 'running'} />
-            <span>{s.name}</span>
-            <button
-              type="button"
-              className="tdock-x"
-              data-tip={s.exited ? 'Remove' : 'End the shell'}
-              aria-label={`Close ${s.name}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                void end(s.id, s.name);
-              }}
-            >
-              <X size={11} />
-            </button>
-          </span>
-        ))}
+        <div className="tdock-tab-list">
+          {dock.shells.map((s) => {
+            const label = terminalTitle(dock.shells, s);
+            const active = s.id === shell?.id;
+            return (
+              <span key={s.id} className={cx('tdock-tab', active && 'active')}>
+                <button type="button" className="tdock-select" aria-pressed={active} onClick={() => activate(s.id)}>
+                  <span className={cx('tdock-dot', s.exited && 'off')} data-tip={s.exited ? 'exited' : 'running'} />
+                  {label}
+                </button>
+                <button
+                  type="button"
+                  className="tdock-x"
+                  data-tip={s.exited ? 'Remove' : 'End the shell'}
+                  aria-label={`Close ${label}`}
+                  onClick={() => void end(s.id, label)}
+                >
+                  <X size={11} />
+                </button>
+              </span>
+            );
+          })}
+        </div>
         <Menu
           label="Open a shell in a container"
           align="left"
@@ -228,10 +237,10 @@ export function TerminalDock({ chat, thread }: { chat: string; thread: string })
           )}
         </Menu>
         {dock.logs && (
-          <span className="tdock-tab active" onClick={hideLogs}>
+          <button type="button" className="tdock-tab active" aria-label="Back to terminals" onClick={hideLogs}>
             <ScrollText size={12} />
             <span className="mono">{dock.logs}</span>
-          </span>
+          </button>
         )}
         <span className="tdock-tabs-fill" />
         {/* A chevron, not the diagonal arrows: those belong to full screen alone. */}
@@ -247,7 +256,7 @@ export function TerminalDock({ chat, thread }: { chat: string; thread: string })
         {shell ? (
           <>
             <span className={cx('tdock-state', shell.exited && 'off')}>{shell.exited ? 'exited' : 'live'}</span>
-            <span className="mono tdock-name">{shell.name}</span>
+            <span className="mono tdock-name">{terminalTitle(dock.shells, shell)}</span>
             {cwds[shell.id] && (
               <span className="mono tdock-cwd ellipsis" data-tip={cwds[shell.id]}>
                 :{cwds[shell.id]}

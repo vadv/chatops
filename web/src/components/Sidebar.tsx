@@ -27,7 +27,7 @@ import {
   Unlock,
   X,
 } from 'lucide-react';
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { deleteChat, deleteThread, startChat, startThread, stopThread, toggleThreadClosed } from '../lib/actions';
 import { api, messageOf } from '../lib/api';
 import { cx } from '../lib/cx';
@@ -43,7 +43,7 @@ import { toast } from '../lib/toasts';
 import { Attention } from './rail/Attention';
 import { ChatRail } from './rail/ChatRail';
 import { Foot } from './rail/Foot';
-import { useRailRequest, type RailSection } from '../lib/rail';
+import { useRailRequest } from '../lib/rail';
 import { Equalizer, IconButton, InlineRename, Menu, RelTime, StatusDot, ThreadRing } from './ui';
 import { palette } from './Palette';
 
@@ -231,14 +231,12 @@ const ChatGroup = memo(function ChatGroup({
             onClick={() => void startThread(chat.id)}
           />
         )}
-        {/* The chat's things — containers, shells, schedule, files, secrets — in the column's
-            resources view. On touch there is no hover, so the menu carries the same ask. */}
         {!renaming && (
           <IconButton
             size="s"
             className="row-res"
             label={`Resources of ${chat.title || 'this chat'}`}
-            icon={<Package size={13} />}
+            icon={<Package size={15} />}
             onClick={onResources}
           />
         )}
@@ -246,9 +244,6 @@ const ChatGroup = memo(function ChatGroup({
           <Menu label="Chat actions">
             <button type="button" className="menu-item" onClick={() => navigate(`/c/${chat.id}`)}>
               <MessageSquare size={14} /> Open chat
-            </button>
-            <button type="button" className="menu-item" onClick={onResources}>
-              <Package size={14} /> Resources
             </button>
 
             <button type="button" className="menu-item" onClick={() => navigate(`/c/${chat.id}/settings`)}>
@@ -381,8 +376,8 @@ export function Sidebar({ onHelp }: { onHelp: () => void }) {
   const [archive, setArchive] = useState<Record<string, boolean>>({});
   const [older, setOlder] = useState<Record<string, boolean>>({});
   /** The chat whose resources the column shows, in place of the conversation list. */
-  const [resources, setResources] = useState<string | null>(null);
-  const asked = useRailRequest();
+  const [resources, setResources] = useRailRequest();
+  const listTop = useRef(0);
   const filterRef = useRef<HTMLInputElement>(null);
   // The asked effect reads the shell's state without re-running when the shell changes:
   // reopening the column on every later toggle would fight the operator.
@@ -438,27 +433,36 @@ export function Sidebar({ onHelp }: { onHelp: () => void }) {
     [state],
   );
 
+  const restoreList = useCallback((el: HTMLElement | null) => {
+    if (!el) return;
+    el.scrollTop = listTop.current;
+    return () => {
+      listTop.current = el.scrollTop;
+    };
+  }, []);
+
   // "/" puts the cursor in the filter, as long as the user is not typing elsewhere.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== '/' || isTyping(e) || e.metaKey || e.ctrlKey || e.altKey || palette.open) return;
       e.preventDefault();
-      filterRef.current?.focus();
+      setResources(null);
+      const s = shellRef.current;
+      if (narrow() ? !s.drawer : !s.open) toggleSidebar();
+      requestAnimationFrame(() => filterRef.current?.focus());
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [setResources]);
 
   // Something outside the column asked it to show one thing about one chat: the resources view
   // opens on it, and the column shows itself — a palette ask from a hidden rail or a shut
   // drawer has to arrive somewhere visible.
   useEffect(() => {
-    if (!asked) return;
-    setResources(asked.chat);
-    setExpanded((e) => ({ ...e, [asked.chat]: true }));
+    if (!resources) return;
     const s = shellRef.current;
     if (narrow() ? !s.drawer : !s.open) toggleSidebar();
-  }, [asked]);
+  }, [resources]);
 
   // The routed thread is revealed where it lives: its chat unfolds, the archive opens with it
   // when the thread is closed, and the row comes into view. Once per visit, so folding a chat
@@ -511,88 +515,94 @@ export function Sidebar({ onHelp }: { onHelp: () => void }) {
   // a new thread starts on is set on the Model page. The sidebar only says which that is.
   const providers = state.providers;
   const fallback = providers?.providers.find((p) => p.name === providers.default);
-  const resourcesChat = resources ? state.chats.find((c) => c.id === resources) : undefined;
-  const wanted: RailSection | undefined = asked?.chat === resources ? asked?.section : undefined;
+  const resourcesChat = resources && state.chats.find((c) => c.id === resources.chat);
 
   return (
     <aside className="sidebar">
       {/* The head row: the mark and the one primary gesture. The field under it answers across
           every chat: the arrows walk the results, ⏎ opens the highlighted one, ⌘K still hands
           the query to the palette. A new chat lives here and nowhere else. */}
-      <div className="sidebar-top">
-        <div className="sidebar-head">
-          <button type="button" className="brand" onClick={() => navigate('/')} data-tip="Home">
-            <Layers size={17} className="brand-mark" aria-hidden="true" />
-            <span className="brand-word">ChatOps</span>
-          </button>
-          <button type="button" className="new-chat" aria-label="New chat" onClick={() => void startChat(state.prompts[0]?.id)}>
-            <Plus size={14} aria-hidden="true" />
-            <span className="new-chat-word">New chat</span>
-          </button>
-        </div>
-        <div className="filter">
-          <Search size={13} aria-hidden="true" />
-          <input
-            ref={filterRef}
-            className="filter-input"
-            placeholder="Search chats and threads"
-            aria-label="Search chats and threads"
-            role="combobox"
-            aria-expanded={searching}
-            aria-controls="sidebar-results"
-            aria-activedescendant={searching && optionCount > 0 ? `side-opt-${selected}` : undefined}
-            autoComplete="off"
-            spellCheck={false}
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setSelected(0);
-              // Typing answers with matches from every chat: the resources view stands down.
-              setResources(null);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') {
-                setQuery('');
-                setSelected(0);
-                filterRef.current?.blur();
-              } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-                if (optionCount === 0) return;
-                e.preventDefault();
-                setSelected((i) => (e.key === 'ArrowDown' ? Math.min(i + 1, optionCount - 1) : Math.max(i - 1, 0)));
-              } else if (e.key === 'Enter') {
-                e.preventDefault();
-                // Enter opens the best visible result; with nothing to open the palette takes it.
-                if (selected < matchChats.length) openChat(matchChats[selected]);
-                else if (selected - matchChats.length < matchHits.length) openThread(matchHits[selected - matchChats.length].thread);
-                else palette.show(query);
-              }
-            }}
-          />
-          {query ? (
-            <button
-              type="button"
-              className="filter-clear"
-              onClick={() => {
-                setQuery('');
+      {!resourcesChat && (
+        <div className="sidebar-top">
+          <div className="sidebar-head">
+            <button type="button" className="brand" onClick={() => navigate('/')} data-tip="Home">
+              <Layers size={17} className="brand-mark" aria-hidden="true" />
+              <span className="brand-word">ChatOps</span>
+            </button>
+            <button type="button" className="new-chat" aria-label="New chat" onClick={() => void startChat(state.prompts[0]?.id)}>
+              <Plus size={14} aria-hidden="true" />
+              <span className="new-chat-word">New chat</span>
+            </button>
+          </div>
+          <div className="filter">
+            <Search size={13} aria-hidden="true" />
+            <input
+              ref={filterRef}
+              className="filter-input"
+              placeholder="Search chats and threads"
+              aria-label="Search chats and threads"
+              role="combobox"
+              aria-expanded={searching}
+              aria-controls="sidebar-results"
+              aria-activedescendant={searching && optionCount > 0 ? `side-opt-${selected}` : undefined}
+              autoComplete="off"
+              spellCheck={false}
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
                 setSelected(0);
               }}
-              aria-label="Clear"
-            >
-              <X size={12} />
-            </button>
-          ) : (
-            <kbd aria-hidden="true">/</kbd>
-          )}
-          {query ? <kbd aria-hidden="true">⏎</kbd> : null}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setQuery('');
+                  setSelected(0);
+                  filterRef.current?.blur();
+                } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                  if (optionCount === 0) return;
+                  e.preventDefault();
+                  setSelected((i) => (e.key === 'ArrowDown' ? Math.min(i + 1, optionCount - 1) : Math.max(i - 1, 0)));
+                } else if (e.key === 'Enter') {
+                  e.preventDefault();
+                  // Enter opens the best visible result; with nothing to open the palette takes it.
+                  if (selected < matchChats.length) openChat(matchChats[selected]);
+                  else if (selected - matchChats.length < matchHits.length) openThread(matchHits[selected - matchChats.length].thread);
+                  else palette.show(query);
+                }
+              }}
+            />
+            {query ? (
+              <button
+                type="button"
+                className="filter-clear"
+                onClick={() => {
+                  setQuery('');
+                  setSelected(0);
+                }}
+                aria-label="Clear"
+              >
+                <X size={12} />
+              </button>
+            ) : (
+              <kbd aria-hidden="true">/</kbd>
+            )}
+            {query ? <kbd aria-hidden="true">⏎</kbd> : null}
+          </div>
         </div>
-      </div>
+      )}
 
       {resourcesChat ? (
         <div className="sidebar-resources">
-          <ChatRail chat={resourcesChat} state={state} forced={wanted} onBack={() => setResources(null)} />
+          <ChatRail
+            key={resourcesChat.id}
+            chat={resourcesChat}
+            state={state}
+            currentThread={activeThread}
+            request={resources}
+            onBack={() => setResources(null)}
+          />
         </div>
       ) : (
-        <nav className="sidebar-list" aria-label="Chats">
+        <nav className="sidebar-list" aria-label="Chats" ref={restoreList}>
           {query.trim() ? (
             <FilterResults
               state={state}
@@ -650,7 +660,7 @@ export function Sidebar({ onHelp }: { onHelp: () => void }) {
                     }
                     onArchiveToggle={() => setArchive((a) => ({ ...a, [chat.id]: !a[chat.id] }))}
                     onOlderToggle={() => setOlder((o) => ({ ...o, [chat.id]: !o[chat.id] }))}
-                    onResources={() => setResources(chat.id)}
+                    onResources={() => setResources({ chat: chat.id })}
                   />
                 ))}
                 {state.chats.length === 0 && <div className="side-empty">{state.ready ? 'No chats yet.' : 'Loading…'}</div>}

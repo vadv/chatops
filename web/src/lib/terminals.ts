@@ -70,40 +70,60 @@ export const terminalEvents = new EventTarget();
 
 /** Show the dock of a chat. With a container, a shell of its own is in front: the one
  *  already open there, or a new one. `type` goes into that shell, for the user to run. */
-export async function openDock(chat: string, name?: string, type?: string) {
-  if (state.chat !== chat) set({ chat, shells: [], active: null, collapsed: false });
-  set({ open: true, collapsed: false });
-  let shells: ShellInfo[];
-  try {
-    shells = (await api.shells(chat)).shells;
-  } catch (err) {
-    toast(messageOf(err), 'error');
-    return;
-  }
-  if (state.chat !== chat) return;
-  set({ shells });
-  if (!name) {
-    if (!shells.some((s) => s.id === state.active)) set({ active: (shells.find((s) => !s.exited) ?? shells[0])?.id ?? null });
-    return;
-  }
-  const live = shells.find((s) => s.name === name && !s.exited);
-  if (live) {
-    set({ active: live.id });
-    if (type) {
-      waiting.set(live.id, type);
-      terminalEvents.dispatchEvent(new CustomEvent('type', { detail: live.id }));
-    }
-    return;
-  }
-  const shell = await api.openShell(chat, name).catch((err: unknown) => {
-    toast(messageOf(err), 'error');
-    return null;
+export function openDock(chat: string, name?: string, type?: string) {
+  return reveal(chat, { name, type });
+}
+
+/** A tab in the rail identifies a session, not just its container. */
+export function openSession(chat: string, id: string) {
+  return reveal(chat, { id });
+}
+
+/** Match the numbering under each container in the rail, even with interleaved tabs. */
+export function terminalTitle(shells: ShellInfo[], shell: ShellInfo): string {
+  const siblings = shells.filter((s) => s.name === shell.name);
+  return siblings.length < 2 ? shell.name : `${shell.name} · ${siblings.findIndex((s) => s.id === shell.id) + 1}`;
+}
+
+let selection = 0;
+function show(chat: string, logs: string | null) {
+  const request = ++selection;
+  const reset = state.chat !== chat || logs !== null;
+  set({
+    ...(state.chat !== chat && { shells: [], active: null }),
+    chat,
+    open: true,
+    collapsed: false,
+    full: reset ? false : state.full,
+    logs,
   });
-  if (!shell || state.chat !== chat) return;
-  set({ shells: [...state.shells.filter((s) => s.id !== shell.id), shell], active: shell.id });
-  if (type) {
-    waiting.set(shell.id, type);
-    terminalEvents.dispatchEvent(new CustomEvent('type', { detail: shell.id }));
+  return request;
+}
+
+async function reveal(chat: string, target: { name?: string; type?: string; id?: string; fresh?: boolean }) {
+  const request = show(chat, null);
+  try {
+    const { shells } = await api.shells(chat);
+    if (selection !== request) return;
+    set({ shells });
+    const { name, type, id } = target;
+    let next = id ? shells.find((s) => s.id === id) : shells.find((s) => s.name === name && !s.exited);
+    if (name && (target.fresh || !next)) {
+      const created = await api.openShell(chat, name);
+      if (state.chat !== chat) return;
+      next = created;
+      set({ shells: [...state.shells.filter((s) => s.id !== created.id), created] });
+      if (selection !== request) return;
+    }
+    if (id && !next) toast('This terminal is no longer available.', 'error');
+    next ??= shells.find((s) => s.id === state.active) ?? shells.find((s) => !s.exited) ?? shells[0];
+    set({ active: next?.id ?? null });
+    if (type && next) {
+      waiting.set(next.id, type);
+      terminalEvents.dispatchEvent(new CustomEvent('type', { detail: next.id }));
+    }
+  } catch (err) {
+    if (selection === request) toast(messageOf(err), 'error');
   }
 }
 
@@ -133,13 +153,13 @@ export function dockHeight(px: number) {
 }
 
 export function activate(id: string) {
+  selection++;
   set({ active: id, logs: null });
 }
 
 /** Put a container's logs in front of the shells: what a container row in the rail asks for. */
 export function showLogs(chat: string, name: string) {
-  if (state.chat !== chat) state = { ...state, chat };
-  set({ open: true, collapsed: false, full: false, logs: name });
+  show(chat, name);
 }
 
 /** Back to the shells from the logs. */
@@ -150,22 +170,18 @@ export function hideLogs() {
 /** The list as the service has it now. */
 export async function refreshShells(chat: string) {
   try {
-    const shells = (await api.shells(chat)).shells;
-    if (state.chat === chat) set({ shells });
+    // A GET started as the dock opened must not erase a later creation or close.
+    const before = state.shells;
+    const { shells } = await api.shells(chat);
+    if (state.chat === chat && state.shells === before) set({ shells });
   } catch (err) {
     toast(messageOf(err), 'error');
   }
 }
 
 /** A new shell in a container, in front. */
-export async function newShell(chat: string, name: string) {
-  try {
-    const shell = await api.openShell(chat, name);
-    if (state.chat !== chat) return;
-    set({ shells: [...state.shells, shell], active: shell.id });
-  } catch (err) {
-    toast(messageOf(err), 'error');
-  }
+export function newShell(chat: string, name: string) {
+  return reveal(chat, { name, fresh: true });
 }
 
 /** End a shell in its container and take it off the dock. */

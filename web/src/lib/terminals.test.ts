@@ -43,6 +43,52 @@ afterEach(() => {
 });
 
 describe('the terminal dock', () => {
+  it('creates a new terminal from the rail, opens the dock and leaves logs behind', async () => {
+    const m = await fresh();
+    answer(['GET', /\/shells$/, { shells: [shell('s1')] }], ['POST', /\/containers\/ubuntu\/shells$/, shell('s2')]);
+    m.showLogs('c2', 'other');
+    m.collapseDock();
+    await m.newShell('c1', 'ubuntu');
+    expect(dock(m)).toMatchObject({
+      chat: 'c1',
+      open: true,
+      collapsed: false,
+      logs: null,
+      active: 's2',
+      shells: [shell('s1'), shell('s2')],
+    });
+  });
+
+  it('ignores a stale refresh that would hide the terminal just created', async () => {
+    const m = await fresh();
+    answer(['GET', /\/shells$/, { shells: [shell('s1')] }]);
+    await m.openDock('c1');
+    let complete!: (result: Response) => void;
+    const fetcher = answer(['GET', /\/shells$/, { shells: [shell('s1')] }], ['POST', /\/containers\/ubuntu\/shells$/, shell('s2')]);
+    fetcher.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          complete = resolve;
+        }),
+    );
+    const pending = m.refreshShells('c1');
+    await m.newShell('c1', 'ubuntu');
+    complete(Response.json({ shells: [shell('s1')] }));
+    await pending;
+    expect(dock(m)).toMatchObject({ active: 's2', shells: [shell('s1'), shell('s2')] });
+  });
+
+  it('selects by session id even when two terminals share a container', async () => {
+    const m = await fresh();
+    const fetcher = answer(['GET', /\/shells$/, { shells: [shell('s1'), shell('s2')] }]);
+    m.showLogs('c1', 'ubuntu');
+    await m.openSession('c1', 's2');
+    expect(dock(m)).toMatchObject({ open: true, active: 's2', logs: null });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const tabs = [shell('s1'), shell('s3', 'other'), shell('s2')];
+    expect(tabs.map((s) => m.terminalTitle(tabs, s))).toEqual(['ubuntu · 1', 'other', 'ubuntu · 2']);
+  });
+
   it('opens with a new shell in the container, through the service', async () => {
     const m: Module = await fresh();
     const fetcher = answer(['GET', /\/shells$/, { shells: [] }], ['POST', /\/containers\/ubuntu\/shells$/, shell('s1')]);

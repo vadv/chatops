@@ -8,7 +8,7 @@ import type { ChatMeta, Container, Job, ShellInfo, ThreadMeta } from '../../lib/
 import { ChatRail } from './ChatRail';
 
 vi.mock('../../lib/api', () => ({
-  api: { containers: vi.fn(), shells: vi.fn(), secrets: vi.fn(), workspace: vi.fn() },
+  api: { containers: vi.fn(), shells: vi.fn(), openShell: vi.fn(), secrets: vi.fn(), workspace: vi.fn() },
   messageOf: String,
 }));
 
@@ -106,14 +106,14 @@ describe('the resources view', () => {
   it('names the chat and offers the way back to the conversations', () => {
     render(<ChatRail chat={chat} state={state()} onBack={onBack} />);
     expect(screen.getByRole('heading', { name: 'Test chat' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: /conversations/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'All chats' }));
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 
   it('lists what the chat owns, each with its own count — and no threads', async () => {
     render(<ChatRail chat={chat} state={state()} onBack={onBack} />);
     const labels = [...document.querySelectorAll('.rail-block-label')].map((e) => e.textContent);
-    expect(labels).toEqual(['Containers', 'Shells', 'Schedule', 'Files', 'Secrets']);
+    expect(labels).toEqual(['Files', 'Containers', 'Schedule', 'Secrets']);
     await waitFor(() => expect(screen.getByText('Ops engineer')).toBeTruthy());
   });
 
@@ -162,11 +162,29 @@ describe('the resources view', () => {
   });
 
   it('unfolds the section someone asked the rail to show, without spending a fetch on the rest', () => {
-    render(<ChatRail chat={chat} state={state()} forced="secrets" onBack={onBack} />);
+    render(<ChatRail chat={chat} state={state()} request={{ chat: chat.id, section: 'secrets' }} onBack={onBack} />);
     // The secrets block is open because it was asked for, though it was folded by default.
     const secrets = screen.getByRole('button', { name: /^secrets/i });
     expect(secrets.getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByText('Add a secret…')).toBeTruthy();
     expect(api.workspace).not.toHaveBeenCalled();
+    fireEvent.click(secrets);
+    expect(secrets.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('creates and selects a second terminal under the right container, then switches back by id', async () => {
+    const second = { ...shell, id: 's-2' };
+    vi.mocked(api.openShell).mockResolvedValue(second);
+    render(<ChatRail chat={chat} state={state()} currentThread="t1" onBack={onBack} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'New terminal in shell-test' }));
+    const active = await screen.findByRole('button', { name: 'Terminal 2 in shell-test' });
+    expect(active.getAttribute('aria-current')).toBe('true');
+    expect(api.openShell).toHaveBeenCalledWith(chat.id, container.name);
+    vi.mocked(api.shells).mockResolvedValue({ shells: [shell, second] });
+    const first = screen.getByRole('button', { name: 'Terminal 1 in shell-test' });
+    fireEvent.click(first);
+    await waitFor(() => expect(first.getAttribute('aria-current')).toBe('true'));
+    expect(active.getAttribute('aria-current')).toBeNull();
+    expect(api.openShell).toHaveBeenCalledTimes(1);
   });
 });

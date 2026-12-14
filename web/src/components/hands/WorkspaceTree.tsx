@@ -158,7 +158,7 @@ export function WorkspaceTree({
           className="input"
           spellCheck={false}
           value={query}
-          placeholder="Search the workspace — words, another language, kube*"
+          placeholder="Search workspace"
           aria-label="Search the workspace"
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {

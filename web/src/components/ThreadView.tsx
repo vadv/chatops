@@ -47,7 +47,7 @@ import { pendingQuestionCall, resultsByCall, threadStore, useThread } from '../l
 import { toast } from '../lib/toasts';
 import type { AssistantBlock, Block, Job } from '../lib/types';
 import { Markdown } from './Markdown';
-import { ChatActions } from './ChatActions';
+import { openRail } from '../lib/rail';
 import { useDockShortcut } from '../lib/terminals';
 import { Injections, openInjections } from './injections/Injections';
 import { AssistantStep } from './thread/AssistantStep';
@@ -581,8 +581,10 @@ export function ThreadView({ id }: { id: string }) {
           <button
             type="button"
             className="crumb"
-            data-tip={chat ? "Open the chat's settings" : undefined}
-            onClick={() => navigate(chat ? `/c/${chat.id}/settings` : '/')}
+            data-tip={chat ? 'Chat resources' : undefined}
+            aria-label={chat ? `Resources of ${chat.title || 'this chat'}` : 'Chat resources'}
+            disabled={!chat}
+            onClick={() => chat && openRail(chat.id)}
           >
             {chat?.title ?? 'chat'}
           </button>
@@ -623,7 +625,6 @@ export function ThreadView({ id }: { id: string }) {
             since={state.runningSince}
             rate={state.rate}
           />
-          {chat && <ChatActions chat={chat} currentThread={id} />}
           {meta && chat && (
             <PolicyControl
               policy={policyOf(chat)}

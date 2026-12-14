@@ -225,14 +225,17 @@ describe('the column in navigation mode', () => {
 
   it('opens the chat’s resources in the same column, with a way back', async () => {
     render(<Sidebar onHelp={vi.fn()} />);
+    screen.getByRole('navigation', { name: 'Chats' }).scrollTop = 137;
     fireEvent.click(screen.getByRole('button', { name: 'Resources of Test chat' }));
     expect(screen.getByRole('heading', { name: 'Test chat' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /conversations/i })).toBeTruthy();
+    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'New chat' })).toBeNull();
     // The conversation list stands down while the resources are up.
     expect(screen.queryByRole('button', { name: 'Unfold Research' })).toBeNull();
     await waitFor(() => expect(api.containers).toHaveBeenCalledTimes(1));
-    fireEvent.click(screen.getByRole('button', { name: /conversations/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'All chats' }));
     expect(screen.getByRole('button', { name: 'Unfold Research' })).toBeTruthy();
+    expect(screen.getByRole('navigation', { name: 'Chats' }).scrollTop).toBe(137);
   });
 
   it('reveals the routed thread where it lives, even in a folded chat and its archive', () => {
@@ -252,6 +255,11 @@ describe('the column in navigation mode', () => {
     // The asked section unfolds, and its listing is fetched on demand — not before.
     expect(screen.getByRole('button', { name: /^files/i }).getAttribute('aria-expanded')).toBe('true');
     await waitFor(() => expect(api.workspace).toHaveBeenCalledTimes(1));
+    const files = screen.getByRole('button', { name: /^files/i });
+    fireEvent.click(files);
+    expect(files.getAttribute('aria-expanded')).toBe('false');
+    act(() => openRail('c2', 'files'));
+    expect(files.getAttribute('aria-expanded')).toBe('true');
   });
 
   it('arrives somewhere visible when asked from a hidden column', () => {
@@ -292,10 +300,11 @@ describe('the column in navigation mode', () => {
     expect(screen.getByRole('button', { name: 'Fold Test chat' })).toBeTruthy();
   });
 
-  it('leaves the resources view when the filter is typed into', () => {
+  it('brings global search back with the slash shortcut', () => {
     render(<Sidebar onHelp={vi.fn()} />);
     fireEvent.click(screen.getByRole('button', { name: 'Resources of Test chat' }));
     expect(screen.getByRole('heading', { name: 'Test chat' })).toBeTruthy();
+    fireEvent.keyDown(window, { key: '/' });
     fireEvent.change(filter(), { target: { value: 'deep' } });
     // The filter answers across every chat; the resources view stands down.
     expect(screen.getByText('deep dive')).toBeTruthy();

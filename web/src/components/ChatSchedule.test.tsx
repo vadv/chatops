@@ -1,5 +1,4 @@
-// The chat's own tools: one click opens that chat's panel — scoped to the chat and its
-// threads — and nothing is fetched, nor another chat's data loaded, before the click.
+// Opening tools in the resources view stays scoped to that chat and its threads.
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,7 +6,8 @@ import { api } from '../lib/api';
 import { store } from '../lib/store';
 import type { ChatMeta, Job, ThreadMeta } from '../lib/types';
 import type { State } from '../lib/store';
-import { ChatActions } from './ChatActions';
+import { ChatSchedule } from './ChatSchedule';
+import { ChatRail } from './rail/ChatRail';
 
 vi.mock('../lib/api', () => ({
   api: { containers: vi.fn(), shells: vi.fn(), secrets: vi.fn(), workspace: vi.fn() },
@@ -94,53 +94,23 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('the chat’s tools', () => {
-  it('names the chat on its buttons, counts its injections, and fetches nothing before a click', () => {
-    render(<ChatActions chat={ops} currentThread="t1" />);
-    expect(screen.getByRole('button', { name: 'Files — OPS' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Secrets — OPS' })).toBeTruthy();
-    const schedule = screen.getByRole('button', { name: 'Schedule — OPS' });
-    expect(schedule.textContent).toContain('1');
+  it('opens only this chat’s files, in place', async () => {
+    render(<ChatRail chat={home} state={store.state} onBack={vi.fn()} />);
     expect(api.workspace).not.toHaveBeenCalled();
-    expect(api.secrets).not.toHaveBeenCalled();
-    expect(api.containers).not.toHaveBeenCalled();
-    expect(api.shells).not.toHaveBeenCalled();
-  });
-
-  it('opens the clicked chat’s files in a modal titled with the action, and no other chat’s', async () => {
-    render(
-      <>
-        <ChatActions chat={ops} currentThread="t1" />
-        <ChatActions chat={home} currentThread="t3" />
-      </>,
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Files — HOME' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Files/ }));
     await waitFor(() => expect(api.workspace).toHaveBeenCalledWith('home'));
     expect(api.workspace).not.toHaveBeenCalledWith('ops');
-    expect(screen.getByRole('heading', { name: 'Files · HOME' })).toBeTruthy();
-    // The rail's other facilities stay out of it: no container or shell fetch.
-    expect(api.containers).not.toHaveBeenCalled();
-    expect(api.shells).not.toHaveBeenCalled();
-  });
-
-  it('closes back to the toolbar, thread and list untouched', () => {
-    render(<ChatActions chat={ops} currentThread="t1" />);
-    fireEvent.click(screen.getByRole('button', { name: 'Files — OPS' }));
-    expect(screen.getByRole('heading', { name: 'Files · OPS' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-    expect(screen.queryByRole('heading', { name: 'Files · OPS' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Files — OPS' })).toBeTruthy();
   });
 
   it('schedules only the clicked chat’s injections', () => {
-    render(<ChatActions chat={ops} currentThread="t1" />);
-    fireEvent.click(screen.getByRole('button', { name: 'Schedule — OPS' }));
+    render(<ChatSchedule chat={ops} state={store.state} currentThread="t1" />);
     expect(screen.getByText('edge-watch')).toBeTruthy();
     expect(screen.queryByText('home-watch')).toBeNull();
   });
 
   it('picks this chat’s thread for a new injection — the one in view when it is the chat’s', () => {
-    render(<ChatActions chat={ops} currentThread="t1" />);
-    fireEvent.click(screen.getByRole('button', { name: 'Schedule — OPS' }));
+    render(<ChatRail chat={ops} state={store.state} currentThread="t1" onBack={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Manage schedule' }));
     fireEvent.click(screen.getByRole('button', { name: 'New injection' }));
     const picker = screen.getByRole('combobox') as HTMLSelectElement;
     expect([...picker.options].map((o) => o.value)).toEqual(['t1', 't2']);
@@ -148,16 +118,14 @@ describe('the chat’s tools', () => {
   });
 
   it('falls back to the first open thread when the thread in view belongs to another chat', () => {
-    render(<ChatActions chat={ops} currentThread="t3" />);
-    fireEvent.click(screen.getByRole('button', { name: 'Schedule — OPS' }));
+    render(<ChatSchedule chat={ops} state={store.state} currentThread="t3" />);
     fireEvent.click(screen.getByRole('button', { name: 'New injection' }));
     const picker = screen.getByRole('combobox') as HTMLSelectElement;
     expect(picker.value).toBe('t1');
   });
 
   it('edits an injection as it is, on the chat’s own thread', () => {
-    render(<ChatActions chat={ops} currentThread="t1" />);
-    fireEvent.click(screen.getByRole('button', { name: 'Schedule — OPS' }));
+    render(<ChatRail chat={ops} state={store.state} currentThread="t1" onBack={vi.fn()} />);
     fireEvent.click(screen.getByText('edge-watch'));
     const picker = screen.getByRole('combobox') as HTMLSelectElement;
     expect(picker.value).toBe('t1');
@@ -165,19 +133,14 @@ describe('the chat’s tools', () => {
   });
 
   it('says so when the chat has no thread to schedule', () => {
-    render(<ChatActions chat={empty} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Schedule — EMPTY' }));
+    render(<ChatSchedule chat={empty} state={store.state} />);
     expect(screen.getByText('No thread to schedule')).toBeTruthy();
   });
 
   it('opens secrets scoped to the clicked chat', async () => {
-    render(
-      <>
-        <ChatActions chat={ops} currentThread="t1" />
-        <ChatActions chat={home} currentThread="t3" />
-      </>,
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Secrets — HOME' }));
+    render(<ChatRail chat={home} state={store.state} onBack={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Manage secrets' }));
+    expect(screen.getByRole('heading', { name: 'Secrets · HOME' })).toBeTruthy();
     await waitFor(() => expect(api.secrets).toHaveBeenCalledWith('home'));
     expect(api.secrets).not.toHaveBeenCalledWith('ops');
   });

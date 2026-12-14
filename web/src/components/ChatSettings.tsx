@@ -1,26 +1,21 @@
-// The chat's one settings sheet (§3): the agent it runs on, what it may do, where it lives on
-// disk, and how to delete it. The chat's own tools — files, secrets, schedule — open from here
-// and from the thread's topbar; the rail stays the place the operator watches them while
-// talking, not configures.
+// Settings and data portability. Operational tools live in the chat's resources.
 //
 // It is a route (`/c/:id/settings`) so a link and Back work, and it is the only page a chat has.
 
-import { HardDrive, Settings2, Trash2 } from 'lucide-react';
+import { Download, Settings2, Trash2 } from 'lucide-react';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
-import { deleteChat } from '../lib/actions';
-import { copyText } from '../lib/clipboard';
+import { deleteChat, exportThread } from '../lib/actions';
+import { plural } from '../lib/format';
 import { api, messageOf } from '../lib/api';
-import { isLocalPath, navigate } from '../lib/router';
+import { isLocalPath, navigate, originThreadId } from '../lib/router';
 import { threadsOf, useStoreState } from '../lib/store';
 import { toast } from '../lib/toasts';
 import type { ChatDetail } from '../lib/types';
-import { ChatActions } from './ChatActions';
 import { Button, EditorLauncher, Modal, PolicyPanel, policyOf } from './ui';
 
 export function ChatSettings({ id }: { id: string }) {
   const state = useStoreState();
   const chat = state.chats.find((c) => c.id === id);
-  const threads = threadsOf(state, id);
   const [detail, setDetail] = useState<ChatDetail | null>(null);
   const [description, setDescription] = useState('');
   // The addition is saved as it is typed, and only when it actually changed: a chat's own text
@@ -163,7 +158,6 @@ export function ChatSettings({ id }: { id: string }) {
       variant="wide"
     >
       <div className="settings-sheet">
-        <ChatActions chat={chat} />
         <section>
           <h2>Agent</h2>
           <label className="field">
@@ -202,21 +196,7 @@ export function ChatSettings({ id }: { id: string }) {
           <PolicyPanel policy={policyOf(chat)} onChange={(next) => api.patchChat(id, next).catch(report)} />
         </section>
 
-        <section>
-          <h2>
-            <HardDrive size={14} /> On disk
-          </h2>
-          <p className="panel-note">Relative to the service&apos;s data directory. Plain files: read them, grep them, put them in git.</p>
-          <ul className="plain-list paths">
-            <PathRow path={`chats/${id}/chat.md`} />
-            <PathRow path={`chats/${id}/workspace/`} />
-            <PathRow path={`chats/${id}/workspace/memory/`} />
-            {threads.slice(0, 4).map((t) => (
-              <PathRow key={t.id} path={`chats/${id}/threads/${t.id}/thread.md`} />
-            ))}
-            {threads.length > 4 && <li className="path-more">… and {threads.length - 4} more threads</li>}
-          </ul>
-        </section>
+        <ChatData id={id} />
 
         <section className="danger">
           <h2>
@@ -232,23 +212,83 @@ export function ChatSettings({ id }: { id: string }) {
   );
 }
 
-/** A path on the service's disk, one click from the clipboard. */
-function PathRow({ path }: { path: string }) {
+function ChatData({ id }: { id: string }) {
+  const state = useStoreState();
+  const threads = threadsOf(state, id);
+  const [selected, setSelected] = useState(() => {
+    const origin = originThreadId((history.state as { from?: unknown } | null)?.from);
+    return threads.find((t) => t.id === origin)?.id ?? threads[0]?.id;
+  });
+  const [busy, setBusy] = useState(false);
+  const [containers, setContainers] = useState<number>();
+  const [secrets, setSecrets] = useState<number>();
+  const thread = threads.find((t) => t.id === selected) ?? threads[0];
+  const version = state.containersVersion[id];
+  const secretsVersion = state.secretsVersion[id];
+
+  useEffect(() => {
+    let current = true;
+    // Counts are optional: an unavailable engine must not block a transcript download.
+    void api.containers(id).then(
+      (r) => {
+        if (current) setContainers(r.containers.length);
+      },
+      () => {
+        if (current) setContainers(undefined);
+      },
+    );
+    void api.secrets(id).then(
+      (r) => {
+        if (current) setSecrets(r.secrets.length);
+      },
+      () => {
+        if (current) setSecrets(undefined);
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [id, version, secretsVersion]);
+
   return (
-    <li>
-      <button
-        type="button"
-        className="path-row"
-        data-tip="Copy"
-        onClick={() =>
-          void copyText(path).then(
-            () => toast('Path copied', 'ok'),
-            () => toast('Could not copy', 'error'),
-          )
-        }
-      >
-        <code className="ellipsis">{path}</code>
-      </button>
-    </li>
+    <section>
+      <h2>Data</h2>
+      <p className="panel-note">
+        {plural(threads.length, 'thread')}
+        {containers !== undefined && ` · ${plural(containers, 'container')}`}
+        {secrets !== undefined && ` · ${plural(secrets, 'secret')}`}
+      </p>
+      {thread && (
+        <div className="thread-export">
+          <label className="field">
+            <span className="field-label">Conversation to export</span>
+            <select className="input" value={thread.id} onChange={(e) => setSelected(e.target.value)}>
+              {threads.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.title || 'Untitled'}
+                  {t.created && ` · ${new Date(t.created).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`}
+                  {t.status === 'closed' && ' (closed)'}
+                </option>
+              ))}
+            </select>
+          </label>
+          <Button
+            variant="primary"
+            icon={<Download size={14} />}
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await exportThread(thread.id, thread.title || 'Conversation');
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            {busy ? 'Exporting…' : 'Export Markdown'}
+          </Button>
+        </div>
+      )}
+    </section>
   );
 }

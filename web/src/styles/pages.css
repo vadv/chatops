@@ -575,42 +575,22 @@
   min-height: 240px;
 }
 
-.paths {
-  grid-template-columns: minmax(0, 1fr);
+.thread-export {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+  align-items: end;
 }
 
-.paths .path-row {
-  display: block;
+.thread-export .field {
+  flex: 1 1 240px;
   min-width: 0;
+  margin: 0;
+}
+
+.thread-export .input {
   width: 100%;
-  padding: var(--sp-1) var(--sp-2);
-  border-radius: var(--r-6);
-  text-align: left;
-  color: var(--fg-2);
-  transition:
-    background var(--t-1) var(--ease),
-    color var(--t-1) var(--ease);
-}
-
-.path-row:hover {
-  background: var(--bg-3);
-  color: var(--fg-0);
-}
-
-.path-row code {
-  display: block;
-  font-size: var(--fs-2);
-}
-
-.files {
-  max-height: 320px;
-  overflow-y: auto;
-}
-
-.path-more {
-  padding: var(--sp-0) var(--sp-2);
-  color: var(--fg-4);
-  font-size: var(--fs-2);
+  text-overflow: ellipsis;
 }
 
 /* ---- admin -------------------------------------------------------------------------- */

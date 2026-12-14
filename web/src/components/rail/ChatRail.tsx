@@ -5,42 +5,27 @@
 // chat's resources; everything is fetched on demand and refreshed on the store's version
 // counters, which the service bumps when a `containers` or `secrets` event arrives.
 
-import {
-  Boxes,
-  CalendarClock,
-  ChevronRight,
-  Copy,
-  FolderOpen,
-  KeyRound,
-  Plus,
-  ScrollText,
-  TerminalSquare,
-  Undo2,
-  UserRound,
-} from 'lucide-react';
-import { memo, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { api } from '../../lib/api';
+import { Boxes, CalendarClock, ChevronRight, Copy, FolderOpen, KeyRound, ArrowLeft, Package, Settings, UserRound } from 'lucide-react';
+import { memo, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
+import { api, messageOf } from '../../lib/api';
 import { cx } from '../../lib/cx';
 import { countdown } from '../../lib/format';
 import { usePref } from '../../lib/prefs';
 import { navigate } from '../../lib/router';
-import { newShell, openDock, showLogs } from '../../lib/terminals';
-import type { State } from '../../lib/store';
+import { toast } from '../../lib/toasts';
+import { refreshShells, useDock } from '../../lib/terminals';
+import { jobsByNext, lastActiveThread, type State } from '../../lib/store';
 import type { ChatMeta, Container, Job, ShellInfo } from '../../lib/types';
-import { IconButton, Menu, RelTime, useNow } from '../ui';
+import { IconButton, Modal, useNow } from '../ui';
+import { ContainerList } from './ContainerList';
+import { ChatSchedule } from '../ChatSchedule';
+import { SecretsPanel } from '../hands/SecretsPanel';
 import { WorkspaceTree } from '../hands/WorkspaceTree';
 import { FileWindow } from '../hands/FileWindow';
 import { SecretValue } from './SecretValue';
-import type { RailSection } from '../../lib/rail';
+import type { RailRequest, RailSection } from '../../lib/rail';
 import { copySecret } from '../../lib/secrets';
 
-/** What one section of the view is worth: open by default when it has something in it. */
-function useSection(chat: string, id: string, initial: boolean): [boolean, () => void] {
-  const [open, setOpen] = usePref(`chat.rail.${chat}.${id}`, initial);
-  return [open, () => setOpen(!open)];
-}
-
-/** A list of things the chat owns. The count is the section's whole job when it is folded. */
 function Section({
   chat,
   id,
@@ -48,28 +33,33 @@ function Section({
   icon,
   count,
   initial = true,
-  forced,
+  request,
   action,
   children,
 }: {
   chat: string;
-  id: string;
+  id: RailSection;
   label: string;
   icon: ReactNode;
   /** Omitted when the section's own content counts (the file tree fetches its own listing). */
   count?: number;
   initial?: boolean;
-  /** Someone asked the view to show this one: it unfolds, and the operator's own choice is
-   *  left as it was so folding it again still sticks. */
-  forced?: boolean;
+  request?: RailRequest;
   action?: ReactNode;
   children: ReactNode;
 }) {
-  const [open, toggle] = useSection(chat, id, initial);
+  const [open, setOpen] = usePref(`chat.rail.${chat}.${id}`, initial);
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (request?.section !== id) return;
+    setOpen(true);
+    button.current?.focus({ preventScroll: true });
+    button.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [request, id, setOpen]);
   return (
     <div className="rail-block">
       <div className="rail-block-head">
-        <button type="button" className="rail-block-toggle" onClick={toggle} aria-expanded={open || Boolean(forced)}>
+        <button ref={button} type="button" className="rail-block-toggle" onClick={() => setOpen(!open)} aria-expanded={open}>
           <ChevronRight size={12} className={cx('chev', open && 'open')} />
           {icon}
           <span className="rail-block-label">{label}</span>
@@ -77,7 +67,7 @@ function Section({
         </button>
         {action}
       </div>
-      {(open || forced) && <div className="rail-block-body">{children}</div>}
+      {open && <div className="rail-block-body">{children}</div>}
     </div>
   );
 }
@@ -120,18 +110,7 @@ function Item({
 /** An empty section says so in one line, on the same left edge as the rows it would hold. */
 const Nothing = ({ text }: { text: string }) => <div className="rail-empty">{text}</div>;
 
-/** The engine's own words are already short and in the right tongue: `Up 3 hours`. */
-function containerState(c: Container): ReactNode {
-  if (c.state !== 'running') return <span className="rail-detail">{c.status}</span>;
-  return (
-    <>
-      {c.ports.length > 0 && <span className="num rail-detail">:{c.ports.join(' :')}</span>}
-      <span className="rail-detail">{c.status}</span>
-    </>
-  );
-}
-
-function Jobs({ jobs }: { jobs: Job[] }) {
+function Jobs({ jobs, onEdit }: { jobs: Job[]; onEdit: (job: Job) => void }) {
   // Ticking: a countdown that only moved on a store event said `in 5m` for five minutes.
   const now = useNow(15_000, jobs.length > 0);
   if (jobs.length === 0) return <Nothing text="Nothing scheduled." />;
@@ -155,44 +134,7 @@ function Jobs({ jobs }: { jobs: Job[] }) {
               <span>—</span>
             )
           }
-          onClick={() => navigate('/jobs')}
-        />
-      ))}
-    </>
-  );
-}
-
-function Containers({ chat, containers }: { chat: string; containers: Container[] }) {
-  if (containers.length === 0) return <Nothing text="No containers." />;
-  return (
-    <>
-      {containers.map((c) => (
-        <Item
-          key={c.id}
-          mark={<Boxes size={12} />}
-          tone={c.state === 'running' ? undefined : 'is-quiet'}
-          name={c.name}
-          tip={`${c.image} · ${c.status}`}
-          state={containerState(c)}
-          onClick={() => void openDock(chat, c.name)}
-          actions={
-            <>
-              <IconButton
-                size="s"
-                className="rail-item-go"
-                label={`Logs of ${c.name}`}
-                icon={<ScrollText size={12} />}
-                onClick={() => showLogs(chat, c.name)}
-              />
-              <IconButton
-                size="s"
-                className="rail-item-go"
-                label={`Open a shell in ${c.name}`}
-                icon={<TerminalSquare size={12} />}
-                onClick={() => void openDock(chat, c.name)}
-              />
-            </>
-          }
+          onClick={() => onEdit(j)}
         />
       ))}
     </>
@@ -203,191 +145,230 @@ function Containers({ chat, containers }: { chat: string; containers: Container[
 export const ChatRail = memo(function ChatRail({
   chat,
   state,
-  forced,
+  currentThread,
+  request,
   onBack,
 }: {
   chat: ChatMeta;
   state: State;
+  currentThread?: string;
   /** The section the rail was asked to show from outside. */
-  forced?: RailSection;
+  request?: RailRequest;
   /** Back to the conversations: the list the resources view stood in for. */
   onBack: () => void;
 }) {
   const version = state.containersVersion[chat.id] ?? 0;
   const secretsVersion = state.secretsVersion[chat.id] ?? 0;
   const [containers, setContainers] = useState<Container[] | null>(null);
-  const [shells, setShells] = useState<ShellInfo[] | null>(null);
+  const dock = useDock();
+  const mine = dock.chat === chat.id;
+  const [sessions, setSessions] = useState<ShellInfo[]>([]);
+  const [error, setError] = useState('');
+  const [secretsError, setSecretsError] = useState('');
+  const [panel, setPanel] = useState<'secrets' | 'schedule' | Job | null>(null);
   const [secretNames, setSecretNames] = useState<string[]>([]);
   const [secret, setSecret] = useState<string | null>(null);
   const [file, setFile] = useState<{ path: string; line?: number } | null>(null);
   // The tree refreshes when the chat's memory does; the listing itself is the tree's own fetch.
   const filesVersion = String(state.memoryVersion[chat.id] ?? 0);
-  const jobs = useMemo(
-    () =>
-      Object.values(state.jobs)
-        .filter((j) => j.chat === chat.id)
-        .sort((a, b) => (a.next_run ?? '').localeCompare(b.next_run ?? '')),
-    [state.jobs, chat.id],
-  );
-
-  // Everything the chat owns, loaded when the view is asked for and again when the service
-  // says it changed. A failure leaves the section at its last good value rather than emptying it.
-  // The file listing belongs to the tree itself: a count fetched here would fetch it twice.
-  useEffect(() => {
-    api
-      .containers(chat.id)
-      .then((r) => setContainers(r.containers))
-      .catch(() => {});
-  }, [chat.id, version]);
-  useEffect(() => {
-    api
-      .shells(chat.id)
-      .then((r) => setShells(r.shells))
-      .catch(() => {});
-  }, [chat.id]);
-  useEffect(() => {
-    api
-      .secrets(chat.id)
-      .then((r) => setSecretNames(r.secrets.map((x) => x.name)))
-      .catch(() => {});
-  }, [chat.id, secretsVersion]);
-
-  const live = containers?.filter((c) => c.state === 'running') ?? [];
-  const running = live.length;
+  const jobs = jobsByNext(state.jobs).filter((j) => j.chat === chat.id);
+  const thread = currentThread && state.threads[currentThread]?.chat === chat.id ? currentThread : lastActiveThread(state, chat.id);
   const prompt = state.prompts.find((p) => p.id === chat.prompt);
 
+  useEffect(() => {
+    let current = true;
+    void api.containers(chat.id).then(
+      (r) => {
+        if (current) {
+          setContainers(r.containers);
+          setError('');
+        }
+      },
+      (err) => {
+        if (current) setError(messageOf(err));
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [chat.id, version]);
+
+  useEffect(() => {
+    if (mine) {
+      void refreshShells(chat.id);
+      return;
+    }
+    let current = true;
+    void api.shells(chat.id).then(
+      (r) => {
+        if (current) setSessions(r.shells);
+      },
+      (err) => {
+        if (current) toast(messageOf(err), 'error');
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [chat.id, mine, version]);
+
+  useEffect(() => {
+    let current = true;
+    void api.secrets(chat.id).then(
+      (r) => {
+        if (current) {
+          setSecretNames(r.secrets.map((x) => x.name));
+          setSecretsError('');
+        }
+      },
+      (err) => {
+        if (current) setSecretsError(messageOf(err));
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [chat.id, secretsVersion]);
+
+  const settings = () => navigate(`/c/${chat.id}/settings`);
   return (
-    <div className="chat-rail">
-      <div className="resources-head">
-        <button type="button" className="resources-back" onClick={onBack} data-tip="Back to the conversations">
-          <Undo2 size={13} /> Conversations
-        </button>
-        <h3 className="resources-title ellipsis" data-tip={chat.title || 'untitled'}>
-          {chat.title || 'untitled'}
-        </h3>
-      </div>
-
-      <Section
-        chat={chat.id}
-        id="containers"
-        label="Containers"
-        icon={<Boxes size={12} />}
-        count={containers?.length ?? 0}
-        forced={forced === 'containers'}
-      >
-        <div className="rail-block-note num">
-          {running} / {containers?.length ?? 0} up
+    <>
+      <header className="resources-head">
+        <div className="resources-nav">
+          <button type="button" className="resources-back" onClick={onBack}>
+            <ArrowLeft size={16} aria-hidden="true" /> All chats
+          </button>
+          <IconButton label="Chat settings" icon={<Settings size={17} />} onClick={settings} />
         </div>
-        {containers === null ? <Nothing text="Loading…" /> : <Containers chat={chat.id} containers={containers} />}
-      </Section>
-
-      <Section
-        chat={chat.id}
-        id="shells"
-        label="Shells"
-        icon={<TerminalSquare size={12} />}
-        count={shells?.length ?? 0}
-        initial={false}
-        forced={forced === 'shells'}
-      >
-        {shells === null || shells.length === 0 ? (
-          <Nothing text="No shells." />
-        ) : (
-          shells.map((s) => (
-            <Item
-              key={s.id}
-              mark={<TerminalSquare size={12} />}
-              tone={s.exited ? 'is-quiet' : undefined}
-              name={`${s.name} #${s.id.slice(0, 4)}`}
-              state={s.exited ? <span>exited</span> : <RelTime ts={s.created} />}
-              onClick={() => void openDock(chat.id, s.name)}
-            />
-          ))
-        )}
-        {/* A shell is a shell *in a container*, so this asks which one — the same menu the dock's
-            + opens, for the reader who is looking here instead of down at the dock. */}
-        <div className="rail-block-note">
-          <Menu label="Add a shell" align="left" summary={<span className="rail-link">Add a shell…</span>}>
-            {live.length === 0 ? (
-              <div className="menu-note">The agent&apos;s container starts the first time it runs a command.</div>
-            ) : (
-              live.map((c) => (
-                <button key={c.id} type="button" className="menu-item" onClick={() => void newShell(chat.id, c.name)}>
-                  <TerminalSquare size={13} /> <span className="mono">{c.name}</span>
-                  {c.role === 'workspace' && <span className="badge">agent</span>}
-                </button>
-              ))
-            )}
-          </Menu>
+        <div className="resources-identity">
+          <Package size={20} aria-hidden="true" />
+          <div>
+            <h2 className="resources-title ellipsis" title={chat.title}>
+              {chat.title || 'Untitled'}
+            </h2>
+            <span>Chat resources</span>
+          </div>
         </div>
-      </Section>
-
-      <Section chat={chat.id} id="jobs" label="Schedule" icon={<CalendarClock size={12} />} count={jobs.length} forced={forced === 'jobs'}>
-        <Jobs jobs={jobs} />
-      </Section>
-
-      <Section chat={chat.id} id="files" label="Files" icon={<FolderOpen size={12} />} initial={false} forced={forced === 'files'}>
-        {/* The chat's own tree, and the window a file opens in: the rail points, this holds.
+      </header>
+      <div className="chat-rail">
+        <Section chat={chat.id} id="files" label="Files" icon={<FolderOpen size={15} />} initial={false} request={request}>
+          {/* The chat's own tree, and the window a file opens in: the rail points, this holds.
             The tree fetches its own listing — the view does not count files ahead of it. */}
-        <WorkspaceTree chat={chat.id} version={filesVersion} activePath={file?.path} onOpen={(path, line) => setFile({ path, line })} />
-        {file && (
-          <Suspense fallback={null}>
-            <FileWindow chat={chat.id} path={file.path} line={file.line} onClose={() => setFile(null)} onSaved={() => setFile(null)} />
-          </Suspense>
-        )}
-      </Section>
+          <WorkspaceTree chat={chat.id} version={filesVersion} activePath={file?.path} onOpen={(path, line) => setFile({ path, line })} />
+          {file && (
+            <Suspense fallback={null}>
+              <FileWindow chat={chat.id} path={file.path} line={file.line} onClose={() => setFile(null)} onSaved={() => setFile(null)} />
+            </Suspense>
+          )}
+        </Section>
 
-      <Section
-        chat={chat.id}
-        id="secrets"
-        label="Secrets"
-        icon={<KeyRound size={12} />}
-        count={secretNames.length}
-        initial={false}
-        forced={forced === 'secrets'}
-      >
-        {secretNames.length === 0 && <Nothing text="No secrets." />}
-        {secretNames.map((name) => (
-          <Item
-            key={name}
-            mark={<KeyRound size={12} />}
-            name={name}
-            onClick={() => setSecret(name)}
-            actions={
-              <IconButton
-                size="s"
-                className="rail-item-go"
-                label={`Copy ${name}`}
-                icon={<Copy size={12} />}
-                onClick={() => void copySecret(chat.id, name)}
-              />
-            }
-          />
-        ))}
-        <div className="rail-block-note">
-          <button type="button" className="rail-link" onClick={() => setSecret('')}>
-            Add a secret…
+        <Section chat={chat.id} id="containers" label="Containers" icon={<Boxes size={15} />} count={containers?.length} request={request}>
+          {error && (
+            <p className="rail-error" role="alert">
+              {error}
+            </p>
+          )}
+          {containers === null ? (
+            !error && <Nothing text="Loading…" />
+          ) : (
+            <ContainerList
+              chat={chat.id}
+              containers={containers}
+              shells={mine ? dock.shells : sessions}
+              thread={thread}
+              currentThread={currentThread}
+            />
+          )}
+        </Section>
+
+        <Section
+          chat={chat.id}
+          id="jobs"
+          label="Schedule"
+          icon={<CalendarClock size={15} />}
+          count={jobs.length}
+          request={request}
+          action={
+            <button type="button" className="rail-manage" aria-label="Manage schedule" onClick={() => setPanel('schedule')}>
+              Manage
+            </button>
+          }
+        >
+          <Jobs jobs={jobs} onEdit={setPanel} />
+        </Section>
+
+        <Section
+          chat={chat.id}
+          id="secrets"
+          label="Secrets"
+          icon={<KeyRound size={15} />}
+          count={secretNames.length}
+          initial={false}
+          request={request}
+          action={
+            <button type="button" className="rail-manage" aria-label="Manage secrets" onClick={() => setPanel('secrets')}>
+              Manage
+            </button>
+          }
+        >
+          {secretsError ? (
+            <p className="rail-error" role="alert">
+              {secretsError}
+            </p>
+          ) : (
+            secretNames.length === 0 && <Nothing text="No secrets." />
+          )}
+          {secretNames.map((name) => (
+            <Item
+              key={name}
+              mark={<KeyRound size={12} />}
+              name={name}
+              onClick={() => setSecret(name)}
+              actions={
+                <IconButton
+                  size="s"
+                  className="rail-item-go"
+                  label={`Copy ${name}`}
+                  icon={<Copy size={12} />}
+                  onClick={() => void copySecret(chat.id, name)}
+                />
+              }
+            />
+          ))}
+          <div className="rail-block-note">
+            <button type="button" className="rail-link" onClick={() => setSecret('')}>
+              Add a secret…
+            </button>
+          </div>
+        </Section>
+        {secret !== null && <SecretValue chat={chat.id} name={secret} onClose={() => setSecret(null)} />}
+        {panel && (
+          <Modal
+            open
+            wide
+            title={`${panel === 'secrets' ? 'Secrets' : 'Schedule'} · ${chat.title || 'Untitled'}`}
+            onClose={() => setPanel(null)}
+          >
+            {panel === 'secrets' ? (
+              <SecretsPanel chat={chat.id} compact />
+            ) : (
+              <ChatSchedule chat={chat} state={state} currentThread={currentThread} job={panel === 'schedule' ? undefined : panel} />
+            )}
+          </Modal>
+        )}
+
+        <div className="rail-item is-agent">
+          <button type="button" className="rail-item-link" onClick={settings} data-tip="The agent this chat runs on">
+            <span className="rail-item-mark" aria-hidden="true">
+              <UserRound size={12} />
+            </span>
+            <span className="rail-name ellipsis">{prompt?.title ?? 'no agent'}</span>
+            <span className="rail-state">
+              <ChevronRight size={14} aria-hidden="true" />
+            </span>
           </button>
         </div>
-      </Section>
-      {secret !== null && <SecretValue chat={chat.id} name={secret} onClose={() => setSecret(null)} />}
-
-      <div className="rail-item is-agent">
-        <button
-          type="button"
-          className="rail-item-link"
-          onClick={() => navigate(`/c/${chat.id}/settings`)}
-          data-tip="The agent this chat runs on"
-        >
-          <span className="rail-item-mark" aria-hidden="true">
-            <UserRound size={12} />
-          </span>
-          <span className="rail-name ellipsis">{prompt?.title ?? 'no agent'}</span>
-          <span className="rail-state">
-            <Plus size={11} className="rail-agent-add" aria-hidden="true" />
-          </span>
-        </button>
       </div>
-    </div>
+    </>
   );
 });

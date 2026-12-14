@@ -9,8 +9,11 @@ import { toast } from '../lib/toasts';
 import type { ChatDetail, ChatMeta, ThreadMeta } from '../lib/types';
 import { ChatSettings } from './ChatSettings';
 
+import { exportThread } from '../lib/actions';
+vi.mock('../lib/actions', () => ({ exportThread: vi.fn(), deleteChat: vi.fn() }));
+
 vi.mock('../lib/api', () => ({
-  api: { chat: vi.fn(), patchChat: vi.fn() },
+  api: { chat: vi.fn(), patchChat: vi.fn(), containers: vi.fn(), secrets: vi.fn() },
   messageOf: (e: unknown) => String(e),
 }));
 // The real origin helpers, a mocked navigate: what close() does with the address is the test's.
@@ -45,6 +48,8 @@ const state = {
   seen: {},
   tools: [],
   jobs: {},
+  containersVersion: {},
+  secretsVersion: {},
 } as never;
 
 vi.mock('../lib/store', () => ({
@@ -57,6 +62,8 @@ beforeEach(() => {
   history.replaceState(null, '', '/');
   vi.mocked(api.chat).mockResolvedValue({ description: 'house rules', threads: [] } as never);
   vi.mocked(api.patchChat).mockResolvedValue({} as never);
+  vi.mocked(api.containers).mockResolvedValue({ containers: [{}, {}] } as never);
+  vi.mocked(api.secrets).mockResolvedValue({ secrets: [{}] } as never);
 });
 afterEach(cleanup);
 
@@ -74,7 +81,7 @@ describe('the settings sheet', () => {
     expect([...document.querySelectorAll('.settings-sheet h2')].map((h) => h.textContent?.trim())).toEqual([
       'Agent',
       'Mode and tools',
-      'On disk',
+      'Data',
       'Danger zone',
     ]);
   });
@@ -92,12 +99,28 @@ describe('the settings sheet', () => {
     expect(api.patchChat).not.toHaveBeenCalled();
   });
 
-  it('writes the addition when it changes, and says where the chat lives on disk', async () => {
+  it('writes the addition when it changes', async () => {
     const box = await openSheet();
     fireEvent.change(box, { target: { value: 'house rules, and be brief' } });
     await waitFor(() => expect(api.patchChat).toHaveBeenCalledWith('c1', { description: 'house rules, and be brief' }));
-    expect(screen.getAllByText(/chats\/c1\/workspace\//).length).toBe(2);
-    expect(screen.getByText(/… and 1 more threads/)).toBeTruthy();
+  });
+
+  it('defaults to the originating conversation and still exports if Docker is unavailable', async () => {
+    history.replaceState({ from: '/t/t4' }, '', '/c/c1/settings');
+    vi.mocked(api.containers).mockRejectedValueOnce(new Error('offline'));
+    await openSheet();
+    expect(await screen.findByText('5 threads · 1 secret')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Export Markdown' }));
+    expect(exportThread).toHaveBeenCalledWith('t4', 't4');
+  });
+
+  it('exports the chosen conversation, not a path or just one of the first four', async () => {
+    await openSheet();
+    expect(await screen.findByText('5 threads · 2 containers · 1 secret')).toBeTruthy();
+    expect(screen.queryByText(/chats\/c1\//)).toBeNull();
+    fireEvent.change(screen.getByLabelText('Conversation to export'), { target: { value: 't5' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Export Markdown' }));
+    expect(exportThread).toHaveBeenCalledWith('t5', 't5');
   });
 
   it('will not take typing before the addition has loaded', async () => {

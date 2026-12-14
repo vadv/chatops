@@ -782,63 +782,6 @@ button.chip:hover {
   }
 }
 
-/* ---- chat tools: one chat's files, secrets and schedule, one click away ------------------ */
-
-/* A quiet group in the thread's topbar and in the chat's settings sheet: the icons carry
-   the shape, the words only where there is room for them. */
-.chat-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex: none;
-}
-
-.chat-action {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-1);
-  padding: var(--sp-1) var(--sp-2);
-  border: 0;
-  border-radius: var(--r-6);
-  background: none;
-  color: var(--fg-2);
-  font: inherit;
-  font-size: var(--fs-2);
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    background var(--t-1) var(--ease),
-    color var(--t-1) var(--ease);
-}
-
-.chat-action svg {
-  flex: none;
-  color: var(--fg-3);
-}
-
-.chat-action:hover,
-.chat-action:focus-visible {
-  background: var(--bg-5);
-  color: var(--fg-0);
-}
-
-.chat-action:hover svg,
-.chat-action:focus-visible svg {
-  color: var(--fg-1);
-}
-
-/* This chat's injections, counted only when there is one. */
-.chat-action-count {
-  min-width: 15px;
-  padding: 0 var(--sp-1);
-  border-radius: var(--pill);
-  background: var(--bg-4);
-  color: var(--fg-3);
-  font-size: var(--fs-1);
-  line-height: 15px;
-  text-align: center;
-}
-
 /* The schedule panel inside its modal: the note and the new button share one line. */
 .chat-schedule-head {
   display: flex;
@@ -846,48 +789,6 @@ button.chip:hover {
   justify-content: space-between;
   gap: var(--sp-2);
   margin-bottom: var(--sp-2);
-}
-
-/* A narrow topbar keeps the icons, not their words; the settings sheet keeps them. */
-@media (max-width: 1100px) {
-  .topbar .chat-action-label {
-    display: none;
-  }
-}
-
-/* A phone gives the tools a row of their own: the names fit again, with room for a finger. */
-@media (max-width: 700px) {
-  .topbar .chat-action-label {
-    display: inline;
-  }
-
-  .chat-action {
-    min-width: 0;
-    min-height: 38px;
-    padding: var(--sp-1) var(--sp-2);
-  }
-
-  /* On the phone's topbar the icons give way to the words: three labels with the
-     count, the policy and the menu must hold one row. */
-  .topbar .chat-action {
-    padding-inline: var(--sp-1);
-  }
-
-  .topbar .chat-action svg {
-    display: none;
-  }
-
-  /* Past the names' room they shorten rather than push the row past the screen. */
-  .chat-actions {
-    flex: 0 1 auto;
-    min-width: 0;
-  }
-
-  .chat-action-label {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
 }
 
 .menu-trigger.free {
