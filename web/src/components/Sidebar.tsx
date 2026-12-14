@@ -50,6 +50,9 @@ import { palette } from './Palette';
 /** Pages that list threads without saying what was read show them as read. */
 const NO_SEEN: Seen = {};
 
+/** The newest threads a chat shows in the open; the rest wait behind one quiet line. */
+const RECENT_THREADS = 3;
+
 /** Pinned threads, by id and nothing else: the device holds no titles, and a pin outlives
  *  its thread nowhere — an id the load no longer knows is dropped where it is read. */
 const PREF_PINNED = 'chat.pinnedThreads';
@@ -145,8 +148,10 @@ const ChatGroup = memo(function ChatGroup({
   active,
   activeThread,
   archiveOpen,
+  olderOpen,
   onToggle,
   onArchiveToggle,
+  onOlderToggle,
   onResources,
 }: {
   chat: ChatMeta;
@@ -156,9 +161,12 @@ const ChatGroup = memo(function ChatGroup({
   activeThread?: string;
   /** The closed threads of this chat are shown. */
   archiveOpen: boolean;
+  /** The older open threads of this chat are shown. */
+  olderOpen: boolean;
   /** Fold or unfold the threads. Never navigates: browsing must not interrupt the conversation. */
   onToggle: () => void;
   onArchiveToggle: () => void;
+  onOlderToggle: () => void;
   /** Open this chat's resources in the column. */
   onResources: () => void;
 }) {
@@ -166,6 +174,11 @@ const ChatGroup = memo(function ChatGroup({
   const [renaming, setRenaming] = useState(false);
   const openThreads = threads.filter((t) => t.status !== 'closed');
   const closedThreads = threads.filter((t) => t.status === 'closed');
+  // The three newest stay in the open. A thread with work in it, a question in it, or the one
+  // the route rests on stays however old it is; the rest wait behind one quiet line.
+  const stays = (t: ThreadMeta, i: number) => i < RECENT_THREADS || t.id === activeThread || t.status === 'running' || !!t.waiting_for_user;
+  const visible = openThreads.filter(stays);
+  const older = openThreads.filter((t, i) => !stays(t, i));
 
   return (
     <section className="chat-group">
@@ -255,9 +268,18 @@ const ChatGroup = memo(function ChatGroup({
       {open && (
         <div className="chat-threads">
           {openThreads.length === 0 && <div className="rail-empty">No threads yet.</div>}
-          {openThreads.map((t) => (
+          {visible.map((t) => (
             <ThreadRow key={t.id} thread={t} active={t.id === activeThread} seen={state.seen} />
           ))}
+          {older.length > 0 && (
+            <>
+              <button type="button" className="chat-older" aria-expanded={olderOpen} onClick={onOlderToggle}>
+                <ChevronRight size={11} className={cx('chev', olderOpen && 'open')} />
+                {olderOpen ? 'Hide' : 'Show'} <span className="num">{older.length}</span> older
+              </button>
+              {olderOpen && older.map((t) => <ThreadRow key={t.id} thread={t} active={t.id === activeThread} seen={state.seen} />)}
+            </>
+          )}
           {closedThreads.length > 0 && (
             <>
               <button type="button" className="chat-archive" aria-expanded={archiveOpen} onClick={onArchiveToggle}>
@@ -357,6 +379,7 @@ export function Sidebar({ onHelp }: { onHelp: () => void }) {
   const [selected, setSelected] = useState(0);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [archive, setArchive] = useState<Record<string, boolean>>({});
+  const [older, setOlder] = useState<Record<string, boolean>>({});
   /** The chat whose resources the column shows, in place of the conversation list. */
   const [resources, setResources] = useState<string | null>(null);
   const asked = useRailRequest();
@@ -618,6 +641,7 @@ export function Sidebar({ onHelp }: { onHelp: () => void }) {
                     active={chat.id === activeChat}
                     activeThread={activeThread}
                     archiveOpen={archive[chat.id] ?? false}
+                    olderOpen={older[chat.id] ?? false}
                     onToggle={() =>
                       setExpanded((e) => ({
                         ...e,
@@ -625,6 +649,7 @@ export function Sidebar({ onHelp }: { onHelp: () => void }) {
                       }))
                     }
                     onArchiveToggle={() => setArchive((a) => ({ ...a, [chat.id]: !a[chat.id] }))}
+                    onOlderToggle={() => setOlder((o) => ({ ...o, [chat.id]: !o[chat.id] }))}
                     onResources={() => setResources(chat.id)}
                   />
                 ))}

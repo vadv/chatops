@@ -72,7 +72,13 @@ const chat = (id: string, title: string): ChatMeta => ({
   updated: '',
 });
 
-const thread = (id: string, chatId: string, title: string, status: ThreadMeta['status']): ThreadMeta => ({
+const thread = (
+  id: string,
+  chatId: string,
+  title: string,
+  status: ThreadMeta['status'],
+  updated = new Date(Date.now() - 60_000).toISOString(),
+): ThreadMeta => ({
   id,
   chat: chatId,
   title,
@@ -80,7 +86,7 @@ const thread = (id: string, chatId: string, title: string, status: ThreadMeta['s
   provider: '',
   phase: null,
   created: new Date(Date.now() - 60_000).toISOString(),
-  updated: new Date(Date.now() - 60_000).toISOString(),
+  updated,
   digest_upto: 0,
   last_error: null,
   waiting_for_user: null,
@@ -294,6 +300,99 @@ describe('the column in navigation mode', () => {
     // The filter answers across every chat; the resources view stands down.
     expect(screen.getByText('deep dive')).toBeTruthy();
     expect(screen.queryByRole('heading', { name: 'Test chat' })).toBeNull();
+  });
+});
+
+describe('the older threads of a chat', () => {
+  // Five open threads in one chat, each older than the last: the three newest stay in the open
+  // and the two older wait behind one quiet line.
+  const five = (): State => {
+    const state = fixture();
+    state.chats = [chat('c1', 'Test chat')];
+    const threads = [
+      thread('t10', 'c1', 'alpha', 'idle', '2026-05-05T00:00:00.000Z'),
+      thread('t11', 'c1', 'beta', 'idle', '2026-05-04T00:00:00.000Z'),
+      thread('t12', 'c1', 'gamma', 'idle', '2026-05-03T00:00:00.000Z'),
+      thread('t13', 'c1', 'delta', 'idle', '2026-05-02T00:00:00.000Z'),
+      thread('t14', 'c1', 'epsilon', 'idle', '2026-05-01T00:00:00.000Z'),
+    ];
+    state.threads = Object.fromEntries(threads.map((t) => [t.id, t]));
+    return state;
+  };
+
+  it('shows the three newest open threads and folds the two older behind one line', () => {
+    storeBox.current = five();
+    render(<Sidebar onHelp={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Unfold Test chat' }));
+    expect(screen.getByText('alpha')).toBeTruthy();
+    expect(screen.getByText('beta')).toBeTruthy();
+    expect(screen.getByText('gamma')).toBeTruthy();
+    expect(screen.queryByText('delta')).toBeNull();
+    expect(screen.queryByText('epsilon')).toBeNull();
+    const line = screen.getByRole('button', { name: 'Show 2 older' });
+    expect(line.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(line);
+    expect(screen.getByRole('button', { name: 'Hide 2 older' }).getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('delta')).toBeTruthy();
+    expect(screen.getByText('epsilon')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Hide 2 older' }));
+    expect(screen.queryByText('delta')).toBeNull();
+    expect(screen.getByText('alpha')).toBeTruthy();
+    // Browsing the older threads is not a navigation.
+    expect(nav).not.toHaveBeenCalled();
+  });
+
+  it('keeps the routed thread in the open, however old it is', () => {
+    storeBox.current = five();
+    routeBox.parts = ['t', 't14']; // the oldest thread, routed
+    render(<Sidebar onHelp={vi.fn()} />);
+    // The reveal unfolds the chat; the routed row stands in the open and the line stays folded.
+    expect(screen.getByRole('button', { name: 'Fold Test chat' })).toBeTruthy();
+    expect(screen.getByText('epsilon')).toBeTruthy();
+    expect(screen.queryByText('delta')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Show 1 older' }).getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('keeps a running thread and one waiting for you in the open, however old they are', () => {
+    const state = five();
+    state.threads.t13 = { ...state.threads.t13, status: 'running', phase: 'writing' };
+    state.threads.t14 = {
+      ...state.threads.t14,
+      waiting_for_user: { id: 'q1', question: 'Which one?', choices: [], expires: '2026-05-01T00:05:00.000Z' },
+    };
+    storeBox.current = state;
+    render(<Sidebar onHelp={vi.fn()} />);
+    // The waiting thread unfolds its chat on its own. Both exceptions stand in the open — the
+    // Attention rail also names them, so the rows are read inside the chat group.
+    const group = screen.getByRole('button', { name: 'Fold Test chat' }).closest<HTMLElement>('.chat-group')!;
+    expect(within(group).getByText('delta')).toBeTruthy();
+    expect(within(group).getByText('epsilon')).toBeTruthy();
+    // Nothing is left behind the line: every older thread has work in it.
+    expect(screen.queryByRole('button', { name: /older/ })).toBeNull();
+  });
+
+  it('answers the filter for a thread folded behind the older line', () => {
+    storeBox.current = five();
+    render(<Sidebar onHelp={vi.fn()} />);
+    fireEvent.change(filter(), { target: { value: 'delta' } });
+    expect(screen.getByText('delta')).toBeTruthy();
+    expect(screen.getByText('Test chat')).toBeTruthy();
+  });
+
+  it('keeps the older line and the closed line separate', () => {
+    const state = five();
+    state.threads.t9 = thread('t9', 'c1', 'zeta', 'closed', '2026-04-30T00:00:00.000Z');
+    storeBox.current = state;
+    render(<Sidebar onHelp={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Unfold Test chat' }));
+    expect(screen.getByRole('button', { name: 'Show 1 closed' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Show 2 older' }));
+    expect(screen.getByText('delta')).toBeTruthy();
+    // The archive stays folded while the older threads are out.
+    expect(screen.queryByText('zeta')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show 1 closed' }));
+    expect(screen.getByText('zeta')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Hide 1 closed' })).toBeTruthy();
   });
 });
 

@@ -552,8 +552,9 @@
   border-left: 1px solid var(--line-1);
 }
 
-/* The archive is one quiet line under the threads, not a second list. */
-.chat-archive {
+/* The archive and the older threads are each one quiet line under the threads, not a second list. */
+.chat-archive,
+.chat-older {
   display: flex;
   align-items: center;
   gap: var(--sp-1);
@@ -568,9 +569,25 @@
   text-align: left;
 }
 
-.chat-archive:hover {
+.chat-archive:hover,
+.chat-older:hover {
   color: var(--fg-2);
   background: var(--bg-3);
+}
+
+/* The older line stays as compact as the archive's; on touch the hit area reaches past it (§12).
+   The house reach is 8px against the 28px rows and lands on 44; this line is 26px, so its vertical
+   reach runs one pixel longer. Sideways the house 8px stands — the list's padding absorbs it. */
+@media (pointer: coarse) {
+  .chat-older {
+    position: relative;
+  }
+
+  .chat-older::after {
+    content: '';
+    position: absolute;
+    inset: -9px -8px;
+  }
 }
 
 /* A pinned thread: the title, the chat it lives in, and the unpin one tap away — never
