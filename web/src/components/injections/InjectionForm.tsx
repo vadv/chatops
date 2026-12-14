@@ -121,6 +121,7 @@ export function InjectionForm({
           hint="Lua 5.4: tools.<name>{ … } for the chat’s tools, http.request / http.json for APIs, state to remember between runs, inject{ thread, text } — this thread unless named."
         >
           <div className="script-box">
+            <span className="script-preview-tag">Preview · read-only</span>
             <pre className="script-preview mono">{body.trim() ? body : <span className="script-empty">{SCRIPT_HERE}</span>}</pre>
             <div className="script-actions">
               <Button
@@ -130,7 +131,7 @@ export function InjectionForm({
                 disabled={busy}
                 onClick={() => setEditor({ open: true, draft: body })}
               >
-                {body.trim() ? 'Edit in editor' : 'Write in editor'}
+                {body.trim() ? 'Open editor' : 'Write in editor'}
               </Button>
               <Button size="s" icon={<FlaskConical size={13} />} disabled={busy || !body.trim()} onClick={() => void tryScript()}>
                 Test run

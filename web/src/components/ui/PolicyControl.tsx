@@ -17,8 +17,8 @@ const MODES: ReadonlyArray<readonly [ChatMode, string]> = [
 ];
 
 const MODE_TEXT: Record<ChatMode, string> = {
-  plan: 'Read-only: the model looks and plans, changes nothing.',
-  act: 'The model may change what this chat has: memory, files, containers.',
+  plan: 'Looks and plans, and may run inside a container it owns. It changes no stored state.',
+  act: 'The model may change what this chat has: memory, files, secrets, schedules, containers.',
 };
 
 /** A category in the operator's words, not the registry's. */

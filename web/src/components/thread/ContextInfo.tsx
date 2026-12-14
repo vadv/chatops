@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { api, messageOf } from '../../lib/api';
+import { cx } from '../../lib/cx';
 import { compact } from '../../lib/format';
 import { toast } from '../../lib/toasts';
 import type { ContextReport } from '../../lib/types';
@@ -105,7 +106,8 @@ export function ContextBreakdown({ report, thread }: { report: ContextReport | n
     <>
       <div className="ctx-head">
         <span>Context</span>
-        <span className="num">
+        {/* Every number here is an estimate, so the caveat sits on the number. */}
+        <span className="num" data-tip="An estimate of the next prompt.">
           {(share * 100).toFixed(share < 0.1 ? 1 : 0)}% of {compact(report.window)}
         </span>
       </div>
@@ -126,20 +128,30 @@ export function ContextBreakdown({ report, thread }: { report: ContextReport | n
           );
         })}
       </ul>
+      {/* The accent belongs to the state: past the four fifths the status line calls "fold it",
+          the button is accent; below that there is nothing here to do. */}
       <div className="ctx-fold">
-        <button type="button" className="btn btn-ghost btn-s" disabled={folding} onClick={() => void fold()}>
-          {folding ? 'Folding…' : 'Fold now'}
-        </button>
         <span className="ctx-fold-note">
-          {/* What the button does is in the button; what it does not do — take the last three
-              turns — is the only part worth a sentence. */}
-          {folded || 'The newest three turns stay verbatim.'}
+          {folded ||
+            `${compact(report.reply)} kept free for the reply${
+              report.reported != null ? ` · last counted ${compact(report.reported)}` : ''
+            }`}
         </span>
+        <button
+          type="button"
+          className={cx('btn btn-s', share > 0.8 && 'btn-primary')}
+          disabled={folding || report.foldable === false}
+          /* `=== false` keeps a service without the field pressing as before. */
+          data-tip={
+            report.foldable === false
+              ? `${report.whole_turns} whole ${report.whole_turns === 1 ? 'turn' : 'turns'} after the digest; the newest three stay verbatim, so a fold needs a fourth.`
+              : 'Folds the older blocks into the digest. The newest three turns stay verbatim.'
+          }
+          onClick={() => void fold()}
+        >
+          {folding ? 'Compacting…' : 'Compact'}
+        </button>
       </div>
-      <p className="ctx-foot">
-        An estimate of the next prompt. {compact(report.reply)} kept free for the reply
-        {report.reported != null && ` · last counted ${compact(report.reported)}`}.
-      </p>
     </>
   );
 }

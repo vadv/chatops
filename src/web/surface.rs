@@ -28,10 +28,10 @@ pub(super) fn fit_question(question: Option<&str>) -> (Option<&str>, bool) {
     (Some(question[..end].trim_end()), true)
 }
 
-/// The lines of a search as the model reads them.
-pub(super) fn render_hits(hits: &[Hit]) -> String {
+/// The lines of a search as the model reads them, under the name of whichever answered.
+pub(super) fn render_hits(hits: &[Hit], provider: &str) -> String {
     let mut out = format!(
-        "{} result{} (DeepSeek){}\n",
+        "{} result{} ({provider}){}\n",
         hits.len(),
         if hits.len() == 1 { "" } else { "s" },
         if hits.is_empty() {
@@ -123,15 +123,17 @@ pub fn register(r: &mut Registry) {
             "web_search",
             "web",
             true,
-            "Search the web through DeepSeek. `query` is at most 128 characters; operators work: \
-             `site:docs.docker.com`, `-word`, `\"a phrase\"`, `after:2026-01-01`. Put the operator's \
-             own words in `question`, in 128 characters too, when they carry context the query \
-             cannot. Results come with a \
-             summary written for you, a relevance score and the site's authority.",
+            // Which provider answers is the prompt's business, not this one's: the two read
+            // different fields and give different things back.
+            "Search the web. `query` is at most 128 characters; `site:` and `\"a phrase\"` work \
+             in it. Some providers also read the operator's own words in `question`, when they \
+             carry context the query cannot hold; others read `query` alone. A hit comes with \
+             excerpts of the page, and with a relevance score and the site's authority from the \
+             ones that rank.",
             tools::obj(
                 &[
-                    ("query", "string", "What to look for: 1–128 characters, `fresh`'s `after:` date included. Operators: site:, -word, \"phrase\", after:YYYY-MM-DD."),
-                    ("question", "string", "The original question, at most 128 characters; it sharpens the results."),
+                    ("query", "string", "What to look for: 1–128 characters. Operators: site:, -word, \"phrase\"."),
+                    ("question", "string", "The original question, at most 128 characters; not every provider reads it."),
                     ("count", "integer", "How many results, 1–10. 6 by default."),
                     ("fresh", "string", "Only pages from the last `day`, `week` or `month`."),
                 ],
@@ -142,7 +144,6 @@ pub fn register(r: &mut Registry) {
         .always(),
         |ctx: ToolCtx, args: Value| async move {
             within_budget(&ctx).await?;
-            let key = Web::key(&ctx.app).await?;
             let query = tools::required(&args, "query")?.trim().to_string();
             if query.is_empty() {
                 return Err("`query` is empty".into());
@@ -155,9 +156,11 @@ pub fn register(r: &mut Registry) {
                 None => None,
                 Some(other) => return Err(format!("`fresh` is one of day, week, month — not `{other}`")),
             };
-            // DeepSeek's limits, kept here rather than refused there: 128 characters
-            // either way, and `fresh` spends some of the query's on its date.
-            let room = MAX_QUERY - if fresh.is_some() {
+            // The provider's limits, kept here rather than refused there: 128 characters
+            // either way. For DeepSeek `fresh` spends some of the query's on its date; Brave
+            // takes the window as its own parameter, so its query keeps all of it.
+            let brave = Web::brave_key(&ctx.app).await;
+            let room = MAX_QUERY - if fresh.is_some() && brave.is_none() {
                 FRESH_SUFFIX
             } else {
                 0
@@ -165,9 +168,9 @@ pub fn register(r: &mut Registry) {
             let length = query.chars().count();
             if length > room {
                 return Err(format!(
-                    "`query` is {length} characters; DeepSeek takes at most {room}{}. Shorten it, or move the rest into `question`.",
+                    "`query` is {length} characters; the search provider takes at most {room}{}. Shorten it.",
                     if fresh.is_some() {
-                        " with `fresh`, which adds its `after:` date"
+                        " with `fresh`, which narrows by date"
                     } else {
                         ""
                     }
@@ -175,14 +178,25 @@ pub fn register(r: &mut Registry) {
             }
             let (question, cut) = fit_question(tools::arg(&args, "question"));
             let web = ctx.app.web();
-            let hits = web.search(&key, &query, question, count, fresh).await?;
+            // Brave when the operator set its key, DeepSeek when they did not. Brave reads no
+            // `question`, so a cut question is not reported: nothing was lost by it.
+            let (hits, provider) = match brave {
+                Some(key) => (web.brave_search(&key, &query, count, fresh).await?, "Brave"),
+                None => {
+                    let key = Web::key(&ctx.app).await?;
+                    (
+                        web.search(&key, &query, question, count, fresh).await?,
+                        "DeepSeek",
+                    )
+                }
+            };
             let mut out = String::new();
-            if cut {
+            if cut && provider == "DeepSeek" {
                 out.push_str(&format!(
                     "(the `question` was cut at DeepSeek's {MAX_QUESTION} characters)\n\n"
                 ));
             }
-            out.push_str(&render_hits(&hits));
+            out.push_str(&render_hits(&hits, provider));
             Ok(out)
         },
     );

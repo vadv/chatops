@@ -1149,17 +1149,24 @@
   color: var(--fg-4);
 }
 
+/* One band: the estimate's fine print at the left, the action at the right edge. */
 .ctx-fold {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
-  margin-top: var(--sp-2);
+  justify-content: space-between;
+  gap: var(--sp-3);
+  margin-top: var(--sp-3);
 }
 
 .ctx-fold-note {
   font-size: var(--fs-2);
   line-height: 1.4;
-  color: var(--fg-4);
+  color: var(--fg-3);
+}
+
+/* Never squeezed: the note wraps, the action keeps its width. */
+.ctx-fold .btn {
+  flex: none;
 }
 
 .ctx-foot {

@@ -61,7 +61,7 @@ it('Edit opens the injection as it is, in the editor', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
   expect(screen.getByRole('heading', { level: 2, name: 'Edit injection' })).toBeInTheDocument();
   expect(screen.getByText(/-- Watch the edge/)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Edit in editor' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Open editor' }));
   const code = await screen.findByLabelText('Script');
   expect(code).toHaveValue('-- Watch the edge\nreturn "ok"');
   fireEvent.click(screen.getByRole('button', { name: 'Use script' }));
