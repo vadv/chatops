@@ -662,6 +662,8 @@
     grid-auto-flow: column;
     gap: var(--sp-4);
     overflow-x: auto;
+    /* A scroll container contributes zero height to the grid row; without this the page is drawn over the nav. */
+    height: max-content;
   }
 }
 
