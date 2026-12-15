@@ -1095,11 +1095,11 @@ button.chip:hover {
 
 /* ---- modal sizes ---------------------------------------------------------------------- */
 
-.dialog.page {
+.dialog.large {
   width: min(1280px, calc(100vw - 48px));
 }
 
-.dialog.page .dialog-body {
+.dialog.large .dialog-body {
   max-height: 78vh;
 }
 

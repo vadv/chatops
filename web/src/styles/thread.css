@@ -1858,8 +1858,14 @@
 @media (max-width: 700px) {
   /* A phone has no room for the readouts beside the provider and the send. The context, cache
      and agent readouts give up their space; the provider keeps the toolbar's middle. */
-  .statusline .sl-seg.num,
+  .statusline > .menu:has(.sl-seg.num),
   .statusline > button.sl-seg {
+    display: none;
+  }
+}
+
+@container (width < 230px) {
+  .sl-label {
     display: none;
   }
 }
@@ -1990,17 +1996,33 @@
 /* One line of values riding the dock's toolbar row: the provider the thread asks, and the quiet
    readouts of what the next prompt costs. It is part of the dock now, not a bar beneath it. */
 .statusline {
+  container-type: inline-size;
   display: flex;
   align-items: center;
   gap: var(--sp-1);
-  /* It rides the dock's toolbar row now, between the actions and the send: it takes the space
-     that is left, and clips rather than let a long readout reach the send. */
+  /* Keep the delivery menu reachable when typing adds Schedule and Send. */
+  flex-wrap: wrap;
   flex: 1;
   min-width: 0;
-  overflow: hidden;
   min-height: var(--h-status);
   color: var(--fg-3);
   font-size: var(--fs-2);
+}
+
+.statusline > .menu,
+.statusline .menu-trigger,
+.statusline .sl-seg {
+  max-width: 100%;
+}
+
+.statusline .menu-trigger {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+button.sl-seg {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* A segment is a value with its own hover, whether it opens something or only explains. */
@@ -2017,6 +2039,7 @@
 }
 
 .sl-seg .chev {
+  flex: none;
   color: var(--fg-4);
 }
 

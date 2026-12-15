@@ -6,7 +6,7 @@ import { cx } from '../../lib/cx';
 import { IconButton } from './IconButton';
 
 /** How much of the page a modal takes. */
-export type ModalVariant = 'wide' | 'page' | 'editor';
+export type ModalVariant = 'wide' | 'large' | 'editor';
 
 /** A modal over a dimmed page. Clicking the backdrop or pressing Esc closes it. */
 export function Modal({

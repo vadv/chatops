@@ -235,7 +235,7 @@ export function StatusLine({
               <span className="sl-dot" data-health={model.kind === 'bad' ? 'failed' : (health?.kind ?? 'ok')} />
             )}
             <span className="sl-label">Provider</span>
-            {model.kind === 'none' ? 'no model — choose one' : model.name}
+            <span className="ellipsis">{model.kind === 'none' ? 'no model — choose one' : model.name}</span>
             {model.kind === 'bad' && <span className="sl-why"> · gone</span>}
             {model.kind === 'ok' && health?.kind === 'refused' && <span className="sl-why"> · {health.code}</span>}
             {nextTurn && <span className="sl-why"> · next turn</span>}
