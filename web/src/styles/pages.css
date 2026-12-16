@@ -226,25 +226,6 @@
   cursor: pointer;
 }
 
-.facts {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: var(--sp-1) var(--sp-3);
-  width: 100%;
-  margin: 0;
-  font-size: var(--fs-2);
-}
-
-.facts dt {
-  color: var(--fg-3);
-}
-
-.facts dd {
-  margin: 0;
-  min-width: 0;
-  color: var(--fg-1);
-}
-
 /* ---- pages made of panels ----------------------------------------------------------- */
 
 .page {

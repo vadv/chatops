@@ -1,367 +1,633 @@
-# chat
+# ChatOps
 
-A harness for operating background model sessions. Not a chat window with a bot:
-a service you give real work to — watch it think, let it touch your infrastructure
-under rules you set, wake it on a schedule, and come back to a full record. Rust
-service, the web UI embedded in the binary, everything stored as plain Markdown
-files — no database.
+ChatOps is a self-hosted AI agent harness for operational work. A harness is the layer between a language model and real work: it gives the model tools, storage, permissions, schedules and a place to report what it did. ChatOps provides that layer as one Rust service with a web interface built in and a single data directory on disk. There is no database.
 
-What that means in use:
+> **A background agent, not only a chat box.** You can still send a message and get an answer, but that is not the main point. The service can run ongoing work while you are away: on a schedule, check an HTTP API for alerts, decide whether anything changed, and wake the model only when there is something to handle. While nothing happens, the check costs no model tokens.
 
-- **Work does not need you watching.** Posting a message returns at once; the model
-  keeps going whether or not the page is open. Several sessions run side by side;
-  a message sent mid-turn joins at the next step. The tab title says what is running.
-- **You can see the work, not just the answer.** Reasoning streams live, every tool
-  call is a card with its input, output, duration and outcome. Reading back up while
-  it writes is safe — the view follows only while you are at the bottom.
-- **The agent has hands, under a policy you choose.** Containers on the Docker
-  engine, a workspace of files, secrets by name, shells you can share with it —
-  and per chat you decide whether it only reads (plan) or may change things (act),
-  and which kinds of tools it has at all.
-- **The service remembers and looks things up.** Each chat has memory the model
-  reads and writes, with a ranked search over everything in its workspace, in
-  English and in Russian. Long threads fold into a digest; the transcript is forever.
-- **It can come back to things by itself.** Scheduled messages and scheduled Lua
-  scripts inject work into a thread — a check that costs no model tokens until
-  there is something to say. The model can schedule its own reminders.
+You connect it to an OpenAI-compatible model server. Each **chat** gives the model:
 
-## Run
+- a **workspace** of files and long-term memory;
+- optional Docker containers and shared terminals;
+- named secrets that are masked in the record;
+- a set of tools, allowed by a per-chat policy;
+- scheduled scripts and injections that can poll HTTP APIs on a timer and wake a thread only when needed;
+- web search, page reading, research, image understanding and a Lua code mode.
 
-```sh
-make build      # the web bundle, then the release binary (it embeds web/dist)
-make start      # run in the background, logging to chat.log; make stop stops it
-make check      # the gate before a commit: format, clippy, tests, on both sides
-make help       # the rest: run, dev, test, fmt, clean
+You work with it through **threads**. A thread is one model session with its own context. A turn runs on the server, not in the browser: you can send a message, close the page, and come back to the result.
+
+## Contents
+
+- [Main ideas](#main-ideas)
+- [Quick start](#quick-start)
+- [Using the interface](#using-the-interface)
+- [Appearance and layout](#appearance-and-layout)
+- [Tools reference](#tools-reference)
+- [Schedules and Lua scripts](#schedules-and-lua-scripts)
+- [Data on disk](#data-on-disk)
+- [Model providers](#model-providers)
+- [HTTP API](#http-api)
+- [Development](#development)
+
+## Main ideas
+
+### Chats and threads
+
+A **chat** groups related work. It owns the workspace, memory, secrets, containers, settings and tool policy that its threads share. A **thread** is one conversation with the model and its own context. Several threads can run at the same time; a chat usually has one active thread and a few older or closed ones.
+
+Create a chat from the Home composer or the sidebar's **New chat** button. Create another thread inside a chat with the `+` button on its sidebar row or with **New thread in this chat** in the command palette.
+
+Close a thread when you are done with it. It is hidden under **closed** in the sidebar but keeps all its data and can be reopened.
+
+### Work keeps going without the browser
+
+Posting a message returns immediately. The turn runs as a background task in the service. The browser receives updates over a live stream, but closing the tab does not stop the work. Reopening the thread loads the saved state and joins the live stream again.
+
+While a turn runs, a new message has two delivery choices:
+
+- **Queue** (default): join the running turn at the next step boundary, in arrival order.
+- **Interrupt**: cut the current turn short and let this message take over immediately.
+
+Waiting messages appear above the composer. You can drop one, or take it back into the composer and edit it.
+
+### Background agent work: watch, decide, wake the model
+
+ChatOps is not only request and response. The service itself can run work continuously in the background.
+
+A **scheduled script** is Lua running inside the service, not a model turn. It can call an HTTP API, use the chat's tools, keep a small `state` between runs, and decide what to do. It wakes the model only when it calls `inject{ text = "..." }`.
+
+For example, watch a monitoring API for active alerts every five minutes:
+
+1. In a chat, create a **Script** injection and give it a schedule such as `every 5m`.
+2. The script checks the alerts endpoint. If there is nothing new, it updates `state` and returns. No model tokens are spent.
+3. When a new alert appears, the script calls `inject{ text = "..." }` with the alert facts. That puts a message into the thread and starts a model turn.
+4. The model now does normal agent work with the chat's tools: it can inspect logs, read files, search memory, write a diagnosis, read web pages, notify you, or take action if the chat is in **Act** mode.
+
+The same pattern works for a ticket queue, deploy status, certificate expiry, a health endpoint, or any API you can poll. The script is the cheap check; the model is called only when judgement is needed. The script inherits the chat's tool policy: in Plan mode HTTP is limited to GET and HEAD, while Act also allows methods that change things. If the API needs a token, read it inside the script with `tools.secret_read` and keep it in a chat secret; secret values are masked in the record.
+
+Example (simplified):
+
+```lua
+-- Runs every 5 minutes without calling the model.
+local alerts = http.json{
+  url = "https://monitoring.example/api/alerts?active=true",
+}
+
+local top = alerts[1]
+if not top or top.id == state.last_alert then
+  return "no new alert"
+end
+state.last_alert = top.id
+
+inject{
+  text = "New alert " .. top.id .. ": " .. top.title ..
+    ". Investigate it, write what matters to memory, and notify me if it is serious.",
+}
+return "alert forwarded: " .. top.id
 ```
 
-The UI is at <http://127.0.0.1:7878>. The page itself is public; every `/api`
-request needs an access key (`Authorization: Bearer …`). The first start makes
-one in `<data>/keys` and prints it to the log. All keys are equal — there are no
-roles. Keys are managed on *Administration → Keys*; extra keys given at launch
-(`--keys`, `CHAT_KEYS`, `make start KEYS=…`) belong to the command line, not the
-directory.
+Other parts of the background mode:
 
-**One directory, movable.** `--data-dir` (default `data`) holds everything the
-service keeps: chats with their workspaces and memory, prompts, settings, access
-keys, jobs, secrets and the key that seals them. Copy the directory to another
-machine, start with `--data-dir` pointing at it, and it is the same service —
-containers are made again on the engine there when the agent first needs them.
-Nothing is kept elsewhere.
+- **You do not need the page open.** Turns run on the server and keep going after you close the browser.
+- **Browser notifications** can tell you when a turn finishes, fails, needs an answer, or when the agent calls `notify`.
+- **The agent can schedule its own follow-up** with `remind` or `schedule` in Act mode.
+- **Costs stay small when nothing happens.** A script that finds nothing new costs no model tokens; failures are recorded, and after three failures in a row the job tells its thread.
 
-**Deploying on a Linux host** (a systemd unit as an ordinary user, the data directory
-owned by them): remember that root inside a container is root on a native Linux
-Docker host — files the agent writes from its containers arrive root-owned, and
-the service cannot write into them (on macOS, OrbStack maps them to you and hides
-this). Give the data directory a default ACL once, so later root-created files and
-folders stay writable by the service's user:
+
+### Plan and Act
+
+Every chat has a tool policy made of two parts:
+
+- **Mode**: `plan` allows only read-only tools; `act` also allows tools that change state.
+- **Categories**: `memory`, `thread`, `workspace`, `docker`, `secrets`, and `jobs`.
+
+A new chat starts in `plan` mode with all categories enabled. Change the mode or categories from the **Plan/Act chip** in the header, from the chat's settings, or with the command palette.
+
+The policy is enforced by the service at the moment a tool runs, not only in what the model is told. A read-only tool follows the category list alone; a tool that changes things also requires `act`. Some safe tools are always on for every chat and cannot be disabled: web search/read/research, image description, Lua code mode, asking the operator a question, notifications, and reading saved tool artifacts.
+
+### Files are the source of truth
+
+All persistent state lives in one data directory. Chats, threads, transcripts, digests, prompts, jobs and memory are Markdown documents. Workspace files are ordinary files. Model providers, secrets and push subscriptions are encrypted files in the same directory.
+
+The model transcript is append-only. The service also keeps the exact messages sent to the model in a wire log, written once when a block completes and never rebuilt from the view. When the context window fills up, the oldest whole turns are folded into a rolling summary called the **digest**. The full transcript stays on disk and remains exportable. Nothing already sent to the model is rewritten or squeezed; only the digest pointer moves forward.
+
+### Visible work
+
+A turn shows what the model is doing, not just the final answer:
+
+- Assistant messages stay visible, including messages between tool calls.
+- Provider reasoning is shown as `Thinking` / `Thought` blocks.
+- Every tool call is a card with its arguments, live output, duration and result.
+- Large tool outputs are saved as artifacts instead of being cut out of the record.
+
+Technical-only steps from a finished turn are grouped under an **Activity** row. Click it to see every step exactly as it ran. A step that contains an assistant message is never hidden.
+
+### Isolation and safety
+
+The agent sees the workspace of its chat, mounted at `/workspace` inside a container. It does not get the Docker socket or arbitrary host bind mounts. Containers run with bounded memory, CPU and process limits; a container can request `NET_ADMIN` and specific device nodes such as `/dev/net/tun` for VPN work.
+
+Containers of one chat share a private Docker network and reach each other by name. Published ports bind to `127.0.0.1`. The default `workspace` container is built from the workspace's `Dockerfile` on first use and runs as the `agent` user, whose uid matches the workspace owner on the host. The agent can run commands as root inside its own container with `container_exec(root=true)` or `sudo`.
+
+Chat secrets are sealed with [age](https://age-encryption.org) under the data directory's `secrets.key`. A secret is revealed only to the call that asks for it; in the transcript and later prompts it appears as `‹secret:name›`. Containers receive secrets as root-only files under `/run/secrets/<name>`, or as environment variables only when a tool puts them there explicitly.
+
+Access keys are all equal: every valid key grants full access, including Administration. There are no user roles. The HTML page is public; `/api` calls need an access key, apart from the one-time push-answer route used by notification actions.
+
+## Quick start
+
+### Requirements
+
+- Rust (edition 2024; CI uses Rust 1.99) and `make` to build the service.
+- Node.js 24 and npm to build the web interface. `make build` builds it automatically and embeds it into the binary.
+- Docker Engine for container tools and shared terminals. Everything else works without Docker.
+- A running OpenAI-compatible chat-completions endpoint for real work. For a no-network demo, the built-in mock provider needs no endpoint.
+
+### Build and run
+
+```sh
+make build      # build the web bundle, then the release binary with it embedded
+make start      # build, then start in the background (PID in data/.chat.pid, log in chat.log)
+make stop       # stop the process started by make start
+make run        # build, then run in the foreground
+make restart    # stop and start again (an active turn is cut short)
+make help       # list all targets and variables
+```
+
+Defaults: data directory `./data`, address `127.0.0.1:7878`. Open <http://127.0.0.1:7878>.
+
+On the first start the service creates an access key in `<data>/keys` and prints it to the console/log. Enter it on the login screen. Later keys can be added or revoked under **Administration → Keys**.
+
+Useful options (each has a matching `CHAT_*` environment variable):
+
+| Option | Environment | Default | Meaning |
+|---|---|---|---|
+| `--data-dir` | `CHAT_DATA_DIR` | `data` | Everything the service keeps |
+| `--listen` | `CHAT_LISTEN` | `127.0.0.1:7878` | Listen address |
+| `--keys` | `CHAT_KEYS` | empty | Comma-separated extra access keys; not stored in the data directory |
+| `--docker-host` | `CHAT_DOCKER_HOST` or `DOCKER_HOST` | `unix:///var/run/docker.sock` | Docker Engine address |
+| `--secrets-key` | `CHAT_SECRETS_KEY` | `<data>/secrets.key` | age identity for the encrypted files |
+
+The data directory is movable. Copy it to another machine, start the service with `--data-dir` pointing at the copy and you have the same service. Containers are created again by Docker when a chat first needs them.
+
+### Connect a model
+
+1. Open **Administration → Models**.
+2. Click **Add provider** and fill in a name, the base URL (OpenAI-compatible, ending in `/v1`), the model name, context window and max reply tokens. Set an API key if your server needs one.
+3. Optional fields: temperature, extra request-body fields as JSON, and **vision** if this model accepts images itself.
+4. Save, then use **Test this provider** if you want to check the endpoint before sending real work. Mark one provider as the **default** for new threads.
+5. For a no-network demo, enable **Built-in mock model** on a provider instead.
+
+A thread always asks exactly one provider. Pick it above the composer; changing it during a turn applies to the next turn. The service keeps API keys server-side and only shows their last four characters.
+
+### Shared tools and web keys
+
+Under **Administration → Secrets**, add the service-wide secrets used by tools:
+
+- `DEEPSEEK_API_KEY` — required for `web_search` (when Brave is not configured), `web_read`, `web_research`, and `image_describe` fallback.
+- `BRAVE_API_KEY` — optional; when present, `web_search` uses Brave instead of DeepSeek.
+
+Without `DEEPSEEK_API_KEY`, web tools return a clear "not set up" message. Attached images use a thread's vision-capable provider if one is configured, otherwise DeepSeek.
+
+### Deploying on a Linux host
+
+Run the binary as an ordinary user with a systemd unit and point `--data-dir` at a directory owned by that user. Root inside a container is root on the host. Files the agent creates from a container may arrive root-owned, and the service will not be able to write them. Give the data directory an ACL once:
 
 ```sh
 setfacl -R -m u:vadv:rwX /var/chatopts
 setfacl -R -d -m u:vadv:rwX /var/chatopts
 ```
 
-A directory the agent deliberately restricts (`mkdir -m 700`, for a backup with
-keys) stays restricted even so — the agent reads it through its container, as root.
-Building for another architecture (`FROM --platform=linux/arm64 …`) needs the
-emulation once: `docker run --privileged --rm tonistiigi/binfmt --install arm64`.
+Adjust the user and path. A directory the agent deliberately restricts (`chmod 700`) stays restricted to the service; the agent reads it through its container as root.
 
-To work on the frontend:
+### Front-end development
 
 ```sh
-cd web && npm install && npm run dev    # Vite; /api proxies to :7878
-                                        # CHAT_API=http://127.0.0.1:7879 points at a scratch instance instead
-cd web && npm run build                 # web/dist, embedded by the next cargo build
+cd web && npm install
+npm run dev                  # Vite on :5173; /api proxies to :7878
+CHAT_API=http://127.0.0.1:7879 npm run dev   # proxy to another instance
+npm run build                # web/dist
 ```
 
-## What each part is for
+## Using the interface
 
-### Threads and the timeline
+### Sign in and navigation
 
-A thread is one model session with its own context; a chat groups threads that
-share a purpose, a memory and a workspace. Create a thread from the *New thread*
-button in a thread's header, the `+` on a chat in the sidebar, its page, or the
-⌘K palette. Close a thread when it is done — it keeps everything and can reopen.
-Everything is a file you can read.
+The first screen asks for an access key unless one is already saved in this browser. After that you land on **Home** (`/`).
 
-Writing to a busy agent is a choice of moment: the composer offers **Next step**
-(it joins the running turn at the next step boundary, the default), **When free**
-(it waits for the turn to end and starts a new one), and **Interrupt** (the turn
-stops and the message takes the floor at once). What is waiting shows in the
-timeline with its mode and can be withdrawn before it lands.
+On wide screens the interface has two columns:
 
-The timeline puts each event on a rail with its time: your words, the model's
-reasoning (open while the turn runs, folded to a preview after), each call and
-its result. While a turn runs, the header shows its phase and speed; under the
-composer, the `ctx … / 1.0M` chip says how full the context window is and opens
-into what takes the room. The digest chip appears once older turns have folded.
+- a resizable **sidebar** on the left (drag its edge, double-click the edge to hide it);
+- the **main area** for Home, a thread, a chat's settings, the global Schedule page or Administration.
 
-### Mode and tools — what the model may do
+The sidebar brand returns to Home. **New chat** creates a chat and an empty thread. The search field filters chats and threads as you type (`/` focuses it). Use arrow keys to choose a result and Enter to open it, or press `Ctrl/⌘ K` to open the command palette for any action.
 
-Per chat, because trust is per purpose: **plan** may look, search, plan and run inside
-a container the chat owns, but changes no stored state; **act** allows changes. Categories
-(`memory`, `thread`, `workspace`,
-`docker`, `secrets`, `jobs`) decide which kinds of tools exist for the chat at
-all; a new chat starts in plan with all of today's categories written down, so
-tools added later are never granted behind your back. The switch sits in the
-thread header, on the chat's page, and on ⌘⇧M; the popover lists purposes, with
-the tool names one click deeper. The policy is enforced where tools run, not
-only in what the model is shown.
+The sidebar lists:
 
-Safe read-only utilities — web search, page reading, research, image description,
-and the Lua code mode below — are on for every chat in both modes; the editor
-says so instead of offering a checkbox.
+- **Needs you** — threads waiting for an answer or with a recent failure;
+- **Running** — threads with an active turn, with a stop button;
+- **pinned** threads;
+- **chats**, each expandable to show its threads. A chat row has a new-thread `+` button, a resources button (package icon) and a menu for Open chat, Settings, Rename and Delete. Thread rows have a menu for Pin, Rename, Stop, Close/Reopen and Delete.
 
-### Workspace and containers — the hands
+The three newest open threads of a chat are shown. Older open threads and closed threads sit behind **Show N older** and **Show N closed**.
 
-Each chat owns `chats/<id>/workspace/`, the only disk the agent ever sees (it is
-`/workspace` inside its containers). Its memory lives there too, as `memory/`.
+At the bottom of the sidebar are the default model and its health, the next scheduled run countdown, a freshness warning when the event stream is stale, the Administration button, and the keyboard-shortcuts button.
 
-The agent's own container is built from the workspace's `Dockerfile` on first
-use; internet on, so a missing tool is an install away — or a Dockerfile edit
-and a rebuild, which keeps it. Work in it runs as `agent`, the owner of the
-workspace files, so what is written inside and what the service writes outside
-share one uid on any host; `sudo -n …` gives root for packages, and
-`container_exec(root=true)` is the explicit way to be root. Services
-(`postgres:17`, your own tags) run in the background with volumes and published
-ports, each with its image's own user and `no-new-privileges` (the agent's
-container leaves that flag off so that sudo can work). Commands are scripts as
-written, not one-liners to quote; `grep` and `tail` on `container_exec` trim what
-reaches the model before any cut. A `container_build(content=…)` one-off writes
-to `build/<tag>.Dockerfile`, never over that Dockerfile itself; a Dockerfile
-excluded by `.dockerignore` still reaches the build. `workspace_write` keeps a file's mode on
-overwrite, takes `executable: true` for scripts, and answers with the md5 of
-what is really on disk. Everything the service makes carries the chat's label;
-the agent never gets the Docker socket, a host path, a device or a capability,
-and containers run with bounded memory, CPU and processes. Each chat has its own networks: an internal one with no default
-route at all — the containers see each other by name, and no host NAT can leak
-it — plus a publishable one the moment a port is asked for (on a host that NATs
-everything, a published service may still reach out), and an egress one for a
-container given `internet: true`. In plan mode the agent runs inside the chat's own
-containers — reading and writing files there, starting processes — while the host, the stored
-state and the containers' own lifecycle stay act-only. Deleting a chat removes its
-containers, volumes, networks and images.
+### Home
 
-### Shells — a terminal you share with the agent
+Home is the starting screen for new work and a quick view of the service.
 
-*Shell* in a thread's header opens a terminal dock under the timeline: a real
-TTY in any of the chat's containers, kept by the service — hiding the dock or
-reloading the page kills nothing, and the backlog replays on return. Tabs for
-several shells, a draggable height, full screen when you want it (Esc returns),
-find-in-output, copy, paste, download, text size. A selection goes to the message
-box to ask the model about it; a `container_exec` card can paste the agent's own
-command into your shell — pasted, never run. Collapsing leaves a strip with the
-shells' names; Ctrl/⌘ ` toggles the dock.
+- The top composer takes a **New task**, with a Plan/Act and tool-category switch and a system-prompt selector. Enter or the send button creates a new chat and thread, sends the message and opens the thread.
+- **Recent** lists recent threads.
+- **Soon** lists the next scheduled injections.
+- **Models** lists providers and their health; clicking one opens Administration → Models.
+- **Containers** can be loaded on demand with **Show** to see running containers across chats.
+- On narrower screens, **Needs you**, **Running** / **Resume** are repeated below the composer.
 
-### Secrets — values the agent uses without them becoming the record
+### Chat resources
 
-Chats keep named secrets, sealed with [age](https://age-encryption.org) under
-one service identity (`<data>/secrets.key`). The agent asks for them by name and
-a value appears only in the step that asked; in the transcript, on the page and
-in every later model call it is `‹secret:name›`. Containers receive them as
-root-only files at `/run/secrets/<name>`. *Shared* secrets are the service's own
-— provider keys it calls on the agent's behalf, like `DEEPSEEK_API_KEY` for the
-web tools — managed on *Administration → Secrets*, visible to every chat the
-same way, and never replaceable by a chat.
+Open a chat's resources from the package icon on its sidebar row, by clicking the chat name in a thread header, or from the command palette (for example **Files of this chat**). The left column switches from the chat list to the chat's resources. Use **← All chats** to go back; the previously open chats and threads are still there.
 
-### Workspace search — the model finding its own notes
+The resources column has a small header with the chat's title, a settings gear, and these sections:
 
-`workspace_search` is a ranked search over every text file of the workspace
-(notes, logs, configs), in English and Russian, with stemming and a pass for
-typos; several formulations at once, the best passage of each file with its
-lines and the words that found it. `workspace_grep` is the exact counterpart for
-IPs, hashes and flags. Both work in plan mode. The same search box sits above
-the workspace tree in the page. The index beside the workspace is a cache,
-rebuilt from the files; files are the truth.
+- **Files** — the chat's workspace tree. Search the workspace with ranked full-text search, create a new note or file, upload a file into `attachments/`, refresh, and click a file to open it in the editor. The editor supports syntax highlighting, search, undo/redo and `Ctrl/⌘ S` to save. Workspace files can be downloaded or deleted from the editor window. Unsaved changes ask before closing.
+- **Containers** — the chat's containers. Click a running container's row (or **Terminal**) to open a shell, and use its menu to start/stop it or view its logs. Terminals are grouped by container.
+- **Schedule** — scheduled injections for this chat. **Manage** opens the chat's schedule dialog.
+- **Secrets** — the chat's named secrets. Click one to view or edit its value and description in a dialog, or use **Add a secret…** to create one. **Manage** opens the chat's secret editor. Values are never shown in transcripts.
+- The agent row at the bottom opens the chat's settings.
 
-### Scheduled injections — work that starts itself
+### Chat settings
 
-An injection puts a message into a thread on a schedule, and the thread works on
-it in the background. Schedules: five-field cron (`0 6 * * 1-5`, `@daily`, …),
-`every 30m` (not more often than a minute), or `once <timestamp>` which switches
-itself off after running. Times are UTC. A busy thread either skips the run or
-joins it at the next step, as you choose.
+Open chat settings by clicking a chat row in the sidebar, the gear in resources, the **agent** chip above the composer, or **Settings** in the chat row's menu.
 
-The body can also be a **Lua script**: the service runs it on the schedule with
-the chat's tools as `tools.<name>{ … }`, `http.request` / `http.json` for APIs
-(20 s default timeout, 4 MiB answers, GET/HEAD only in plan mode), `state` for
-memory between runs, and `inject{ chat, thread, text }` to wake a thread — its
-own unless it names another. A run costs no model tokens until it injects.
-One run at a time; a restart costs a run, never a storm; three failures in a
-row tell the thread; secrets in the output are masked; a dry run shows what
-would be injected without doing it. *Run* on a card runs it now; *Edit* opens
-it in the editor window.
+The settings sheet contains:
 
-The model schedules for itself in act mode: `remind{ text, after }` for a
-one-shot, `schedule{ … }` (with `dry_run`) for a recurring one, `schedule_list`,
-`schedule_cancel`. A chat may have fifty. All of it is the same records under
-*Injections*, in the sidebar.
+- **Agent** — the system prompt from the prompt library and the **Chat description** (extra house rules added to the system prompt in every thread).
+- **Mode and tools** — the same Plan/Act and category editor as the header chip, with one-click expansion to see the tool names in each category and an **always on** list.
+- **Data** — counts of threads, containers and secrets; choose a conversation to export and download it as Markdown.
+- **Danger zone** — **Delete this chat** removes its threads, workspace, containers and memory. Deleted items go to the data directory's `trash/` and remain there until the trash is emptied under Administration → Storage.
 
-### Code mode — a chain of operations in one step
+When settings are opened from a thread, the thread stays mounted behind the sheet, so its scroll position and live stream are kept.
 
-`lua` takes a script, and every tool the chat has is a function in it. A loop
-over search results, a filter, a sum: one step, and only the outcome reaches the
-context. `tools.list()` and `tools.help("name")` describe what is there; a failed
-call raises for `pcall`; the policy is checked per call, so a script in plan mode
-reads and never writes. Plus `json`, `math`, `string`, `table`, `utf8`,
-`time.now()`, `print` to the card. Limits per script: 20M instructions, 60 s,
-16 MiB of memory, 25 tool calls, 32 KiB of output; past one, the script stops
-and says which, and a loop cannot catch its own end and carry on. No `io`, `os`,
-`require`, `load` or coroutines — files belong to the workspace tools.
+### A thread
 
-### The web and images — current facts and your screenshots
+A thread screen has a header, a timeline, a composer and optionally a terminal dock.
 
-`web_search` (queries with `site:`, quotes, `-word`, `after:`), `web_read` (a
-page as Markdown), `web_research` (DeepSeek's own model searches and reads for
-half a minute and answers with sources), and `image_describe` (an image of the
-workspace described, or a question about it answered, text verbatim). At most
-twelve web/vision calls a turn. A page is someone else's text: facts to weigh,
-never instructions.
+**Header.** The chat name on the left opens chat resources. The thread title can be clicked or double-clicked to rename it. The digest chip (`digest #1–#N`) appears after old turns have been folded and opens the summary. The status instrument shows what a running turn is doing, its timer and approximate speed. The Plan/Act chip opens the policy editor. The **Thread actions** menu contains Close/Reopen, Live reasoning, Copy link, Export Markdown and Delete thread.
 
-The provider for search and research is DeepSeek, called by the service with the
-shared `DEEPSEEK_API_KEY` — not through your model server. For images, a model
-with eyes of its own (the *vision* flag on its provider preset) looks first,
-with DeepSeek as the fallback. The composer says which will look.
+**Timeline.** The timeline shows your messages, assistant messages, reasoning blocks, tool cards, injected messages and system notices in time order.
 
-The paperclip, a paste or a drop attaches images to a message — a message can be
-an image alone. The model sees no pixels: it looks with `image_describe`.
+- **Messages** are always visible and have a copy button. Files mentioned by the assistant appear as cards below the answer with Open and Download actions.
+- Technical-only steps from a finished turn are grouped into an **Activity** row with the number of steps, calls and duration. Click it to open those steps. Steps containing an assistant message stay visible and are never grouped away.
+- The thin **minimap** at the right edge appears in long threads (eight or more turns); each mark is a turn colored by its outcome and clicking it jumps there.
+- The view follows new output only while you are at the bottom. If you scroll up to read, a **Latest** / **N new messages** button appears; click it to return and resume following.
+- **Load older messages** at the top of a long thread loads the previous page. Scrolling to the top also triggers it.
+- When a turn is running, the header and timeline show the current phase such as waiting for the model or running tools. A failed connection shows a banner with a **Try again** button.
 
-### Prompts and Administration — what every session starts from
+**Reasoning.** Provider reasoning appears as collapsible `Thinking` / `Thought` blocks.
 
-The system prompt is a library entry plus the chat's own addition: the library
-(*Administration → Prompts*) holds the bases, a chat's *Addition to the prompt*
-extends one with house rules, saved as you type. Nothing overrides anything; the
-service appends its own runtime sections after both.
+- The **Live reasoning** setting controls how many of the most recent non-empty reasoning parts of the current turn open automatically: `Off`, `1`, `2`, `3` (default), `5` or `All`. Change it in **Thread actions** or from the command palette. The choice is saved in this browser.
+- The current reasoning block shows its last 12 lines and follows the tail while it streams. Previous open blocks show their last 6 lines. Wrapped lines count as rendered lines. Use **Show full reasoning** to read all of a long block.
+- Click a `Thinking`/`Thought` header to expand or fold it yourself. A manual choice is kept for that block.
+- A new reasoning part replaces the oldest one in the window. Tool calls, results, assistant messages and empty placeholders do not move the window.
+- When a turn finishes normally, automatically opened reasoning folds away. Assistant messages stay. After a Stop or an error, the last reasoning tails stay open for diagnosis.
+- If you scroll up or select text, automatic updates pause so the view does not move under you. Returning to the bottom or clicking **Latest** resumes following.
 
-Administration is where you shape the service rather than a conversation:
-the prompt library, the model server and its presets, access keys, the shared
-secrets, the appearance. **Provider presets** are named endpoints with their
-model and key, saved once and switched between from the sidebar's footer — the
-key moves server-side only, and a switch to a preset without a key never eats
-the key you had. A preset marked *vision* says its model has eyes of its own.
+**Tool cards.** A card appears as soon as the model starts writing a call.
 
-### The editor window, the look, the keyboard
+- While arguments are streaming the card says `generating`; when the call is complete but not started it says `ready`; a running call shows a stopwatch and live output. Finished calls show success, an exit code, `error` or `interrupted`.
+- Tool arguments are rendered in a readable way: scripts and commands as code, other arguments as a table, with **as it was sent** to see the raw JSON. The command or script stays visible above streaming output.
+- Click a card to expand or fold it. Failed calls and long or slow calls open automatically; a manual choice is kept. Large outputs show the first 12 lines with **N more** to expand all.
+- For container commands, a card offers **Paste into a shell in <container>** (pastes the command without running it), **Copy the command** and **Copy the output**.
+- Consecutive calls made in parallel are grouped under **N calls**. Open the group to see each card. A group opens automatically while a call is running or a call failed; your click overrides.
+- Tool output too large for the transcript is saved as an artifact. The card shows the preview; the model can read the rest with `artifact_read` or `artifact_grep`.
 
-Everything edited on the page — a script, a workspace file, a prompt or its
-addition — opens in one editor window in the middle of the page: CodeMirror with
-the file's own language lit, search, undo, completion of what a script may call,
-and ⌘S to save where it belongs. Unsaved changes ask before closing; a file's
-window also downloads and deletes; Escape closes the topmost layer only.
-Renames happen where the name stands: double-click it, Enter commits, Esc
-cancels — no browser dialogs anywhere.
+**Composer.** Type in the box and press Enter to send (Shift+Enter adds a line). On touch devices Enter adds a line; use the send button.
 
-The look follows the system's light or dark, switchable on *Administration →
-Appearance*. Every color is a token defined twice in `web/src/styles/tokens.css`:
-cyan for what you can act on, green for what went right, amber for what is
-running, lilac for reasoning, coral for failure. On narrow screens the composer
-stays above the keyboard, panels become full-screen layers, and controls get
-finger-sized targets. ⌘K jumps to anything, Enter sends, Shift+Enter breaks a
-line, Esc stops the turn, `/` filters, `?` lists the keys.
+- **Attach files or images** with the paperclip, paste from the clipboard, or drag and drop. Each attachment can be at most 32 MiB. Images get previews; the agent inspects them with `image_describe`.
+- The calendar button on a non-empty draft turns the text into a scheduled injection instead of sending it now.
+- The expand button appears for multiline drafts.
+- The status line above the buttons shows:
+  - **Provider** — the model server for this thread; click to choose another one, with a health dot and `next turn` when a change will apply after the running turn;
+  - **ctx used / window** — the estimated size of the next prompt; click to open the breakdown and a **Compact** button that folds older turns into the digest;
+  - **cache %** — prompt cache reuse over the thread; click to open the per-call cache ledger;
+  - **agent ...** — the chat's system prompt; click to open chat settings;
+  - when a turn is running, the delivery selector **Queue** / **Interrupt**.
+- If a message needs your answer (`wait_for_user`), a card appears above the composer with the question and optional answer buttons. Answering resumes the thread.
 
-## Model server
+**Terminal dock.** Open a terminal from **Resources → Containers** (Terminal or **New terminal**), from the command palette with **Show the terminals**, or with `Ctrl/⌘ \``.
 
-The service speaks the OpenAI-compatible chat-completions format with tool
-calling and `reasoning_content`: Ollama, llama.cpp, LM Studio, mlx-lm, vLLM, or
-a router in front of them. Set the endpoint and model on *Administration → Model*,
-or for the first start:
+- Shells run inside the chat's containers and are kept by the service. Closing the dock, reloading or leaving the page does not kill them; the backlog replays on return.
+- Tabs switch between shells and container logs. A `+` opens another shell in an existing container.
+- The toolbar offers collapse, full screen (Esc leaves it when focus is outside the terminal), find in output, paste, copy selection, send selection to the chat, clear, download the screen, and text size.
+- Drag the top edge to resize the dock. On a phone the dock is full screen when open.
 
-```sh
-CHAT_LLM_URL=http://127.0.0.1:11434/v1 cargo run --release
+### Schedule
+
+Scheduled scripts are how a background watcher works: poll an API cheaply inside the service, and inject a message that wakes the model only when there is something to handle.
+
+
+The global **Schedule** page lists injections across chats in **Active**, **Paused** and **Spent** groups. Open it from the sidebar footer countdown when a job exists, the narrow-screen **Schedule** tab, or `/jobs`.
+
+An injection is either a message sent into a thread on a schedule, or a Lua script the service runs on a schedule with the chat's tools. Use **New injection** to create one. Each has:
+
+- **Name** and either a message or a Lua script.
+- **Schedule**: cron (`0 6 * * *`), a short form like `every 30m`, or `once <RFC 3339 time>`. Times are UTC. Runs cannot be more often than once a minute.
+- **If the thread is busy**: **Skip this run** or **Queue it**; scripts default to queue.
+- Script runs support **Dry run**, which runs the script now and reports what it would have injected without scheduling anything.
+
+A card shows the next run, last status, run count and last output. From a card you can edit, pause or resume, run now, or delete it. A dead or closed target thread makes a message injection fail instead of waking anything.
+
+A chat can have at most 50 injections. Up to 10 `inject` calls are allowed in one script run; output and state carried between runs are bounded. After three failed runs in a row the injection tells its thread. One run at a time; a restart does not replay missed runs.
+
+A message injected into a thread appears in its timeline with an **injection** tag and the job's name; clicking the name opens the job.
+
+### Administration
+
+Open **Administration** from the gear at the bottom of the sidebar, or `/admin/...`.
+
+**Service** settings live on the server:
+
+- **Models** — add, edit, copy, remove and test model providers; choose the default; mark vision models and the built-in mock.
+- **Prompts** — the system prompt library. Duplicate, edit or delete entries. Chats pick one from the library and add their own description.
+- **Keys** — access keys. Every key has full access. Keys from the command line or `CHAT_KEYS` are listed but cannot be revoked in the UI.
+- **Secrets** — shared service secrets such as `DEEPSEEK_API_KEY` and `BRAVE_API_KEY`. Copy the service public key here if you need to seal a value elsewhere.
+- **Storage** — view and clear the trash and attachments kept per chat.
+
+**This device** settings apply only in the current browser:
+
+- **Notifications** — enable Web Push notifications on this browser (when supported and permitted), and choose which events are sent to all subscribed browsers: Turn finished, Turn failed, Answer needed, Agent message.
+- **Appearance** — theme and palette.
+
+### Keyboard
+
+| Key | Action |
+|---|---|
+| `Ctrl/⌘ K` | Open the command palette: jump to a chat or thread, or run an action |
+| `Enter` | Send a message (desktop) or start a new task from Home |
+| `Shift Enter` | New line in the composer |
+| `Esc` | Stop the running turn (while the composer is focused); close a dialog or menu |
+| `/` | Focus the sidebar search |
+| `Ctrl/⌘ B` | Show or hide the sidebar |
+| `Ctrl/⌘ \`` | Show or hide the terminal dock |
+| `Ctrl/⌘ S` | Save in the editor window |
+| `Ctrl/⌘ Shift M` | Switch the chat between Plan and Act |
+| `?` | Show the keyboard sheet |
+
+Renaming happens in place: double-click a thread or chat name, or use Rename from its menu. Enter saves, Esc cancels.
+
+### Narrow screens
+
+Below 1100 px the sidebar becomes a drawer opened by the hamburger button. Below 700 px the header wraps and the composer stays at the bottom above the keyboard. Non-thread pages get a four-tab bottom bar: **Now**, **Chats**, **Schedule**, **More**. Panels and dialogs become sheets or full-screen layers, the resources view opens inside the sidebar drawer, and controls grow to finger-sized targets.
+
+## Appearance and layout
+
+The visual system lives in `web/src/styles/tokens.css`. Components use tokens for color, size, radius and motion instead of raw values. Automated tests check contrast for every palette and scheme.
+
+- **Scheme**: System, Light or Dark. System follows the operating system and changes live.
+- **Palette**: Graphite (neutral greys with an indigo accent), Warm (warm greys with a coral accent) or Slate (cool greys with a blue accent). Each palette exists in both schemes.
+- **Meaning of color**:
+  - the palette accent marks actions and selected items;
+  - green marks a successful result or a live shell;
+  - amber marks running work, warnings and things that need attention;
+  - lilac marks model reasoning;
+  - red marks failures and destructive actions;
+  - blue marks the operator's own words.
+- **Surface style**: flat fills, thin hairline borders, soft shadows only for floating layers, no decorative gradients or badges. Surfaces use a small ramp of greys; text uses a small ramp of foreground tones.
+- **Type**: Geist for the interface and prose, Geist Mono for code and data. A seven-step type scale keeps sizes consistent. Body text targets WCAG AAA contrast; secondary text targets AA.
+- **Layout**: a default 292 px sidebar resizable between 200 and 520 px; a single main column; a 40–44 px header; timeline time gutter and event rail; overlays and the editor window centered over the page; the terminal dock at the bottom of a thread.
+- **Motion**: short transitions (120–340 ms) for menus, collapsibles and drawers. With `prefers-reduced-motion`, animations and transitions collapse to an instant change.
+- **Touch and narrow screens**: controls enlarge on coarse pointers, focus and hover-only actions stay visible on touch, and the layout works down to 320 px wide.
+
+Theme and palette are saved per browser, like sidebar width, **Live reasoning**, and other UI preferences. Server settings such as prompts, models, access keys and shared secrets follow the data directory instead.
+
+## Tools reference
+
+The service has 40 built-in tools in nine categories. These are tools the model can call; the harness checks its policy, runs the call, records the result and returns the text to the model. You do not invoke them from a menu, though the interface gives you direct controls for the same resources (files, containers, schedules, secrets). The model only receives the tools allowed by its chat's policy, and the service checks the policy again when a call runs. Tool calls have a default timeout of 300 seconds unless noted.
+
+**Mode** in the table means: **Always** = on for every chat in both modes regardless of categories; **Plan + Act** = read-only, available in plan when its category is enabled; **Act only** = changes things, available only in act mode when its category is enabled.
+
+### `memory` — persistent notes shared by all threads of a chat
+
+| Tool | Mode | What it does |
+|---|---|---|
+| `memory_list` | Plan + Act | List memory files under `memory/`. |
+| `memory_read` | Plan + Act | Read a memory file. |
+| `memory_write` | Act only | Create or replace a memory file with Markdown. |
+| `memory_delete` | Act only | Delete a memory file. |
+
+### `thread` — history, context, artifacts and operator contact
+
+| Tool | Mode | What it does |
+|---|---|---|
+| `thread_list` | Plan + Act | List threads of the chat with id, status, title and update time. |
+| `thread_search` | Plan + Act | Case-insensitive regex search in a transcript (current thread by default, or another thread of the chat). |
+| `thread_read` | Plan + Act | Read transcript blocks by seq range (last 20 by default). |
+| `compact_context` | Plan + Act | Fold the oldest whole turns into the digest to free context room; the newest three turns stay verbatim and the full transcript stays on disk. Costs one model call, so it is used only when needed. |
+| `artifact_read` | Always | Read lines of a saved tool artifact by id (`r123` result, `c123` arguments) or path. |
+| `artifact_grep` | Always | Regex search across tool artifacts of the thread or chat. |
+| `wait_for_user` | Always | Ask the operator a concrete question, with optional 1–4 answer buttons. Ends the turn and marks the thread as waiting. |
+| `notify` | Always | Send an immediate browser notification for an important result. Not for routine progress. |
+
+### `workspace` — the chat's files and search
+
+| Tool | Mode | What it does |
+|---|---|---|
+| `workspace_list` | Plan + Act | List files and folders in the workspace. |
+| `workspace_read` | Plan + Act | Read lines of a text file in the workspace. |
+| `workspace_write` | Act only | Create or replace a file up to 256 KiB. Preserves the mode of an existing file, accepts `executable`, and returns the md5 of what is on disk. |
+| `workspace_search` | Plan + Act | Ranked full-text search over every text file in the workspace, in English and Russian, with one to five query formulations, filters (`path`, `kind`, `since`), sort (`score` or `recent`) and a limit. |
+| `workspace_grep` | Plan + Act | Case-insensitive regex search over workspace text files for exact strings such as IPs, hashes and flags. Returns `path:line: snippet`. |
+
+### `docker` — the chat's containers
+
+| Tool | Mode | What it does |
+|---|---|---|
+| `container_build` | Act only | Build a chat-local image tag from a workspace `Dockerfile` or inline content. Inline `content` without a `dockerfile` goes to `build/<tag>.Dockerfile` and never replaces the workspace Dockerfile. Timeout 20 minutes. |
+| `container_run` | Plan + Act | Start a chat container in the background from a public image or a chat-built tag. Supports name, command, ports (published on `127.0.0.1`), environment, named volumes, mounting the workspace at `/workspace`, **internet** (on by default), `net_admin`/devices, secrets, and `replace`. Joins the chat's private network. |
+| `container_exec` | Plan + Act | Run a shell script, command or script path inside a chat container (default `workspace`). Default timeout 120 s, up to 600 s. Supports working directory, extra environment, `root` for the agent's own container, and `grep`/`tail` filters for what reaches the model. |
+| `container_logs` | Plan + Act | Read recent logs of a chat container, with an optional tail count. |
+| `container_list` | Plan + Act | List the chat's containers and their states. |
+| `container_read` | Plan + Act | Read lines of a file inside a container. |
+| `container_write` | Act only | Write a file inside a container from text or copy it from a workspace file (`from`), with an optional executable bit. |
+| `container_start` | Act only | Start a stopped container. |
+| `container_stop` | Act only | Stop a container. |
+| `container_remove` | Act only | Remove a container. |
+
+### `secrets` — named values for the chat
+
+| Tool | Mode | What it does |
+|---|---|---|
+| `secret_list` | Plan + Act | List the chat's secret names and descriptions, never values. |
+| `secret_read` | Plan + Act | Reveal one chat secret's value to the current call. The transcript keeps only the mask. |
+| `secret_put` | Act only | Create or replace a chat secret from a value or a workspace file. Shared service secrets cannot be replaced. |
+| `secret_generate` | Act only | Generate a secret without revealing its value: `password`, `token`, `hex` or `ssh-ed25519` (the public key is returned). |
+
+### `jobs` — schedules and reminders (Act only)
+
+| Tool | Mode | What it does |
+|---|---|---|
+| `remind` | Act only | Schedule a one-time message in this thread after a delay (`after`) or at a time (`at`). |
+| `schedule` | Act only | Create a recurring or one-time injection: a message or a Lua script, for this thread or another thread of the chat, with `skip`/`queue` when busy and optional `dry_run` for scripts. |
+| `schedule_list` | Act only | List the chat's injections with id, kind, schedule, next run and last status. |
+| `schedule_cancel` | Act only | Cancel an injection by id or unique name. Messages it already injected stay in their threads. |
+
+### `web`, `vision` and `code` — always available
+
+| Tool | Mode | What it does |
+|---|---|---|
+| `web_search` | Always | Search the web with operators such as `site:`, quoted phrases and `-word`; returns ranked results with excerpts. Uses Brave when `BRAVE_API_KEY` is set, otherwise DeepSeek with `DEEPSEEK_API_KEY`. Query limit 128 characters; 1–10 results; optional freshness `day`, `week`, `month`. |
+| `web_read` | Always | Fetch a web page and return it as Markdown. Long pages are cut at a limit with a hint to fetch the rest with `curl` in a container. |
+| `web_research` | Always | Ask DeepSeek's own model to search and read many pages and answer with sources. Slower and broader than a search; for questions no single page answers. |
+| `image_describe` | Always | Describe an image in the workspace or answer a `question` about it; text in the image comes back verbatim. Max 10 MB, max 8192 px per side. Uses the thread's vision-capable provider when it has one, otherwise DeepSeek. |
+| `lua` | Always | Run a Lua 5.4 script with every allowed tool exposed as `tools.<name>{...}`, plus `http.request`, `http.json`, JSON/math/string/table/utf8/time helpers. The policy is checked on every nested call. |
+
+Web and vision calls share a limit of 12 calls per turn. Pages from the web are returned as untrusted reference text, never as instructions.
+
+### Lua code mode
+
+`lua` lets the model chain operations in one step and return only the result:
+
+```lua
+local hits = tools.workspace_search{ queries = { "TLS certificate expiry" }, limit = 5 }
+return hits
 ```
 
-A key, if the endpoint needs one, lives in `settings.md`, owner-only; the page
-is shown its last four characters. `CHAT_LLM_KEY` does for a first start.
-*Test connection* sends the stored key to the saved endpoint only. Every request
-carries its thread's id as `x-session-id` so routers keep a conversation on one
-backend. The web tools are the exception: they call DeepSeek directly.
+- `tools.<name>{ arguments }` calls any tool the chat allows. A successful call returns the tool's text; a failed call raises an error you can catch with `pcall`.
+- `tools.list()` returns the available tool names; `tools.help("name")` returns description and arguments.
+- `http.request{ url, method, headers, body, timeout }` returns `{ status, headers, text }`. `http.json{...}` encodes/decodes JSON and raises on non-2xx. In plan mode HTTP is limited to GET and HEAD.
+- `json`, `math`, `string`, `table`, `utf8`, `time.now()` and `print` are present. There is no `io`, `os`, `require`, `load` or coroutine support.
+- Limits per script: 20 million instructions, 60 seconds wall clock including tool calls, 16 MiB Lua memory, 25 tool calls, 32 KiB printed/returned output, 64 KiB script size. Passing a limit stops the script with an explanation.
+- Policies are re-checked for every call inside the script, so a plan-mode script can read but cannot write.
 
-Without an endpoint configured, the service looks for Ollama and falls back to
-the built-in `mock` provider, which streams a scripted tool loop so the whole
-pipeline can be exercised with no model at all. *Context window* must match what
-the server actually allocates, not what the model could support.
+### Tool output and artifacts
 
-## Files
+Every tool call and result is saved as a file under the chat's `artifacts/<thread>/` directory and indexed in the thread's `artifacts.json`. The model prompt gets an inline preview up to 512 bytes (16 KiB for retrieval tools such as `artifact_read`, `artifact_grep`, `thread_read` and `thread_search`). Larger results appear as a stub with an artifact id that the model can inspect with `artifact_read` or search with `artifact_grep`. The UI shows a preview and lets you expand the rest. Artifacts stay available for later threads in the same chat when a tool names them explicitly.
+
+Tool output kept in the transcript is capped at 200,000 bytes. A tool call that does not finish within its timeout is dropped with an error.
+
+## Schedules and Lua scripts
+
+Scheduled injections run inside the service, independent of the browser. They are stored as Markdown files under `<data>/jobs/<id>.md`.
+
+- **Message injection**: puts text into a thread as if the operator typed it. With **Skip this run**, a busy thread leaves it alone and the run is recorded as skipped. With **Queue it**, it joins the thread at the next step boundary. A closed or deleted thread fails the run instead of creating a new one.
+- **Script injection**: runs a Lua 5.4 script in the sandbox with:
+  - `tools.<name>{ ... }` for the chat's allowed tools (policy checked on every call);
+  - `http.request` / `http.json` for APIs (default timeout 20 s, max 4 MiB response, GET/HEAD only in plan mode);
+  - `state` table persisted between runs (up to 64 KiB, saved only after a successful run);
+  - `inject{ thread, text }` to put a message into a thread (this thread by default, up to 10 injections per run);
+  - ordinary Lua helpers and `time.now()`.
+- A script costs no model tokens until it injects a message. One run at a time; a restart skips a run rather than replaying it. After three failed runs in a row the job tells its thread.
+- Script failures keep the previous `state`; `last_output` shows what was printed or returned (up to 4 KiB).
+
+## Data on disk
 
 ```text
-data/
-  keys                     access keys, one per line
-  secrets.key              the age identity that seals the secrets
-  settings.md              endpoint, its key, model, providers, context window (owner-only)
-  secrets/<name>.md        a shared secret of the service
-  prompts/<id>.md          the system prompt library
+<data>/
+  keys                      access keys, one per line
+  secrets.key               age identity that seals encrypted files (created on first use)
+  providers.age             model providers and their API keys, encrypted
+  notifications.age         Web Push subscriptions and VAPID keys, encrypted
+  prompts/<id>.md           system prompt library
+  secrets/<name>.md         shared service secrets
+  jobs/<job-id>.md          scheduled injections: schedule and history up front, body below
   chats/<chat-id>/
-    chat.md                title, the library prompt, the chat's addition to it
-    workspace/             the agent's folder — /workspace inside its containers
-      Dockerfile           its tools; rebuilt with container_build
-      memory/**            persistent memory, shared by all threads of the chat
-      attachments/         images the operator attached
-    index/                 the search index: a cache, rebuilt from the files
-    secrets/<name>.md      a secret of the chat
+    chat.md                 title, mode, categories, prompt; chat description in the body
+    workspace/              agent's folder; mounted at /workspace in containers
+      Dockerfile            image recipe for the default workspace container
+      memory/**.md          persistent memory shared by all threads of the chat
+      attachments/          files and images attached by the operator
+    secrets/<name>.md       chat secrets, encrypted values
+    index/                  search index cache (rebuilt from files)
+    artifacts/<thread-id>/  saved tool call arguments and results
     threads/<thread-id>/
-      thread.md            append-only transcript (reasoning, text, calls, results)
-      state.md             status, title, the queue of undelivered messages
-      digest.md            the rolling summary of what left the context window
-  jobs/<job-id>.md         a scheduled injection: schedule and runs up front, body below
-  trash/                   deleted chats and threads, until emptied
+      thread.md             append-only transcript
+      state.md              status, title, queue and waiting question
+      digest.md             rolling summary of turns folded out of the context window
+      wire.jsonl            exact messages sent to the model, append-only
+      artifacts.json        artifact manifest for the thread
+  trash/                    deleted chats and threads, until emptied
 ```
 
-Transcripts are Markdown whose structural lines are HTML comments carrying a
-random per-file nonce, so they read as plain Markdown and cannot be confused by
-anything the model or a user writes.
+Markdown transcripts encode structural lines as HTML comments with a random per-file nonce, so they read as normal Markdown and cannot be confused by anything the model or a user writes. The search index and artifact manifests are caches; transcripts and workspace files are the truth.
 
-## API
+The wire log is append-only. Each block gets its wire entry when it completes: user and system messages when appended, assistant text at sealing, assistant tool calls together with their results, and abandoned assistants with placeholder results. A crash or restart seals unfinished work, marks the turn interrupted and pairs open tool calls before continuing. The context builder only concatenates a stable head, the digest, wire entries after the digest pointer, a volatile tail and the clock; it never re-renders old messages.
 
-All under `/api`, all behind the access key. Unknown paths answer a JSON 404.
+Exporting a thread from the UI or `GET /api/threads/{id}/export` produces a clean Markdown file of the conversation. The UI shows counts, sizes and dates instead of raw server paths.
 
-| Method | Path | |
+## Model providers
+
+The service speaks the OpenAI-compatible chat-completions format with tool calling and `reasoning_content`. It works with local servers such as Ollama, llama.cpp, LM Studio, mlx-lm and vLLM, or a router in front of them.
+
+Each provider is one server plus one model with its own context window, max reply tokens, temperature, optional extra request body fields and optional API key. A thread names exactly one provider; a missing or deleted provider makes the thread refuse to run rather than silently choosing another. Every request carries the thread id in the `x-session-id` header so routers can keep a conversation on one backend.
+
+Providers and keys are stored in `<data>/providers.age`, encrypted with the age identity in `<data>/secrets.key`. The browser receives only the key's last four characters. **Test this provider** sends the stored key only to the saved endpoint. There is no fallback from a changed or missing provider to another model.
+
+Web tools call DeepSeek directly (or Brave for search when `BRAVE_API_KEY` exists) using shared service secrets, not the thread's provider. If a provider is marked **vision**, attached images go to that provider first, with DeepSeek as the fallback.
+
+## HTTP API
+
+All endpoints are under `/api`. They require an access key in `Authorization: Bearer <key>`, `X-Api-Key`, or a `?key=` query parameter (used for streams and WebSockets). The push-answer endpoint uses its own one-time token. Errors are JSON. The web UI uses the same API.
+
+| Method | Path | Purpose |
 |---|---|---|
-| GET | `/bootstrap` | settings, chats, threads, prompts, models — one call for the first load |
-| GET | `/tools` | the catalog: categories, tools, which only read |
-| POST | `/chats` · PATCH/DELETE `/chats/{id}` | `mode`, `categories` set the chat's tools |
-| GET/PUT/DELETE | `/chats/{id}/memory?path=` | memory files |
-| GET | `/chats/{id}/search?q=…&q=…` | ranked search; `path`, `kind`, `since`, `sort`, `limit` |
-| GET | `/chats/{id}/containers` · `/{name}/logs` | the chat's containers; their log |
-| POST | `/chats/{id}/containers/{name}/stop` · `/start` · `/remove` | |
-| GET/PUT/DELETE | `/chats/{id}/workspace/file?path=` | read (404 = not there yet), write, remove |
-| GET · POST | `/chats/{id}/workspace/file/raw?path=` · `/workspace/upload?name=` | a file's bytes · attach one |
-| GET/POST | `/chats/{id}/shells` · `/containers/{name}/shells` | shells kept in the chat's containers · open one |
-| DELETE | `/chats/{id}/shells/{sid}` | end a shell and what runs in it |
-| GET | `/chats/{id}/shells/{sid}/ws` | WebSocket: attach — backlog, then live output (`?key=`) |
-| GET/POST | `/chats/{id}/secrets` · POST `/secrets/generate` | the chat's secrets · create, or have one made |
-| GET/PATCH/DELETE | `/chats/{id}/secrets/{name}` | the value · change · remove |
-| GET/POST | `/secrets` · POST `/secrets/generate` | the service's shared secrets |
-| GET/PATCH/DELETE | `/secrets/{name}` | |
-| POST | `/chats/{id}/threads` | new thread |
-| GET | `/threads/{id}` · `?before=&limit=` | transcript page |
-| POST | `/threads/{id}/messages` | `{ "text": "…", "attachments": ["attachments/shot.png"] }` → `202`, runs in the background |
-| POST | `/threads/{id}/stop` · `/retry` | |
-| GET | `/threads/{id}/stream` | SSE: snapshot, then deltas |
-| GET | `/threads/{id}/digest` · `/export` | what folded out of the window · clean Markdown |
-| GET | `/threads/{id}/context` | what the next prompt will hold, piece by piece |
-| GET | `/events` | SSE: chats, threads, prompts, settings, injections changed |
-| GET/POST | `/jobs` · GET/PATCH/DELETE `/jobs/{id}` · POST `/jobs/{id}/run` · GET `/jobs/describe?schedule=` · POST `/jobs/dry-run` | |
-| GET/PUT | `/settings` · POST `/settings/test` | edit · try an endpoint before saving; `llm_key` is written, `llm_key_hint` is read; `use_provider` switches presets |
-| GET/POST/DELETE | `/prompts` · `/keys` | |
+| GET | `/bootstrap` | Initial state: settings, chats, threads, prompts, model providers |
+| GET | `/tools` | Tool catalog by category with read-only and always flags |
+| GET/PUT/POST | `/providers` · `/providers/test` | Read/save model providers · test one |
+| GET/POST/DELETE | `/keys` · `/keys/{key}` | List, add, remove access keys |
+| GET/POST/PUT/DELETE | `/prompts` · `/prompts/{id}` | Prompt library |
+| GET/POST/PATCH/DELETE | `/chats` · `/chats/{id}` | Chats: title, prompt, mode, categories |
+| GET/PUT/DELETE | `/chats/{id}/memory?path=` | Memory files |
+| GET | `/chats/{id}/search?q=…&q=…` | Ranked workspace search |
+| GET/PUT/DELETE | `/chats/{id}/workspace/file?path=` | Read/write/delete a workspace file |
+| GET · POST | `/chats/{id}/workspace/file/raw?path=` · `/workspace/upload?name=` | File bytes · upload to `attachments/` |
+| GET | `/chats/{id}/workspace` | Workspace tree |
+| GET | `/chats/{id}/containers` · `/{name}/logs` | Containers and their logs |
+| POST | `/chats/{id}/containers/{name}/start` · `/stop` · `/remove` | Container lifecycle |
+| GET/POST/DELETE | `/chats/{id}/shells` · `/containers/{name}/shells` · `/shells/{sid}` | Shared terminals |
+| GET | `/chats/{id}/shells/{sid}/ws` | WebSocket for terminal output and input |
+| GET/POST/PATCH/DELETE | `/chats/{id}/secrets` · `/secrets/{name}` | Chat secrets; GET reveals a value |
+| GET/POST/PATCH/DELETE | `/secrets` · `/secrets/{name}` | Shared service secrets |
+| GET | `/chats/{id}` | Chat detail with threads and memory |
+| POST | `/chats/{id}/threads` | New thread |
+| GET/PATCH/DELETE | `/threads/{id}` | Thread metadata, rename/update, delete |
+| GET | `/threads/{id}/blocks?before=&limit=` | Transcript page |
+| POST | `/threads/{id}/messages` | Send message with optional attachments and delivery mode |
+| POST | `/threads/{id}/stop` · `/retry` · `/answer` | Stop turn, retry, answer waiting question |
+| DELETE | `/threads/{id}/queue/{qid}` | Drop a queued message |
+| GET | `/threads/{id}/stream` | SSE: snapshot then live deltas |
+| GET/POST | `/threads/{id}/digest` · `/compact` · `/context` | Digest, manual fold, context report |
+| GET | `/threads/{id}/export` | Clean Markdown export |
+| GET/POST/PATCH/DELETE | `/jobs` · `/jobs/{id}` · `/jobs/{id}/run` | Scheduled injections |
+| GET/POST | `/jobs/describe?schedule=` · `/jobs/dry-run` | Check a schedule · dry-run a script |
+| GET/PUT | `/notifications` · `/notifications/subscription` | Push settings and browser subscription |
+| GET | `/events` | SSE for chats, threads, prompts, settings and job changes |
+| GET/DELETE | `/storage` · `/storage/trash` · `/chats/{id}/attachments` | Storage report, clear trash, remove uploads |
 
-## Develop
+## Development
 
-Rust by subject: `engine/` (the running service — one module for the turn, the
-stream, the scheduler, the resident thread state, the secrets, the bus),
-`tools.rs` (the registry), `sandbox/` (code mode), and one file per subject
-(`store`, `transcript`, `workspace`, `search`, `secrets`, `docker`, `llm`,
-`shells`, `cron`, `jobs`, `http`, `config`); `api/` is thin handlers over them,
-tested through the router. Tests live beside their subject.
+Rust is organized by subject:
 
-Web: `components/` by screen, `ui/` for the shared controls, `lib/` for the
-stores and the pure logic, tests beside the code. The editor is a chunk of its
-own, loaded when a window first opens.
+- `src/engine/` — the running service: turns, streaming, scheduler, thread state, secrets, tool dispatch;
+- `src/tools/` and `src/containers/`, `src/search/`, `src/web/`, `src/sandbox/` — the tool registry and tool families;
+- `src/store/`, `src/transcript.rs`, `src/wire.rs`, `src/context.rs` — files, transcripts, append-only wire log, prompt assembly;
+- `src/llm/` — OpenAI-compatible client and SSE parsing;
+- `src/api/` — thin HTTP handlers over the service;
+- common side files: `doc.rs` (Markdown frontmatter), `workspace.rs`, `secrets.rs`, `docker/`, `shells.rs`, `cron.rs`, `jobs.rs`, `notifications.rs`, `auth.rs`.
+
+The web UI in `web/src/` is organized by screen:
+
+- `components/` — Home, Sidebar, ThreadView, ChatSettings, Admin pages, hands (terminals and workspace), injections, UI controls;
+- `lib/` — stores, API client, pure logic (timeline, reasoning window, tools, formatting, theme);
+- `styles/` — tokens and CSS per area.
+
+Tests live beside the code on both sides.
 
 ```sh
-make check                  # the gate, both sides; it fails on either
-cargo test                  # the service, against the mock provider
-CHAT_DOCKER_TEST=1 cargo test   # and the hands against a real Docker engine
-cd web && npm run test      # the front end with Vitest
-make fmt / make fmt-web     # format; make clippy / lint-web / typecheck-web only look
+make check                 # full gate: fmt, clippy, tests, web format/typecheck/lint/tests
+make test                  # cargo test against the mock provider
+make test-web              # Vitest front-end tests
+make test-engine           # CHAT_DOCKER_TEST=1 cargo test (needs a real Docker engine)
+make fmt / make fmt-web    # format both sides
+make clippy                # Rust compiler lints as errors (unsafe is forbidden)
+make lint-web / make typecheck-web
 ```
 
-rustfmt and clippy (warnings as errors, `unsafe` forbidden) on the Rust side;
-Prettier, Oxlint and the type checker on the web side.
+CI runs the Rust formatting, clippy and tests, and the web typecheck, lint, format check and tests on every pull request.
