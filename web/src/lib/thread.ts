@@ -290,12 +290,16 @@ export class ThreadStore {
         const text = event.text as string;
         this.sample(text.length);
         this.patch(event.seq as number, event.part as number, (part) =>
-          part.t === 'tool' ? { ...part, args: part.args + text } : { ...part, text: part.text + text },
+          part.t === 'tool' ? { ...part, args: part.args + text, input: null, ms: null } : { ...part, text: part.text + text },
         );
         return;
       }
       case 'part_end':
-        this.patch(event.seq as number, event.part as number, (part) => ({ ...part, ms: (event.ms as number | null) ?? null }));
+        this.patch(
+          event.seq as number,
+          event.part as number,
+          (part) => (event.part_data as Part | undefined) ?? { ...part, ms: (event.ms as number | null) ?? null },
+        );
         return;
       case 'tool_output': {
         const seq = event.seq as number;

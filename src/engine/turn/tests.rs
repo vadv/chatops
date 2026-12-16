@@ -1272,22 +1272,74 @@ async fn an_interrupted_turn_with_open_tool_calls_gets_placeholders_before_the_n
         .create_chat_with("Incidents", "ops", crate::store::MODE_ACT, vec![])
         .await
         .unwrap();
-    let h = app.create_thread(&chat.id, None).await.unwrap();
-    app.post_message(&h, "Check disk on prod-1".into())
-        .await
-        .unwrap();
-    assert!(wait_until(Duration::from_secs(30), || answered(&h, 1)).await);
-
-    // Finish the assistant's open calls by hand, as `finish_abandoned` would for a
-    // cancel, and check the wire log stays paired.
-    let blocks = h.blocks();
-    let open = blocks.iter().any(|b| {
-        b.kind == Kind::Assistant
-            && b.attrs.get("stop").and_then(Value::as_str) == Some("tool_calls")
-    });
-    // The mock provider completes every turn, so nothing is open; the bootstrap path
-    // is covered by its own test. Here we only assert the invariant holds.
-    assert!(!open, "the mock provider leaves no assistant open");
+    for (stop, notice) in [
+        ("stopped", "cut"),
+        ("stopped", "stopped"),
+        ("error", "error"),
+    ] {
+        let h = app.create_thread(&chat.id, None).await.unwrap();
+        let ts = ids::now_rfc3339();
+        deliver::append_block(&app, &h, Block::user(1, &ts, "first"))
+            .await
+            .unwrap();
+        // Exactly what stream_step seals if the stream ends halfway through the second call.
+        {
+            let mut w = h.writer.lock().await;
+            w.begin(&Block::assistant(2, &ts, "mock"));
+            for (id, args) in [("c1", "{}"), ("c2", "{\"path\":")] {
+                w.part_begin("call", Some(&json!({ "id": id, "name": "memory_list" })));
+                w.push(args);
+                w.part_end("call", None);
+            }
+            w.end(Some(&json!({ "stop": stop })));
+            w.sync().await.unwrap();
+        }
+        let (_, blocks) = app.store.read_transcript(&chat.id, &h.id).await.unwrap();
+        h.lock().blocks = blocks;
+        if stop == "error" {
+            calls::finish_abandoned(&app, &h, "the model request failed")
+                .await
+                .unwrap();
+        } else {
+            if notice == "cut" {
+                h.request_stop(StopReason::Interrupt);
+            }
+            assert!(matches!(stop_outcome(&app, &h).await, Outcome::Stopped(_)));
+        }
+        let blocks = h.blocks();
+        assert_eq!(
+            blocks.len(),
+            if stop == "error" { 4 } else { 5 },
+            "{notice}"
+        );
+        for (block, id) in blocks[2..4].iter().zip(["c1", "c2"]) {
+            assert_eq!(block.kind, Kind::Tool);
+            assert_eq!(block.call.as_ref().unwrap().id, id);
+            assert_eq!(block.attrs["code"], "abandoned");
+            assert_eq!(block.attrs["ok"], false);
+        }
+        if stop != "error" {
+            assert_eq!(blocks[4].attrs["code"], notice);
+        }
+        deliver::append_block(&app, &h, Block::user(h.next_seq(), &ts, "next"))
+            .await
+            .unwrap();
+        let path = app
+            .store
+            .thread_dir_path(&chat.id, &h.id)
+            .join("wire.jsonl");
+        let before = std::fs::read(&path).unwrap();
+        let loaded = app.load_thread(&chat.id, &h.id).await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let inner = loaded.lock();
+        assert_eq!(inner.wire.len(), inner.blocks.len());
+        assert!(
+            matches!(&inner.wire[1].msg, Msg::Assistant { tool_calls, .. } if tool_calls.len() == 2)
+        );
+        for (entry, id) in inner.wire[2..4].iter().zip(["c1", "c2"]) {
+            assert!(matches!(&entry.msg, Msg::Tool { call_id, .. } if call_id == id));
+        }
+    }
 }
 
 // Must 1 regression: `finish_abandoned` used to deadlock on `next_seq` under the lock.

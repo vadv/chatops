@@ -100,52 +100,49 @@ export function callRuns(parts: ReadonlyArray<{ t: string }>): number[][] {
   return runs;
 }
 
-/**
- * What to do with each block of a finished turn (§8.7). Its intermediate steps become one row of
- * their own — a turn of four steps and seven calls is one thing the operator reads once, and the
- * answer is the part they came for. `fold` names the block the summary is drawn at; `undefined`
- * means draw this block as it is.
- *
- * A turn is left alone when it is the one in play (`openFrom`, the seq of the message that
- * started it) or when a call in it failed: the reader is then looking for what went wrong, and a
- * folded step is exactly where it hides.
- */
-export function foldTurns(blocks: Block[], openFrom = Number.POSITIVE_INFINITY): Array<{ fold?: number; into?: number[] }> {
+/** Activity may replace consecutive technical steps, never a message or the last step.
+ * The summary is drawn at its first step; tool results stay with their own calls. */
+export function foldTurns(
+  blocks: Block[],
+  openFrom = Number.POSITIVE_INFINITY,
+  pinned?: (seq: number) => boolean,
+): Array<{ fold?: number; into?: number[] }> {
   const out = blocks.map(() => ({}));
-  // Every block of the turn being gathered — the steps are the assistant ones, but a failed call
-  // is a `tool` block of its own, and it is what decides whether the turn may fold.
-  let turn: number[] = [];
+  let steps: number[] = [];
+  let keep = false;
 
   const close = () => {
-    if (turn.length === 0) return;
-    const steps = turn.filter((i) => blocks[i].kind === 'assistant');
-    const live = turn.some((i) => blocks[i].seq >= openFrom);
-    const broke = turn.some((i) => blocks[i].kind === 'tool' && blocks[i].ok === false);
-    const folded = steps.slice(0, -1);
-    // Two folded steps at the least: one would leave a summary saying `1 step · 1 call` above the
-    // answer, which is less than the card it replaced. A single folded step folds only when it
-    // carried a call and finished, and the answer has text of its own to speak over it; a plain,
-    // failed, active, or unfinished step never folds alone.
-    const solo = folded.length === 1 ? blocks[folded[0]] : undefined;
-    const answer = steps.length > 0 ? blocks[steps[steps.length - 1]] : undefined;
-    const oneFold =
-      solo !== undefined &&
-      solo.kind === 'assistant' &&
-      solo.complete &&
-      solo.parts.some((p) => p.t === 'tool') &&
-      answer !== undefined &&
-      answer.kind === 'assistant' &&
-      answer.parts.some((p) => p.t === 'text' && p.text.trim() !== '');
-    if (!live && !broke && (folded.length > 1 || oneFold)) {
-      out[folded[0]] = { fold: folded[0], into: folded };
-      for (const i of folded.slice(1)) out[i] = { fold: folded[0] };
+    if (!keep) {
+      let run: number[] = [];
+      for (const i of steps) {
+        const block = blocks[i];
+        if (block.kind !== 'assistant') continue;
+        const message = block.parts.some((part) => part.t === 'text' && part.text.trim() !== '');
+        if (!message && !pinned?.(block.seq) && i !== steps.at(-1)) {
+          run.push(i);
+          continue;
+        }
+
+        // A single detour only earns a summary when a call leads to a message.
+        const first = blocks[run[0]];
+        if (run.length > 1 || (message && first?.kind === 'assistant' && first.parts.some((p) => p.t === 'tool'))) {
+          out[run[0]] = { fold: run[0], into: run };
+          for (const index of run.slice(1)) out[index] = { fold: run[0] };
+        }
+        run = [];
+      }
     }
-    turn = [];
+    steps = [];
+    keep = false;
   };
 
   for (const [i, block] of blocks.entries()) {
-    if (block.kind === 'assistant' || block.kind === 'tool') turn.push(i);
-    else close();
+    if (block.kind !== 'assistant' && block.kind !== 'tool') {
+      close();
+      continue;
+    }
+    if (block.kind === 'assistant') steps.push(i);
+    if (block.seq >= openFrom || !block.complete || (block.kind === 'tool' && block.ok === false)) keep = true;
   }
   close();
   return out;

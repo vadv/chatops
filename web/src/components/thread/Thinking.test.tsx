@@ -12,14 +12,14 @@ const expanded = () => head().getAttribute('aria-expanded');
 
 describe('Thinking', () => {
   it('is open while it streams', () => {
-    render(<Thinking text={text.slice(0, 10)} live turnLive open={true} />);
+    render(<Thinking text={text.slice(0, 10)} live open />);
     expect(expanded()).toBe('true');
     expect(screen.getByText('Thinking')).toBeInTheDocument();
     expect(screen.getByText('3 words')).toBeInTheDocument();
   });
 
-  it('stays open after it is over, as long as the turn runs', () => {
-    render(<Thinking text={text} live={false} turnLive open={true} ms={526} />);
+  it('keeps a previous thought open while it is in the window', () => {
+    render(<Thinking text={text} live={false} open ms={526} />);
     expect(expanded()).toBe('true');
     expect(screen.getByText('Thought')).toBeInTheDocument();
     expect(screen.getByText('526 ms')).toBeInTheDocument();
@@ -27,7 +27,7 @@ describe('Thinking', () => {
   });
 
   it('folds once the turn is over, the header leaks no thought', () => {
-    render(<Thinking text={text} live={false} turnLive={false} open={true} ms={526} />);
+    render(<Thinking text={text} live={false} open={false} ms={526} />);
     expect(expanded()).toBe('false');
     // The header keeps the label, the duration and the chevron — no preview, no word count.
     expect(head()).not.toHaveTextContent(/The user wants/);
@@ -40,18 +40,28 @@ describe('Thinking', () => {
   });
 
   it('follows the preference, but a click always wins', () => {
-    const { rerender } = render(<Thinking text={text} live turnLive open={false} />);
+    const { rerender } = render(<Thinking text={text} live open={false} />);
     expect(expanded()).toBe('false');
     fireEvent.click(head());
     expect(expanded()).toBe('true');
-    rerender(<Thinking text={text} live={false} turnLive={false} open={true} />);
+    rerender(<Thinking text={text} live={false} open={false} />);
     expect(expanded()).toBe('true');
     fireEvent.click(head());
     expect(expanded()).toBe('false');
   });
 
+  it('holds the selected text and tail height through deltas and a tool call until reading resumes', () => {
+    const { container, rerender } = render(<Thinking text="start" live open />);
+    rerender(<Thinking text="start" live open paused />);
+    rerender(<Thinking text="start plus more" live={false} open paused />);
+    expect(container.querySelector('.thinking-tail.current')?.textContent).toBe('start');
+    rerender(<Thinking text="start plus more" live={false} open />);
+    expect(container.querySelector('.thinking-tail.current')).toBeNull();
+    expect(container.querySelector('.thinking-tail')?.textContent).toBe('start plus more');
+  });
+
   it('shows dots until the first words arrive', () => {
-    const { container } = render(<Thinking text="" live turnLive open={true} />);
+    const { container } = render(<Thinking text="" live open />);
     expect(container.querySelector('.dots')).toBeInTheDocument();
   });
 });

@@ -30,14 +30,6 @@
   margin: 0;
 }
 
-/* One column under the rail's own breakpoint: two columns of sections on a phone are two
-   columns of rows that wrap before they finish reading. */
-@media (max-width: 700px) {
-  .home-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
 /* The controls get a row of their own under the text: the policy and the agent at the left, the
    hint and the send at the right. In a thread they share the text's row, 44px. */
 .composer-box.hero .composer-bar {
@@ -54,6 +46,13 @@
   align-items: center;
   gap: var(--sp-1);
 }
+
+.composer-box.hero .composer-left,
+.composer-box.hero .chip-select {
+  flex-shrink: 1;
+  min-width: 0;
+}
+
 /* ---- a section of the duty screen --------------------------------------------------- */
 
 .now-sec {
@@ -116,6 +115,7 @@
 
 .now-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--sp-0);
 }
 
@@ -215,6 +215,8 @@
 
 .chip-select select {
   max-width: 200px;
+  min-width: 0;
+  text-overflow: ellipsis;
   appearance: none;
   border: 0;
   outline: 0;
@@ -995,13 +997,13 @@
 /* ---- narrower screens --------------------------------------------------------------- */
 
 @media (max-width: 1100px) {
-  .home-grid,
   .page-body.two-col,
   .admin-split {
     grid-template-columns: 1fr;
   }
 
   .home-grid {
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--sp-5);
     padding-top: 4vh;
   }
@@ -1013,10 +1015,6 @@
 
 @media (max-width: 700px) {
   .home-grid {
-    /* Two columns never fit a phone: the right one has a 300px floor, so below about
-       503px the grid kept its width and the hero, the composer and the suggestion pills
-       were cut off mid-word. One column, stacked. */
-    grid-template-columns: 1fr;
     padding: var(--sp-4) var(--sp-3) var(--sp-6);
   }
 
@@ -1051,7 +1049,7 @@
 }
 
 .provider-rows {
-  display: grid;
+  container-type: inline-size;
   gap: var(--sp-2);
 }
 
@@ -1073,7 +1071,7 @@
    same form; the row is what makes five servers scannable instead of five forms stacked. */
 .provider-sum-btn {
   display: grid;
-  grid-template-columns: 16px minmax(0, 1.2fr) minmax(0, 2fr) minmax(0, 1fr) 56px 80px 12px;
+  grid-template-columns: 16px minmax(0, 1.2fr) minmax(0, 2fr) minmax(0, 1fr) 56px 80px 12px 13px;
   gap: var(--sp-2);
   align-items: center;
   width: 100%;
@@ -1131,14 +1129,13 @@
   background: var(--red);
 }
 
-/* A phone cannot hold seven columns; the name and the model are the two worth seeing. */
-@media (max-width: 700px) {
+/* The sidebar can leave a desktop panel as narrow as a phone. */
+@container (width < 500px) {
   .provider-sum-btn {
-    grid-template-columns: 16px minmax(0, 1fr) minmax(0, 1fr) 12px;
+    grid-template-columns: 16px minmax(0, 1fr) minmax(0, 1fr) 13px;
   }
 
-  .provider-sum-btn > .provider-sum-cell:nth-of-type(1),
-  .provider-sum-btn > .provider-sum-cell:nth-of-type(3),
+  .provider-sum-btn > .provider-sum-cell:not(.provider-sum-model),
   .provider-sum-btn > .provider-sum-health {
     display: none;
   }

@@ -802,7 +802,6 @@
 
 .crumb {
   flex: none;
-  max-width: 40%;
   color: var(--acc);
   padding: var(--sp-1);
   font-weight: 600;
@@ -818,7 +817,8 @@
 
 /* The chat's name is one line that ends in an ellipsis — it does not bleed across the
    title beside it, however long the chat is called. */
-.topbar .crumb {
+.topbar-heading > .crumb {
+  max-width: 40%;
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;

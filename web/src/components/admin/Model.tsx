@@ -292,7 +292,7 @@ export function Model() {
 
       {cards.length === 0 && <p className="inline-error">No providers yet — a thread has nothing to ask without one.</p>}
 
-      <ul className="provider-rows">
+      <ul className="plain-list provider-rows">
         {cards.map((c) => {
           const isDefault = c.name.trim() !== '' && c.name.trim() === defaultName;
           const open = opened.includes(c.id);
@@ -317,7 +317,7 @@ export function Model() {
                   <span className="provider-star">{isDefault ? '★' : '·'}</span>
                   <span className="provider-sum-name ellipsis">{c.name || 'unnamed'}</span>
                   <span className="provider-sum-cell mono ellipsis">{c.base_url || '—'}</span>
-                  <span className="provider-sum-cell ellipsis">{c.model || '—'}</span>
+                  <span className="provider-sum-cell provider-sum-model ellipsis">{c.model || '—'}</span>
                   <span className="provider-sum-cell num">{c.context_window ? `${Math.round(c.context_window / 1000)}k` : '—'}</span>
                   <span className="provider-sum-cell mono">{c.keyHint ? `…${c.keyHint.slice(-4)}` : c.key ? 'typed' : '—'}</span>
                   <span

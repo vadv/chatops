@@ -11,13 +11,6 @@
   box-shadow: inset 0 0 0 1px var(--line-1);
 }
 
-/* The latest line of a running tool, where its subject was */
-.tool-hint.live-hint {
-  font-family: var(--mono);
-  font-size: var(--fs-2);
-  color: var(--fg-2);
-}
-
 /* ---- containers -------------------------------------------------------------------- */
 
 .dot.created {

@@ -52,7 +52,7 @@ export function Injections({ thread }: { thread: string }) {
   return (
     <Modal
       open={open}
-      variant="page"
+      variant="large"
       onClose={() => {
         setOpen(false);
         setEditing({ kind: 'list' });

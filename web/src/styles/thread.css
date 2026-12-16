@@ -487,6 +487,40 @@
   overflow-wrap: anywhere;
 }
 
+.thread-menu .segmented {
+  display: flex;
+  width: 100%;
+}
+
+.thread-menu .segmented > button {
+  flex: 1;
+  padding: 0 var(--sp-1);
+}
+
+.thread-menu.sheet .segmented > button {
+  height: 44px;
+}
+
+.thinking-tail {
+  max-height: 6lh;
+  overflow: hidden;
+}
+
+.thinking-tail.current {
+  max-height: 12lh;
+}
+
+.thinking-more {
+  display: block;
+  margin: var(--sp-1) 0 var(--sp-1) var(--sp-3);
+  color: var(--acc);
+  font-size: var(--fs-2);
+}
+
+.thinking-more:hover {
+  text-decoration: underline;
+}
+
 /* the rail beside the reasoning carries a travelling light while the model thinks */
 .thinking-body::before {
   content: '';
@@ -543,6 +577,7 @@
 /* ---- tool card ---------------------------------------------------------------------- */
 
 .tool {
+  container: tool / inline-size;
   border-radius: var(--r-10);
   background: var(--bg-2);
   border: 1px solid var(--line-2);
@@ -582,7 +617,7 @@
     var(--shadow-1);
 }
 
-/* One 28px line (§8.5): the name, what it was about, and how it ended. */
+/* One compact row unless the live command would be squeezed out by its status. */
 .tool-head {
   display: flex;
   align-items: center;
@@ -599,6 +634,30 @@
 
 .tool-head:hover {
   background: var(--bg-3);
+}
+
+@container tool (max-width: 420px) {
+  .tool-head {
+    gap: var(--sp-1);
+    padding-inline: var(--sp-2);
+  }
+
+  .tool-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .tool:not(.ok, .run) > .tool-head {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    row-gap: 0;
+    padding-block: var(--sp-1);
+  }
+
+  .tool:not(.ok, .run) > .tool-head .tool-hint {
+    grid-area: 2 / 2 / 3 / -1;
+  }
 }
 
 .tool-icon {
@@ -660,6 +719,7 @@
 
 .tool-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--sp-3);
   padding: var(--sp-2) var(--sp-3) var(--sp-3);
   border-top: 1px solid var(--line-1);
@@ -776,6 +836,7 @@
    rest. The script and the output are the two blocks a call has, so both are this. */
 .fold {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--sp-1);
 }
 
@@ -819,6 +880,21 @@
   overflow: auto;
   white-space: pre;
   overflow-wrap: normal;
+}
+
+.fold-pre.writing {
+  max-height: 240px;
+  overflow: auto;
+}
+
+.fold-pre.writing::after {
+  content: '';
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: var(--acc);
 }
 
 .fold-pre.error {
@@ -1858,8 +1934,14 @@
 @media (max-width: 700px) {
   /* A phone has no room for the readouts beside the provider and the send. The context, cache
      and agent readouts give up their space; the provider keeps the toolbar's middle. */
-  .statusline .sl-seg.num,
+  .statusline > .menu:has(.sl-seg.num),
   .statusline > button.sl-seg {
+    display: none;
+  }
+}
+
+@container (width < 230px) {
+  .sl-label {
     display: none;
   }
 }
@@ -1990,17 +2072,33 @@
 /* One line of values riding the dock's toolbar row: the provider the thread asks, and the quiet
    readouts of what the next prompt costs. It is part of the dock now, not a bar beneath it. */
 .statusline {
+  container-type: inline-size;
   display: flex;
   align-items: center;
   gap: var(--sp-1);
-  /* It rides the dock's toolbar row now, between the actions and the send: it takes the space
-     that is left, and clips rather than let a long readout reach the send. */
+  /* Keep the delivery menu reachable when typing adds Schedule and Send. */
+  flex-wrap: wrap;
   flex: 1;
   min-width: 0;
-  overflow: hidden;
   min-height: var(--h-status);
   color: var(--fg-3);
   font-size: var(--fs-2);
+}
+
+.statusline > .menu,
+.statusline .menu-trigger,
+.statusline .sl-seg {
+  max-width: 100%;
+}
+
+.statusline .menu-trigger {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+button.sl-seg {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* A segment is a value with its own hover, whether it opens something or only explains. */
@@ -2017,6 +2115,7 @@
 }
 
 .sl-seg .chev {
+  flex: none;
   color: var(--fg-4);
 }
 

@@ -239,54 +239,27 @@ pub async fn finish_abandoned(
     h: &Arc<ThreadHandle>,
     reason: &str,
 ) -> Result<(), AppError> {
-    let (assistant, first_seq) = {
+    let (assistant, calls) = {
         let inner = h.lock();
-        let Some(a) = inner
-            .blocks
-            .iter()
-            .rev()
-            .find(|b| b.kind == Kind::Assistant)
-        else {
+        // A cancelled stream can seal a call with stop=stopped or error. Once
+        // run_tools has started, the tail is a tool and no longer ours to finish.
+        let Some(a) = inner.blocks.last() else {
             return Ok(());
         };
-        if a.attrs.get("stop").and_then(Value::as_str) != Some("tool_calls") {
+        if a.kind != Kind::Assistant || !a.complete {
             return Ok(());
         }
-        // Already finished by a tool block after it.
-        if inner
-            .blocks
-            .iter()
-            .any(|b| b.seq > a.seq && b.kind == Kind::Tool)
-        {
+        let calls = a.tool_calls();
+        if calls.is_empty() {
             return Ok(());
         }
-        let next = inner.blocks.last().map_or(1, |b| b.seq + 1); // under the guard: next_seq() would lock again
-        (a.clone(), next)
+        (a.clone(), calls)
     };
-    let calls: Vec<ToolCall> = assistant
-        .tool_calls()
-        .into_iter()
-        .map(|(c, args)| ToolCall {
-            id: c.id,
-            name: c.name,
-            args,
-        })
-        .collect();
-    if calls.is_empty() {
-        return Ok(());
-    }
     let now = ids::now_rfc3339();
     let masker = app.masker(&h.chat_id).await;
     let mut blocks = Vec::with_capacity(calls.len());
-    for (i, c) in calls.iter().enumerate() {
-        let mut b = Block::tool(
-            first_seq + i as u64,
-            &now,
-            Call {
-                id: c.id.clone(),
-                name: c.name.clone(),
-            },
-        );
+    for (i, (call, _)) in calls.into_iter().enumerate() {
+        let mut b = Block::tool(assistant.seq + 1 + i as u64, &now, call);
         b.output = format!("The tool did not run: {reason}.");
         b.complete = true;
         b.attrs.insert("ok".into(), json!(false));

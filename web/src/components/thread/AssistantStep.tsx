@@ -1,7 +1,8 @@
 // One model call: its reasoning, its text, the tools it called, and what they returned.
 
-import { Check, ChevronDown, Wrench, X } from 'lucide-react';
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { Ban, Check, ChevronDown, Wrench, X } from 'lucide-react';
+import { memo, useCallback, useRef, useState } from 'react';
+import { Spinner } from '../ui';
 import { cx } from '../../lib/cx';
 import { compact, duration } from '../../lib/format';
 import { callRuns } from '../../lib/timeline';
@@ -14,7 +15,7 @@ import { ToolCard } from './ToolCard';
 
 /** A part is still receiving text while it is the last part of an unfinished block. */
 export function isLive(block: AssistantBlock, index: number): boolean {
-  return !block.complete && index === block.parts.length - 1;
+  return !block.complete && index === block.parts.length - 1 && block.parts[index]?.ms == null;
 }
 
 /**
@@ -69,6 +70,7 @@ function CallRun({
   results,
   chat,
   turnRunning,
+  streaming,
   liveOutput,
   waitingCall,
 }: {
@@ -77,62 +79,67 @@ function CallRun({
   results: Map<string, ToolBlock>;
   chat?: string;
   turnRunning?: boolean;
+  streaming: boolean;
   liveOutput: Record<number, string>;
   waitingCall?: string;
 }) {
-  const [open, setOpen] = useState(false);
+  const [manual, setOpen] = useState<boolean>();
+  const grouped = indexes.length > 1;
+  let busy = false;
   const tally = new Map<string, number>();
   let answered = 0;
   let took = 0;
   let failed = false;
   for (const i of indexes) {
-    const name = parts[i].t === 'tool' ? parts[i].name : '';
+    const part = parts[i];
+    if (part.t !== 'tool') continue;
+    const name = part.name || 'calling…';
     tally.set(name, (tally.get(name) ?? 0) + 1);
-    const r = results.get(parts[i].t === 'tool' ? parts[i].id : '');
+    const r = results.get(part.id);
+    if (turnRunning && (r ? !r.complete : streaming)) busy = true;
     if (r?.complete) {
       answered += 1;
       took += r.ms ?? 0;
       if (r.ok === false) failed = true;
     }
   }
-  // The outcome arrives after the group is drawn, so opening on it is an effect, not a first state.
-  useEffect(() => {
-    if (failed) setOpen(true);
-  }, [failed]);
+  const open = !grouped || (manual ?? (busy || failed));
 
   const kinds = [...tally].map(([name, n]) => (n > 1 ? `${name} ×${n}` : name));
   return (
-    <div className={cx('tool', 'run', failed && 'fail', open && 'open')}>
-      <button type="button" className="tool-head" onClick={() => setOpen(!open)} aria-expanded={open}>
-        <span className="tool-icon">
-          <Wrench size={13} />
-        </span>
-        <span className="tool-name">
-          {indexes.length} {indexes.length === 1 ? 'call' : 'calls'}
-        </span>
-        <span className="tool-hint ellipsis">{kinds.join(' · ')}</span>
-        <span className="tool-state">
-          {failed ? <X size={12} /> : <Check size={12} />}
-          <span className={failed ? 'bad' : undefined}>
-            {answered}/{indexes.length}
+    <div className={grouped ? cx('tool', 'run', failed && 'fail', open && 'open') : undefined}>
+      {grouped && (
+        <button type="button" className="tool-head" onClick={() => setOpen(!open)} aria-expanded={open}>
+          <span className="tool-icon">
+            <Wrench size={13} />
           </span>
-          <span>{duration(took)}</span>
-        </span>
-        <ChevronDown size={13} className={cx('chev', open && 'open')} />
-      </button>
+          <span className="tool-name">{indexes.length} calls</span>
+          <span className="tool-hint ellipsis">{kinds.join(' · ')}</span>
+          <span className="tool-state">
+            {busy ? <Spinner size={11} /> : failed ? <X size={12} /> : answered < indexes.length ? <Ban size={12} /> : <Check size={12} />}
+            <span className={failed ? 'bad' : undefined}>
+              {answered}/{indexes.length}
+            </span>
+            {!busy && <span>{duration(took)}</span>}
+          </span>
+          <ChevronDown size={13} className={cx('chev', open && 'open')} />
+        </button>
+      )}
       {open && (
-        <div className="tool-body" onClick={(e) => e.stopPropagation()}>
+        <div className={grouped ? 'tool-body' : undefined}>
           {indexes.map((i) => {
             const part = parts[i];
             if (part.t !== 'tool') return null;
+            const result = results.get(part.id);
             return (
               <ToolCard
-                key={part.id}
+                key={i}
                 part={part}
-                streaming={false}
-                result={results.get(part.id)}
+                streaming={streaming}
+                result={result}
+                onInspect={() => setOpen(true)}
                 chat={chat}
-                liveText={results.get(part.id) ? liveOutput[results.get(part.id)!.seq] : undefined}
+                liveText={result ? liveOutput[result.seq] : undefined}
                 turnRunning={turnRunning}
                 waiting={part.id === waitingCall}
               />
@@ -151,7 +158,9 @@ export const AssistantStep = memo(function AssistantStep({
   showThinking,
   liveOutput,
   chat,
-  turnLive = false,
+  thoughts,
+  paused,
+  onPin,
   turnRunning = false,
   waitingCall,
 }: {
@@ -162,8 +171,10 @@ export const AssistantStep = memo(function AssistantStep({
   showThinking: boolean;
   /** The chat of the thread: where a command can be taken to a shell. */
   chat?: string;
-  /** The turn is still going: its reasoning stays open to be read. */
-  turnLive?: boolean;
+  /** Automatically expanded parts in this step; the user can override each. */
+  thoughts?: ReadonlySet<number>;
+  paused?: boolean;
+  onPin?: (seq: number, index: number, full: boolean) => void;
   /** The turn is in play: its tool calls can still be running. */
   turnRunning?: boolean;
   /** The call id of the question that is still open. */
@@ -187,42 +198,38 @@ export const AssistantStep = memo(function AssistantStep({
   return (
     <div className={cx('step', live && 'live')}>
       {text.trim() && <MessageHead who="Assistant" text={text} live={live} />}
-      {live && block.parts.length === 0 && <Thinking text="" live turnLive open={showThinking} />}
+      {live && block.parts.length === 0 && <Thinking text="" live open={showThinking} />}
       {block.parts.map((part, i) => {
         if (part.t === 'thinking') {
-          return <Thinking key={i} text={part.text} ms={part.ms} live={isLive(block, i)} turnLive={turnLive} open={showThinking} />;
+          return (
+            <Thinking
+              key={i}
+              text={part.text}
+              ms={part.ms}
+              live={isLive(block, i)}
+              open={showThinking && !!thoughts?.has(i)}
+              paused={paused}
+              onPin={(full) => onPin?.(block.seq, i, full)}
+            />
+          );
         }
         // A local link is taken here even while the text streams: the click must not leave
         // the page, and there is simply nothing to open until the answer is finished.
         if (part.t === 'text') return <Markdown key={i} text={part.text} caret={isLive(block, i)} onLocalLink={openLocalFile} />;
-        // A run of calls is one line; a lone call is its own card (§8.6).
-        const run = runs.find((r) => r.includes(i));
-        if (run && run.length > 1 && run[0] !== i) return null;
-        if (run && run.length > 1) {
-          return (
-            <CallRun
-              key={run[0]}
-              parts={block.parts}
-              indexes={run}
-              results={results}
-              chat={chat}
-              turnRunning={turnRunning}
-              liveOutput={liveOutput}
-              waitingCall={waitingCall}
-            />
-          );
-        }
-        const result = results.get(part.id);
+        // Keep the same card mounted when a second streamed call makes it a group.
+        const run = runs.find((r) => r[0] === i);
+        if (!run) return null;
         return (
-          <ToolCard
-            key={part.id}
-            part={part}
-            streaming={live}
-            result={result}
+          <CallRun
+            key={run[0]}
+            parts={block.parts}
+            indexes={run}
+            results={results}
             chat={chat}
-            liveText={result ? liveOutput[result.seq] : undefined}
             turnRunning={turnRunning}
-            waiting={part.id === waitingCall}
+            streaming={live}
+            liveOutput={liveOutput}
+            waitingCall={waitingCall}
           />
         );
       })}

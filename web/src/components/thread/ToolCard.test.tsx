@@ -110,9 +110,28 @@ describe('ToolCard', () => {
     expect(document.querySelector('.tool.running')).not.toBeNull();
   });
 
-  it('shows a call the model is still writing as calling', () => {
-    render(<ToolCard part={call({ name: '' })} streaming turnRunning />);
-    expect(screen.getByText('calling')).toBeInTheDocument();
+  it('shows a live script without offering to paste an incomplete command', () => {
+    const part = call({ args: '{"name":"ubuntu","script":"echo hello\\necho wo' });
+    const { container, rerender } = render(<ToolCard part={part} streaming turnRunning chat="c" />);
+    expect(screen.getByText('generating')).toBeInTheDocument();
+    expect(container.querySelector('.tool-hint')).toHaveTextContent('ubuntu $ echo hello');
+    expect(container.querySelector('.writing')?.textContent).toBe('echo hello\necho wo');
+    expect(paste()).toBeNull();
+    fireEvent.click(screen.getByRole('button', { expanded: true }));
+    const ready = call({ input: { name: 'ubuntu', script: 'echo hello\necho world' }, ms: 20 });
+    rerender(<ToolCard part={ready} streaming turnRunning result={done({ complete: false })} liveText="output" />);
+    expect(screen.getByRole('button', { expanded: false })).toBeInTheDocument();
+  });
+
+  it('opens slow calls without waiting for stdout, then folds successful calls unless pinned', () => {
+    const part = call({ input: { command: 'pwd' } });
+    const { rerender } = render(
+      <ToolCard part={part} streaming turnRunning result={done({ complete: false, ts: new Date(Date.now() - 3000).toISOString() })} />,
+    );
+    expect(screen.getByRole('button', { expanded: true })).toHaveTextContent('$ pwd');
+    rerender(<ToolCard part={part} streaming turnRunning result={done()} />);
+    expect(screen.getByRole('button', { expanded: false })).toBeInTheDocument();
+    expect(screen.queryByText('generating')).toBeNull();
   });
 
   // The stopwatch of a call with no result is always zero, so a call that lost its result
