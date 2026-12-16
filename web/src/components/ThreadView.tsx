@@ -4,7 +4,6 @@
 
 import {
   Archive,
-  Check,
   ChevronRight,
   Download,
   Layers,
@@ -41,6 +40,7 @@ import { between, foldTurns, readNotice, runsOfNotices, timesToPrint, type Betwe
 
 import { PREF_THINKING } from '../lib/keys';
 import { usePref } from '../lib/prefs';
+import { reasoningLabel, reasoningLimit, reasoningOptions, reasoningWindow } from '../lib/reasoning';
 import { navigate } from '../lib/router';
 import { store, useStoreState } from '../lib/store';
 import { pendingQuestionCall, resultsByCall, threadStore, useThread } from '../lib/thread';
@@ -286,7 +286,9 @@ const TerminalDock = lazy(() => import('./hands/TerminalDock').then((m) => ({ de
 export function ThreadView({ id }: { id: string }) {
   const state = useThread(id);
   const global = useStoreState();
-  const [showThinking, setShowThinking] = usePref(PREF_THINKING, true);
+  const [preference, setLimit] = usePref<unknown>(PREF_THINKING, 3);
+  const limit = reasoningLimit(preference);
+  const showThinking = limit !== 0;
   const results = useMemo(() => resultsByCall(state.blocks), [state.blocks]);
   useDockShortcut(state.meta?.chat);
   const meta = state.meta;
@@ -321,15 +323,36 @@ export function ThreadView({ id }: { id: string }) {
     return () => document.removeEventListener('visibilitychange', mark);
   }, [id, seq]);
 
-  // Whether the finished turn's reasoning stays open. Latched ONCE, at the turn's
-  // end, from where the reader then was — never from the scroll position afterwards: a block that
-  // opens or folds because the reader scrolled moves the very text under their eyes.
-  const [keepOpen, setKeepOpen] = useState(false);
-  const wasRunning = useRef(false);
+  const current = useMemo(
+    () => reasoningWindow(state.blocks, limit, running, !!meta?.last_error),
+    [state.blocks, limit, running, meta?.last_error],
+  );
+  // Latch the visible parts when the reader leaves, not after the turn closes.
+  const latest = useRef(current);
+  useLayoutEffect(() => {
+    latest.current = current;
+  }, [current]);
+  const [reading, setReading] = useState<typeof current | null>(null);
+  const jump = reading !== null;
+  const visible = reading ?? current;
+  const openFrom = Math.min(visible.openFrom, current.openFrom);
+
+  // A manually opened thought must not disappear inside Activity when the turn ends.
+  const [pinned, setPinned] = useState(new Map<number, Set<number>>());
+  function pin(step: number, index: number, full: boolean) {
+    if (full && visible.thoughts.get(step)?.has(index)) letGo();
+    setPinned((prev) => {
+      const next = new Map(prev);
+      const parts = new Set(prev.get(step));
+      if (full) parts.add(index);
+      else parts.delete(index);
+      if (parts.size > 0) next.set(step, parts);
+      else next.delete(step);
+      return next;
+    });
+  }
 
   const [editing, setEditing] = useState(false);
-  /** The reader is away from the bottom while the stream goes on. */
-  const [jump, setJump] = useState(false);
   // Where the reader was when they were last at the bottom. What arrived since is `unseen`.
   const seenAt = useRef(0);
   const [digest, setDigest] = useState(false);
@@ -370,7 +393,7 @@ export function ThreadView({ id }: { id: string }) {
   const letGo = useCallback(() => {
     if (!stick.current) return;
     stick.current = false;
-    setJump(true);
+    setReading(latest.current);
   }, []);
 
   // Follow the stream while the reader is at the bottom.
@@ -384,7 +407,7 @@ export function ThreadView({ id }: { id: string }) {
     if (!row) return;
     // The reader asked to go there, so the timeline stops following the bottom until they say
     // otherwise — otherwise the map would scroll up and the next block would drag it back down.
-    stick.current = false;
+    letGo();
     row.scrollIntoView({ block: 'start', behavior: 'smooth' });
   }
 
@@ -396,25 +419,13 @@ export function ThreadView({ id }: { id: string }) {
   const bare = state.blocks.length === 0;
   // Each event with what it says about its own time and the gap above it (§8.1). One pass, so a
   // divider cannot change its mind between renders and move the rows under the reader.
-  // The blocks of the turn in play: what came after the message that started it.
-  // Reasoning older than that is history — folded unless the reader opened it by hand.
-  const turnStart = (() => {
-    for (let i = state.blocks.length - 1; i >= 0; i--) {
-      if (state.blocks[i].kind === 'user') return state.blocks[i].seq;
-    }
-    return 0;
-  })();
   const layout = useMemo(() => {
     const times = timesToPrint(state.blocks);
     return state.blocks.map((b, i) => ({ block: b, time: times.has(b.seq), what: between(state.blocks[i - 1], b) }));
   }, [state.blocks]);
-  // A finished turn's steps fold into one row (§8.7). The turn in play never folds, and neither
-  // does one with a failed call in it.
+  // Only technical steps fold. Messages always divide their runs.
   const noticeRuns = useMemo(() => runsOfNotices(state.blocks), [state.blocks]);
-  const folds = useMemo(
-    () => foldTurns(state.blocks, running || keepOpen ? turnStart : Number.POSITIVE_INFINITY),
-    [state.blocks, running, keepOpen, turnStart],
-  );
+  const folds = useMemo(() => foldTurns(state.blocks, openFrom, (step) => pinned.has(step)), [state.blocks, openFrom, pinned]);
   // Content that changes size after it is drawn (fonts, code block headers, lazy chunks landing)
   // must not shove the view around: the bottom stays the bottom while the reader follows.
   useEffect(() => {
@@ -465,12 +476,18 @@ export function ThreadView({ id }: { id: string }) {
       // The scrollbar is the strip right of the content.
       if (e.clientX - el.getBoundingClientRect().left >= el.clientWidth) letGo();
     };
+    const onSelection = () => {
+      const selection = window.getSelection();
+      if (selection && !selection.isCollapsed && el.contains(selection.anchorNode)) letGo();
+    };
+    document.addEventListener('selectionchange', onSelection);
     el.addEventListener('wheel', onWheel, { passive: true });
     el.addEventListener('touchstart', onTouchStart, { passive: true });
     el.addEventListener('touchmove', onTouchMove, { passive: true });
     el.addEventListener('pointerdown', onPointer);
     window.addEventListener('keydown', onKey);
     return () => {
+      document.removeEventListener('selectionchange', onSelection);
       el.removeEventListener('wheel', onWheel);
       el.removeEventListener('touchstart', onTouchStart);
       el.removeEventListener('touchmove', onTouchMove);
@@ -479,24 +496,6 @@ export function ThreadView({ id }: { id: string }) {
     };
   }, [letGo]);
 
-  // The turn ended: if the reader is away up in the reasoning, do not fold it under them.
-  useEffect(() => {
-    if (running) {
-      wasRunning.current = true;
-      return;
-    }
-    if (wasRunning.current) {
-      wasRunning.current = false;
-      setKeepOpen(!stick.current);
-    }
-  }, [running]);
-
-  // Back at the bottom and following again: the finished turn may fold now — the fold
-  // cannot throw the reader anywhere, they are at the end already.
-  useEffect(() => {
-    if (!running && !jump && keepOpen) setKeepOpen(false);
-  }, [running, jump, keepOpen]);
-
   function onScroll() {
     const el = scroller.current;
     if (!el) return;
@@ -504,8 +503,11 @@ export function ThreadView({ id }: { id: string }) {
     const down = top >= lastTop.current;
     lastTop.current = top;
     const near = el.scrollHeight - top - el.clientHeight < 80;
-    stick.current = stickAfter(stick.current, near, down, programmatic.current);
-    setJump(!stick.current);
+    const following = stickAfter(stick.current, near, down, programmatic.current);
+    if (following && !stick.current) {
+      stick.current = true;
+      setReading(null);
+    } else if (!following) letGo();
     // The top of the thread is where the reader is asking for more (§8.9): the button used to be
     // the only way, and it sat above the first row they were trying to read.
     if (top < 120 && state.hasMore && !loadingOlder.current) void loadOlder();
@@ -514,7 +516,7 @@ export function ThreadView({ id }: { id: string }) {
 
   function toBottom() {
     stick.current = true;
-    setJump(false);
+    setReading(null);
     seenAt.current = state.blocks.length;
     follow();
   }
@@ -529,7 +531,7 @@ export function ThreadView({ id }: { id: string }) {
     loadingOlder.current = true;
     try {
       const before = el?.scrollHeight ?? 0;
-      stick.current = false;
+      letGo();
       await threadStore(id).loadOlder();
       requestAnimationFrame(() => {
         if (el) el.scrollTop += el.scrollHeight - before;
@@ -563,9 +565,9 @@ export function ThreadView({ id }: { id: string }) {
         liveOutput={state.live}
         chat={state.meta?.chat}
         waitingCall={waitingCall}
-        // Only the turn in play: the reader scrolling never reopens the reasoning of older turns,
-        // and a finished turn folds by the latched decision above, not by where the reader is now.
-        turnLive={block.seq > turnStart && (running || keepOpen)}
+        thoughts={visible.thoughts.get(block.seq)}
+        paused={jump}
+        onPin={block.seq >= openFrom || pinned.has(block.seq) ? pin : undefined}
         turnRunning={running}
       />
     </Row>
@@ -638,16 +640,20 @@ export function ThreadView({ id }: { id: string }) {
                 {closed ? <RotateCcw size={14} /> : <Archive size={14} />}
                 {closed ? 'Reopen thread' : 'Close thread'}
               </button>
-              <button
-                type="button"
-                role="menuitemcheckbox"
-                aria-checked={showThinking}
-                className="menu-item"
-                onClick={() => setShowThinking(!showThinking)}
-              >
-                <span className="opt-mark">{showThinking && <Check size={12} />}</span>
-                Show reasoning while thinking
-              </button>
+              <div className="menu-note">Live reasoning</div>
+              <div className="segmented" role="group" aria-label="Live reasoning">
+                {reasoningOptions.map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    className={cx(n === limit && 'active')}
+                    aria-pressed={n === limit}
+                    onClick={() => setLimit(n)}
+                  >
+                    {reasoningLabel(n)}
+                  </button>
+                ))}
+              </div>
               <div className="menu-sep" />
               <button type="button" className="menu-item" onClick={() => void copyLink(id)}>
                 <LinkIcon size={14} /> Copy link
@@ -717,8 +723,10 @@ export function ThreadView({ id }: { id: string }) {
                     // The divider belongs to the first row of the turn, folded or not: a retry hours
                     // later would otherwise lose the `4 h of nothing` above it.
                     if (what) rows.push(<Divider key={`gap-${b.seq}`} what={what} />);
-                    if (fold !== undefined)
-                      return [<TurnSummary key={`steps-${b.seq}`} steps={stepsOf(folds, layout, i)} time={time} step={stepRow} />];
+                    if (fold !== undefined) {
+                      rows.push(<TurnSummary key={`steps-${b.seq}`} steps={stepsOf(folds, layout, i)} time={time} step={stepRow} />);
+                      return rows;
+                    }
                     // A `tool` block is shown inside the card of the call it answers, never on
                     // its own line — so it is the one kind that adds no row.
                     if (b.kind === 'user' && b.job) {

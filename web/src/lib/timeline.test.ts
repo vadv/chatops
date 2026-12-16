@@ -127,12 +127,31 @@ describe('foldTurns', () => {
     expect(foldTurns(blocks)).toEqual([{}, {}, {}]);
   });
 
-  it('folds a finished turn down to its answer', () => {
-    const blocks = [say(1), step(2, ['text']), result(3, 'c0'), step(4, ['text']), result(5, 'c1'), step(6, ['text'])];
+  it('never folds messages, including a message mixed with reasoning and a call', () => {
+    const blocks = [say(1), step(2, ['thinking', 'text', 'tool']), result(3, 'c2'), step(4, ['text']), step(5, ['text'])];
+    expect(foldTurns(blocks)).toEqual(blocks.map(() => ({})));
+    expect(foldTurns([say(1), step(2, ['text', 'tool']), result(3, 'c1'), step(4, ['text'])])).toEqual([{}, {}, {}, {}]);
+    // The last step may contain nothing readable at all.
+    expect(foldTurns([step(1, ['text']), step(2, ['tool']), step(3, [])])).toEqual([{}, {}, {}]);
+  });
+
+  it('keeps technical runs on their own sides of a message', () => {
+    const blocks = [
+      step(1, ['thinking', 'tool']),
+      result(2, 'c1'),
+      step(3, ['tool']),
+      result(4, 'c0'),
+      step(5, ['text', 'tool']),
+      result(6, 'c1'),
+      step(7, ['tool']),
+      result(8, 'c0'),
+      step(9, ['text']),
+    ];
     const folds = foldTurns(blocks);
-    // The first two steps become one row that speaks for them; the answer stays.
-    expect(folds.map((f) => f.fold)).toEqual([undefined, 1, undefined, 1, undefined, undefined]);
-    expect(folds[1].into).toEqual([1, 3]);
+    expect(folds[0].into).toEqual([0, 2]);
+    expect(folds[4]).toEqual({});
+    expect(folds[6].into).toEqual([6]);
+    expect(folds[8]).toEqual({});
   });
 
   it('folds one finished step that carried a call under an answer with text', () => {
@@ -153,7 +172,7 @@ describe('foldTurns', () => {
   });
 
   it('leaves the turn in play unfolded', () => {
-    const blocks = [say(1), step(2, ['text']), step(4, ['text'])];
+    const blocks = [say(1), step(2, ['tool']), step(4, ['text'])];
     expect(foldTurns(blocks, 1).map((f) => f.fold)).toEqual([undefined, undefined, undefined]);
   });
 
@@ -165,12 +184,12 @@ describe('foldTurns', () => {
 
   it('starts a new turn at anything that is not a step or its result', () => {
     const blocks = [
-      step(1, ['text']),
-      step(3, ['text']),
+      step(1, ['thinking']),
+      step(3, ['tool']),
       step(5, ['text']),
       say(7),
-      step(8, ['text']),
-      step(10, ['text']),
+      step(8, ['tool']),
+      step(10, ['thinking']),
       step(12, ['text']),
     ];
     const folds = foldTurns(blocks);

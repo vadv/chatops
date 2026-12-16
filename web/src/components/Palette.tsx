@@ -41,6 +41,7 @@ import { cx } from '../lib/cx';
 import { fuzzy, pieces } from '../lib/fuzzy';
 import { PREF_THINKING } from '../lib/keys';
 import { prefs, usePref } from '../lib/prefs';
+import { reasoningLabel, reasoningLimit, reasoningOptions, type ReasoningLimit } from '../lib/reasoning';
 import { wordsOf } from '../lib/searchWords';
 import { navigate, useRoute } from '../lib/router';
 import { allThreads, useStoreState, type State } from '../lib/store';
@@ -114,7 +115,7 @@ function usePaletteOpen(): boolean {
 
 // ---- items ---------------------------------------------------------------------------
 
-function buildItems(state: State, path: string, showThinking: boolean): Item[] {
+function buildItems(state: State, path: string, limit: ReasoningLimit): Item[] {
   const [, page, id] = path.split('?')[0].split('/');
   const thread = id ? (page === 't' ? state.threads[id] : undefined) : undefined;
   const chatId = page === 'c' ? id : thread?.chat;
@@ -247,16 +248,19 @@ function buildItems(state: State, path: string, showThinking: boolean): Item[] {
       },
     );
   }
-  items.push(
-    {
-      id: 'thinking',
+  for (const n of reasoningOptions) {
+    items.push({
+      id: 'thinking-' + n,
       group: 'Actions',
-      label: showThinking ? 'Hide reasoning by default' : 'Show reasoning by default',
+      label: 'Live reasoning: ' + reasoningLabel(n),
+      hint: n === limit ? 'Current' : undefined,
       keywords: 'thinking reasoning show hide',
-      icon: showThinking ? <EyeOff size={15} /> : <Eye size={15} />,
-      run: () => prefs.set(PREF_THINKING, !showThinking),
-      top: true,
-    },
+      icon: n === 0 ? <EyeOff size={15} /> : <Eye size={15} />,
+      run: () => prefs.set(PREF_THINKING, n),
+      top: n === (limit === 0 ? 3 : 0),
+    });
+  }
+  items.push(
     { id: 'home', group: 'Actions', label: 'Go home', icon: <Home size={15} />, run: go('/'), top: true },
     {
       id: 'admin-prompts',
@@ -475,7 +479,8 @@ export function Palette() {
   const isOpen = usePaletteOpen();
   const state = useStoreState();
   const route = useRoute();
-  const [showThinking] = usePref(PREF_THINKING, true);
+  const [preference] = usePref<unknown>(PREF_THINKING, 3);
+  const limit = reasoningLimit(preference);
   const [query, setQuery] = useState(seed);
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -488,10 +493,7 @@ export function Palette() {
     requestAnimationFrame(() => inputRef.current?.focus());
   }, [isOpen]);
 
-  const items = useMemo(
-    () => [...buildItems(state, route.path, showThinking), ...buildSettings(state, route.path)],
-    [state, route.path, showThinking],
-  );
+  const items = useMemo(() => [...buildItems(state, route.path, limit), ...buildSettings(state, route.path)], [state, route.path, limit]);
   const results = useMemo(() => search(items, query), [items, query]);
   useEffect(() => {
     setActive(0);

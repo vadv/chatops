@@ -487,6 +487,40 @@
   overflow-wrap: anywhere;
 }
 
+.thread-menu .segmented {
+  display: flex;
+  width: 100%;
+}
+
+.thread-menu .segmented > button {
+  flex: 1;
+  padding: 0 var(--sp-1);
+}
+
+.thread-menu.sheet .segmented > button {
+  height: 44px;
+}
+
+.thinking-tail {
+  max-height: 6lh;
+  overflow: hidden;
+}
+
+.thinking-tail.current {
+  max-height: 12lh;
+}
+
+.thinking-more {
+  display: block;
+  margin: var(--sp-1) 0 var(--sp-1) var(--sp-3);
+  color: var(--acc);
+  font-size: var(--fs-2);
+}
+
+.thinking-more:hover {
+  text-decoration: underline;
+}
+
 /* the rail beside the reasoning carries a travelling light while the model thinks */
 .thinking-body::before {
   content: '';

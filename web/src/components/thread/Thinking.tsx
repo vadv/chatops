@@ -1,9 +1,7 @@
-// The model's reasoning. Open while the turn runs — while it streams and after it is
-// over, because a thought of half a second cannot be read as it comes; folded to a quiet
-// one-line disclosure once the turn is over. A click always wins over the default.
+// Auto-open thoughts show the end of the text. A manual opening always shows all of it.
 
 import { Brain, ChevronDown, ChevronRight } from 'lucide-react';
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { cx } from '../../lib/cx';
 import { duration, words } from '../../lib/format';
 import { Collapsible } from '../ui';
@@ -11,26 +9,56 @@ import { Collapsible } from '../ui';
 export function Thinking({
   text,
   live,
-  turnLive,
+  paused = false,
+  onPin,
   ms,
   open,
 }: {
   text: string;
   live: boolean;
-  turnLive: boolean;
+  paused?: boolean;
+  onPin?: (full: boolean) => void;
   ms?: number | null;
   open: boolean;
 }) {
   const [manual, setManual] = useState<boolean | null>(null);
-  const expanded = manual ?? (open && (live || turnLive));
-  const count = words(text);
+  const expanded = manual ?? open;
+  const tail = expanded && !manual;
+  // Replacing even one text node clears the browser's selection. Hold its size and contents together.
+  const [held, setHeld] = useState<{ text: string; live: boolean } | null>(null);
+  if (paused && expanded && !held) setHeld({ text, live });
+  if ((!paused || !expanded) && held) setHeld(null);
+  const body = held?.text ?? text;
+  const count = words(body);
+  const viewport = useRef<HTMLDivElement>(null);
+  const [clipped, setClipped] = useState(false);
+
+  function choose(full: boolean) {
+    if (full || manual) onPin?.(full);
+    setManual(full);
+  }
+
+  // Measure rendered lines, including wraps and changes in the available width.
+  useLayoutEffect(() => {
+    const el = viewport.current;
+    if (!el || !tail || paused) return;
+    const follow = () => {
+      el.scrollTop = el.scrollHeight;
+      setClipped(el.scrollHeight > el.clientHeight + 1);
+    };
+    follow();
+    const observer = new ResizeObserver(follow);
+    observer.observe(el);
+    observer.observe(el.firstElementChild!);
+    return () => observer.disconnect();
+  }, [tail, paused]);
 
   return (
     <section className={cx('thinking', live && 'live', expanded && 'open')}>
       <button
         type="button"
         className="thinking-head"
-        onClick={() => setManual(!expanded)}
+        onClick={() => choose(!expanded)}
         aria-expanded={expanded}
         data-tip={expanded ? 'Fold' : 'Read the reasoning'}
       >
@@ -41,16 +69,25 @@ export function Thinking({
         {expanded ? <ChevronDown size={13} className="chev" /> : <ChevronRight size={13} className="chev" />}
       </button>
       <Collapsible open={expanded}>
+        {tail && clipped && (
+          <button type="button" className="thinking-more" onClick={() => choose(true)}>
+            Show full reasoning
+          </button>
+        )}
         <div className="thinking-body">
-          {live && !text ? (
-            <span className="dots" aria-hidden="true">
-              <i />
-              <i />
-              <i />
-            </span>
-          ) : (
-            text
-          )}
+          <div ref={viewport} className={cx(tail && 'thinking-tail', (held?.live ?? live) && 'current')}>
+            <div>
+              {live && !body ? (
+                <span className="dots" aria-hidden="true">
+                  <i />
+                  <i />
+                  <i />
+                </span>
+              ) : (
+                body
+              )}
+            </div>
+          </div>
         </div>
       </Collapsible>
     </section>

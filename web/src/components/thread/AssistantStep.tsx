@@ -15,7 +15,7 @@ import { ToolCard } from './ToolCard';
 
 /** A part is still receiving text while it is the last part of an unfinished block. */
 export function isLive(block: AssistantBlock, index: number): boolean {
-  return !block.complete && index === block.parts.length - 1;
+  return !block.complete && index === block.parts.length - 1 && block.parts[index]?.ms == null;
 }
 
 /**
@@ -158,7 +158,9 @@ export const AssistantStep = memo(function AssistantStep({
   showThinking,
   liveOutput,
   chat,
-  turnLive = false,
+  thoughts,
+  paused,
+  onPin,
   turnRunning = false,
   waitingCall,
 }: {
@@ -169,8 +171,10 @@ export const AssistantStep = memo(function AssistantStep({
   showThinking: boolean;
   /** The chat of the thread: where a command can be taken to a shell. */
   chat?: string;
-  /** The turn is still going: its reasoning stays open to be read. */
-  turnLive?: boolean;
+  /** Automatically expanded parts in this step; the user can override each. */
+  thoughts?: ReadonlySet<number>;
+  paused?: boolean;
+  onPin?: (seq: number, index: number, full: boolean) => void;
   /** The turn is in play: its tool calls can still be running. */
   turnRunning?: boolean;
   /** The call id of the question that is still open. */
@@ -194,10 +198,20 @@ export const AssistantStep = memo(function AssistantStep({
   return (
     <div className={cx('step', live && 'live')}>
       {text.trim() && <MessageHead who="Assistant" text={text} live={live} />}
-      {live && block.parts.length === 0 && <Thinking text="" live turnLive open={showThinking} />}
+      {live && block.parts.length === 0 && <Thinking text="" live open={showThinking} />}
       {block.parts.map((part, i) => {
         if (part.t === 'thinking') {
-          return <Thinking key={i} text={part.text} ms={part.ms} live={isLive(block, i)} turnLive={turnLive} open={showThinking} />;
+          return (
+            <Thinking
+              key={i}
+              text={part.text}
+              ms={part.ms}
+              live={isLive(block, i)}
+              open={showThinking && !!thoughts?.has(i)}
+              paused={paused}
+              onPin={(full) => onPin?.(block.seq, i, full)}
+            />
+          );
         }
         // A local link is taken here even while the text streams: the click must not leave
         // the page, and there is simply nothing to open until the answer is finished.
