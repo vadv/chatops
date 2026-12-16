@@ -554,8 +554,8 @@ pub fn find_unpaired(blocks: &[Block]) -> Vec<Unpaired> {
 /// a crash may have written some results before dying.
 ///
 /// `None` when the tail is paired, or when the gap is mid-log: a newer message already landed
-/// over it, and closing it would renumber every later `seq` (AGENTS.md rule 8). `ensure` reports
-/// that one instead.
+/// over it, and closing it would renumber every later `seq`. `ensure` reports that one
+/// instead.
 pub fn trailing_gap(blocks: &[Block]) -> Option<(usize, Vec<String>)> {
     let at = blocks.iter().rposition(|b| !matches!(b.kind, Kind::Tool))?;
     if blocks[at].kind != Kind::Assistant {
