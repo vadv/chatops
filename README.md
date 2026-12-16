@@ -2,13 +2,15 @@
 
 ChatOps is a self-hosted AI agent harness for operational work. A harness is the layer between a language model and real work: it gives the model tools, storage, permissions, schedules and a place to report what it did. ChatOps provides that layer as one Rust service with a web interface built in and a single data directory on disk. There is no database.
 
+> **A background agent, not only a chat box.** You can still send a message and get an answer, but that is not the main point. The service can run ongoing work while you are away: on a schedule, check an HTTP API for alerts, decide whether anything changed, and wake the model only when there is something to handle. While nothing happens, the check costs no model tokens.
+
 You connect it to an OpenAI-compatible model server. Each **chat** gives the model:
 
 - a **workspace** of files and long-term memory;
 - optional Docker containers and shared terminals;
 - named secrets that are masked in the record;
 - a set of tools, allowed by a per-chat policy;
-- scheduled injections that wake a thread later;
+- scheduled scripts and injections that can poll HTTP APIs on a timer and wake a thread only when needed;
 - web search, page reading, research, image understanding and a Lua code mode.
 
 You work with it through **threads**. A thread is one model session with its own context. A turn runs on the server, not in the browser: you can send a message, close the page, and come back to the result.
@@ -46,6 +48,50 @@ While a turn runs, a new message has two delivery choices:
 - **Interrupt**: cut the current turn short and let this message take over immediately.
 
 Waiting messages appear above the composer. You can drop one, or take it back into the composer and edit it.
+
+### Background agent work: watch, decide, wake the model
+
+ChatOps is not only request and response. The service itself can run work continuously in the background.
+
+A **scheduled script** is Lua running inside the service, not a model turn. It can call an HTTP API, use the chat's tools, keep a small `state` between runs, and decide what to do. It wakes the model only when it calls `inject{ text = "..." }`.
+
+For example, watch a monitoring API for active alerts every five minutes:
+
+1. In a chat, create a **Script** injection and give it a schedule such as `every 5m`.
+2. The script checks the alerts endpoint. If there is nothing new, it updates `state` and returns. No model tokens are spent.
+3. When a new alert appears, the script calls `inject{ text = "..." }` with the alert facts. That puts a message into the thread and starts a model turn.
+4. The model now does normal agent work with the chat's tools: it can inspect logs, read files, search memory, write a diagnosis, read web pages, notify you, or take action if the chat is in **Act** mode.
+
+The same pattern works for a ticket queue, deploy status, certificate expiry, a health endpoint, or any API you can poll. The script is the cheap check; the model is called only when judgement is needed. The script inherits the chat's tool policy: in Plan mode HTTP is limited to GET and HEAD, while Act also allows methods that change things. If the API needs a token, read it inside the script with `tools.secret_read` and keep it in a chat secret; secret values are masked in the record.
+
+Example (simplified):
+
+```lua
+-- Runs every 5 minutes without calling the model.
+local alerts = http.json{
+  url = "https://monitoring.example/api/alerts?active=true",
+}
+
+local top = alerts[1]
+if not top or top.id == state.last_alert then
+  return "no new alert"
+end
+state.last_alert = top.id
+
+inject{
+  text = "New alert " .. top.id .. ": " .. top.title ..
+    ". Investigate it, write what matters to memory, and notify me if it is serious.",
+}
+return "alert forwarded: " .. top.id
+```
+
+Other parts of the background mode:
+
+- **You do not need the page open.** Turns run on the server and keep going after you close the browser.
+- **Browser notifications** can tell you when a turn finishes, fails, needs an answer, or when the agent calls `notify`.
+- **The agent can schedule its own follow-up** with `remind` or `schedule` in Act mode.
+- **Costs stay small when nothing happens.** A script that finds nothing new costs no model tokens; failures are recorded, and after three failures in a row the job tells its thread.
+
 
 ### Plan and Act
 
@@ -274,6 +320,9 @@ A thread screen has a header, a timeline, a composer and optionally a terminal d
 - Drag the top edge to resize the dock. On a phone the dock is full screen when open.
 
 ### Schedule
+
+Scheduled scripts are how a background watcher works: poll an API cheaply inside the service, and inject a message that wakes the model only when there is something to handle.
+
 
 The global **Schedule** page lists injections across chats in **Active**, **Paused** and **Spent** groups. Open it from the sidebar footer countdown when a job exists, the narrow-screen **Schedule** tab, or `/jobs`.
 
