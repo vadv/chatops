@@ -543,6 +543,7 @@
 /* ---- tool card ---------------------------------------------------------------------- */
 
 .tool {
+  container: tool / inline-size;
   border-radius: var(--r-10);
   background: var(--bg-2);
   border: 1px solid var(--line-2);
@@ -582,7 +583,7 @@
     var(--shadow-1);
 }
 
-/* One 28px line (§8.5): the name, what it was about, and how it ended. */
+/* One compact row unless the live command would be squeezed out by its status. */
 .tool-head {
   display: flex;
   align-items: center;
@@ -599,6 +600,30 @@
 
 .tool-head:hover {
   background: var(--bg-3);
+}
+
+@container tool (max-width: 420px) {
+  .tool-head {
+    gap: var(--sp-1);
+    padding-inline: var(--sp-2);
+  }
+
+  .tool-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .tool:not(.ok, .run) > .tool-head {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    row-gap: 0;
+    padding-block: var(--sp-1);
+  }
+
+  .tool:not(.ok, .run) > .tool-head .tool-hint {
+    grid-area: 2 / 2 / 3 / -1;
+  }
 }
 
 .tool-icon {
@@ -660,6 +685,7 @@
 
 .tool-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--sp-3);
   padding: var(--sp-2) var(--sp-3) var(--sp-3);
   border-top: 1px solid var(--line-1);
@@ -776,6 +802,7 @@
    rest. The script and the output are the two blocks a call has, so both are this. */
 .fold {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--sp-1);
 }
 
@@ -819,6 +846,21 @@
   overflow: auto;
   white-space: pre;
   overflow-wrap: normal;
+}
+
+.fold-pre.writing {
+  max-height: 240px;
+  overflow: auto;
+}
+
+.fold-pre.writing::after {
+  content: '';
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: var(--acc);
 }
 
 .fold-pre.error {

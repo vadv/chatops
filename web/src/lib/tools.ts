@@ -12,6 +12,46 @@ const each =
     Array.isArray(v) ? v.map(fn) : [];
 const nums = each((x) => String(x));
 
+/** Close a streamed JSON prefix for display only. Keep partial values, never partial
+ * keys or escape sequences. The server supplies the authoritative input at part_end. */
+export function previewInput(raw: string): Record<string, unknown> {
+  const close: string[] = [];
+  let quoted: 'key' | 'value' | null = null;
+  let afterColon = false;
+  let end = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i];
+    if (quoted) {
+      const key = quoted === 'key';
+      if (c === '\\') {
+        i += raw[i + 1] === 'u' ? 5 : 1;
+        if (i >= raw.length) break;
+      } else if (c === '"') {
+        quoted = null;
+      }
+      if (key) continue;
+    } else if (c === '"') {
+      quoted = close.at(-1) === '}' && !afterColon ? 'key' : 'value';
+      if (quoted === 'key') continue;
+    } else if (c === '{' || c === '[') {
+      close.push(c === '{' ? '}' : ']');
+      afterColon = false;
+    } else if (c === '}' || c === ']') {
+      close.pop();
+    } else {
+      if (c === ':' || c === ',') afterColon = c === ':';
+      continue;
+    }
+    end = i + 1;
+  }
+  try {
+    const input = JSON.parse(raw.slice(0, end) + (quoted === 'value' ? '"' : '') + close.toReversed().join(''));
+    return input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  } catch {
+    return {};
+  }
+}
+
 /** The first line worth reading of a script: no shebang, no blank, no comment-only header. */
 function firstLine(text: string): string {
   for (const line of text.split('\n')) {

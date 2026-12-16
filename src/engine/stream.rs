@@ -192,20 +192,8 @@ impl<'a> StreamState<'a> {
             .opened_at
             .take()
             .map(|t| t.elapsed().as_millis() as u64);
-        // What was held back goes out to the page and the file now: the text is
-        // complete, nothing can straddle. Memory has had the whole of it all along.
-        if let Some(hold) = self.holds.get_mut(part) {
-            let rest = hold.flush();
-            if !rest.is_empty() {
-                let mut inner = self.h.lock();
-                emit(
-                    &mut inner,
-                    "delta",
-                    json!({ "seq": self.seq, "part": part, "text": rest }),
-                );
-                self.w.push(&rest);
-            }
-        }
+        let rest = self.holds[part].flush();
+        self.publish_delta(part, &rest);
         let mut inner = self.h.lock();
         let p = &mut inner
             .blocks
@@ -213,22 +201,28 @@ impl<'a> StreamState<'a> {
             .expect("streaming block exists")
             .parts[part];
         p.ms = ms;
-        // And the part, now whole, is masked for good.
-        p.text = self.masker.text(&p.text);
         let label = p.kind.label();
-        emit(
-            &mut inner,
-            "part_end",
-            json!({ "seq": self.seq, "part": part, "ms": ms }),
-        );
+        let mut event = json!({ "seq": self.seq, "part": part, "ms": ms });
+        if p.kind == PartKind::Tool {
+            // The UI needs the parsed call now; block_end waits for all its results.
+            event["part_data"] = p.to_api();
+        }
+        emit(&mut inner, "part_end", event);
         self.w
             .part_end(label, ms.map(|ms| json!({ "ms": ms })).as_ref());
     }
 
     fn delta(&mut self, part: usize, text: &str) {
         self.open_on_disk(part);
-        // The page and the file get what no secret can straddle; memory gets it all.
         let safe = self.holds[part].push(text);
+        self.publish_delta(part, &safe);
+    }
+
+    // A reconnect must see exactly the prefix already released by the secret filter.
+    fn publish_delta(&mut self, part: usize, safe: &str) {
+        if safe.is_empty() {
+            return;
+        }
         let mut inner = self.h.lock();
         inner
             .blocks
@@ -236,16 +230,13 @@ impl<'a> StreamState<'a> {
             .expect("streaming block exists")
             .parts[part]
             .text
-            .push_str(text);
-        if safe.is_empty() {
-            return;
-        }
+            .push_str(safe);
         emit(
             &mut inner,
             "delta",
             json!({ "seq": self.seq, "part": part, "text": safe }),
         );
-        self.w.push(&safe);
+        self.w.push(safe);
     }
 
     /// Write markers for parts that never got content, close the open one, end the block.
@@ -553,6 +544,75 @@ mod tests {
         transcript::{Block, Call, Part, PartKind},
     };
     use tokio::sync::broadcast;
+
+    #[tokio::test]
+    async fn a_live_call_has_one_masked_prefix_and_is_readable_before_execution() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = crate::engine::App::for_tests_with_key(
+            dir.path(),
+            Some(dir.path().join("secrets.key")),
+        )
+        .await;
+        let chat = app
+            .store
+            .create_chat_with("s", "default", crate::store::MODE_ACT, vec![])
+            .await
+            .unwrap();
+        app.secrets(&chat.id)
+            .await
+            .unwrap()
+            .write("demo", b"fake-test-token", None, false)
+            .await
+            .unwrap();
+        app.secrets_changed(&chat.id).await;
+        let h = app.create_thread(&chat.id, None).await.unwrap();
+        let mut events = h.subscribe();
+        let mut w = h.writer.lock().await;
+        let block = Block::assistant(1, crate::ids::now_rfc3339(), "mock");
+        w.begin(&block);
+        h.lock().blocks.push(block);
+        let mut st = super::StreamState {
+            h: &h,
+            w: &mut w,
+            masker: app.masker(&chat.id).await,
+            seq: 1,
+            holds: vec![],
+            tool_map: vec![],
+            disk_open: None,
+            opened_at: None,
+            disk_written: vec![],
+        };
+        let i = st.tool_part(0);
+        st.update_call(i, "c1", "container_exec");
+        st.delta(
+            i,
+            r#"{"name":"ubuntu","script":"echo hello; echo fake-test-"#,
+        );
+        let mut shown = String::new();
+        while let Ok(event) = events.try_recv() {
+            if event.kind == "delta" {
+                shown.push_str(event.data["text"].as_str().unwrap());
+            }
+        }
+        assert!(!shown.is_empty() && !shown.contains("fake"));
+        assert_eq!(h.snapshot().0["blocks"][0]["parts"][0]["args"], shown);
+        st.delta(i, r#"token"}"#);
+        st.seal(None);
+        let mut end = None;
+        while let Ok(event) = events.try_recv() {
+            match event.kind {
+                "delta" => shown.push_str(event.data["text"].as_str().unwrap()),
+                "part_end" => end = Some(event.data),
+                other => panic!("unexpected event: {other}"),
+            }
+        }
+        let part = &end.unwrap()["part_data"];
+        assert_eq!(part["args"], shown);
+        assert_eq!(part["id"], "c1");
+        assert_eq!(part["input"]["script"], "echo hello; echo ‹secret:demo›");
+        assert_eq!(*part, h.snapshot().0["blocks"][0]["parts"][0]);
+        assert!(h.lock().wire.is_empty());
+    }
 
     #[test]
     fn a_fingerprint_tracks_every_part_and_its_order() {

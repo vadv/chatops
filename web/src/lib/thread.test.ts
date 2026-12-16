@@ -58,18 +58,22 @@ describe('the thread stream', () => {
     expect(() => store.apply(envelope('delta', { seq: 99, part: 0, text: 'nowhere' }))).not.toThrow();
   });
 
-  it('sends a tool delta to the arguments, not to a text field', () => {
+  it('streams tool arguments and gets the parsed input and final id before the result', () => {
     const store = storeWithAssistant();
     store.apply(
       envelope('part_start', {
         seq: 2,
         part: 0,
-        part_data: { t: 'tool', id: 'call_1', name: 'container_exec', args: '', input: null, ms: null },
+        part_data: { t: 'tool', id: '', name: '', args: '', input: {}, ms: null },
       }),
     );
     store.apply(envelope('delta', { seq: 2, part: 0, text: '{"name":"ubu' }));
     store.apply(envelope('delta', { seq: 2, part: 0, text: 'ntu"}' }));
-    expect(lastBlock(store).parts[0]).toMatchObject({ t: 'tool', args: '{"name":"ubuntu"}' });
+    const args = '{"name":"ubuntu"}';
+    expect(lastBlock(store).parts[0]).toMatchObject({ t: 'tool', args, input: null });
+    const part = { t: 'tool', id: 'call_1', name: 'container_exec', args, input: { name: 'ubuntu' }, ms: 20 };
+    store.apply(envelope('part_end', { seq: 2, part: 0, ms: 20, part_data: part }));
+    expect(lastBlock(store)).toMatchObject({ complete: false, parts: [part] });
   });
 
   it('stamps the duration when a part ends, and keeps the text', () => {

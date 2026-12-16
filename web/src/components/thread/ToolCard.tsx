@@ -7,10 +7,10 @@ import { copyText } from '../../lib/clipboard';
 // The icons here are module-level components looked up by name; the linter reads that
 // lookup as a component made during render.
 // oxlint-disable react/static-components
-import { Fragment, memo, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { cx } from '../../lib/cx';
 import { codeHtml } from '../../lib/markdown';
-import { codeLang, exitOf, oneLine, subject as subjectOf, withoutExit } from '../../lib/tools';
+import { codeLang, exitOf, oneLine, previewInput, subject, withoutExit } from '../../lib/tools';
 import { plural, stopwatch } from '../../lib/format';
 import { toast } from '../../lib/toasts';
 import { openDock } from '../../lib/terminals';
@@ -26,16 +26,10 @@ const FAMILIES: Array<[RegExp, LucideIcon]> = [
 
 const toolIcon = (name: string) => FAMILIES.find(([pattern]) => pattern.test(name))?.[1] ?? Wrench;
 
-/**
- * The one line of the collapsed card. `lib/tools` reads the tool's own arguments; what is left
- * when there is no readable argument is the raw text, and that is the case §17.6 exists for —
- * a card that shows `{"` is showing the model's plumbing instead of the call.
- */
-function subject(part: ToolPart): string {
-  const fromSchema = subjectOf(part.name, part.input);
-  if (fromSchema) return oneLine(fromSchema);
-  // No readable argument. The raw text is not it: `{"queries": …}` is the model's plumbing, and
-  // §17.6 measures exactly that. A call with nothing to say shows its name and nothing more.
+function bodyField(name: string, input: Record<string, unknown> | null) {
+  if (name === 'lua') return 'code';
+  if (name.endsWith('_write')) return 'content';
+  if (codeLang(name)) return typeof input?.script === 'string' ? 'script' : 'command';
   return '';
 }
 
@@ -146,11 +140,22 @@ function Fold({ title, meta, lines, lang = '', tone }: { title: string; meta: st
  * is a table of `key  value`. The JSON is still there, behind «as it is» — it is what the model
  * sent, and someone debugging a call needs the difference between what it sent and what we read.
  */
-function Args({ name, input, raw }: { name: string; input: Record<string, unknown> | null; raw: string }) {
+const Args = memo(function Args({
+  name,
+  input,
+  raw,
+  writing,
+}: {
+  name: string;
+  input: Record<string, unknown> | null;
+  raw: string;
+  writing: boolean;
+}) {
   const [asIs, setAsIs] = useState(false);
   const lang = codeLang(name);
-  const code = lang && input ? (input[lang === 'lua' ? 'code' : 'script'] ?? input.command) : undefined;
-  const script = typeof code === 'string' ? code : '';
+  const field = bodyField(name, input);
+  const body = field && input?.[field];
+  const script = typeof body === 'string' ? body : '';
   if (asIs) {
     return (
       <div className="fold">
@@ -160,18 +165,26 @@ function Args({ name, input, raw }: { name: string; input: Record<string, unknow
             read it per tool
           </button>
         </div>
-        <pre className="fold-pre">{highlightJson(raw)}</pre>
+        <pre className="fold-pre">{highlightJson(writing || !input ? raw : JSON.stringify(input, null, 2))}</pre>
       </div>
     );
   }
   if (!input) return <pre className="fold-pre">{raw || '(empty)'}</pre>;
 
-  const skip = new Set(['_artifact', '_bytes', '_path']);
-  const fields = Object.entries(input).filter(([key]) => !key.startsWith('_') && !skip.has(key));
-  const table = fields.filter(([key]) => !(lang && key === (lang === 'lua' ? 'code' : 'script')));
+  const table = Object.entries(input).filter(([key]) => !key.startsWith('_') && !(script && key === field));
   return (
     <>
-      {script && <Fold title="input" meta={plural(script.split('\n').length, 'line')} lines={script.split('\n')} lang={lang} />}
+      {script &&
+        (writing ? (
+          <div className="fold">
+            <div className="fold-head">
+              <span className="fold-title">{lang || 'input'}</span>
+            </div>
+            <LiveText text={script} input />
+          </div>
+        ) : (
+          <Fold title="input" meta={plural(script.split('\n').length, 'line')} lines={script.split('\n')} lang={lang} />
+        ))}
       {/* The table and the switch below it are one block, not two rows of the card's 12px grid:
           «as it was sent» describes these rows, and a grid gap between them left it alone in a
           band of empty card. */}
@@ -196,17 +209,17 @@ function Args({ name, input, raw }: { name: string; input: Record<string, unknow
       )}
     </>
   );
-}
+});
 
-/** The box a running tool fills; it follows the output as it comes. */
-const LiveOutput = memo(function LiveOutput({ text }: { text: string }) {
+// Follow the newest line of a script while it is being written, just like live output.
+const LiveText = memo(function LiveText({ text, input }: { text: string; input?: boolean }) {
   const box = useRef<HTMLPreElement>(null);
   useEffect(() => {
     const el = box.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [text]);
   return (
-    <pre className="tool-pre live" ref={box}>
+    <pre className={input ? 'fold-pre writing' : 'tool-pre live'} ref={box}>
       {text}
     </pre>
   );
@@ -220,6 +233,7 @@ export function ToolCard({
   chat,
   turnRunning = false,
   waiting = false,
+  onInspect,
 }: {
   part: ToolPart;
   streaming: boolean;
@@ -230,54 +244,40 @@ export function ToolCard({
   turnRunning?: boolean;
   /** A `wait_for_user` whose question is still on the table. */
   waiting?: boolean;
+  onInspect?: () => void;
 }) {
   // A running call has a result block that is not complete yet: the engine opens that block
   // before the call runs, so it also carries the moment the call started. A call with no block at
   // all was left behind by a process that died on it, and an incomplete block with no turn in
   // play is the same. Neither is waiting; both used to spin forever.
-  const calling = streaming && turnRunning;
-  const working = !!result && !result.complete && turnRunning;
-  const live = calling || working;
-  const running = live && !calling;
+  const calling = streaming && turnRunning && !result;
+  const writing = calling && part.ms == null;
+  const running = !!result && !result.complete && turnRunning;
+  const live = calling || running;
   const interrupted = !live && (!result || !result.complete);
-  const [open, setOpen] = useState(false);
-  const shown = live && liveText ? liveText : undefined;
-  const talking = shown !== undefined;
-  // A tool that has been running for a moment and says something opens itself: the
-  // waiting should not be blind. (It opens again only if the user has not closed it.)
-  useEffect(() => {
-    if (!talking) return;
-    const timer = setTimeout(() => setOpen(true), 1200);
-    return () => clearTimeout(timer);
-  }, [talking]);
   const failed = result?.complete === true && result.ok === false;
-  const announced = useRef(false);
-  const now = useNow(100, live);
-
-  // A failed call opens itself once, so the error is not hidden behind a summary.
-  useEffect(() => {
-    if (failed && !announced.current) {
-      announced.current = true;
-      setOpen(true);
-    }
-  }, [failed]);
+  const now = useNow(100, running);
+  const elapsed = running ? Math.max(0, now - Date.parse(result.ts)) : 0;
+  const argsObj = useMemo(() => {
+    if (writing && part.args) return previewInput(part.args);
+    return part.input && typeof part.input === 'object' ? (part.input as Record<string, unknown>) : null;
+  }, [part, writing]);
+  const body = argsObj?.[bodyField(part.name, argsObj)];
+  const substantial =
+    typeof body === 'string' && !!body && (part.name === 'lua' || part.name.endsWith('_write') || body.includes('\n') || body.length > 88);
+  const [manual, setOpen] = useState<boolean>();
+  const open = manual ?? (failed || (live && (substantial || elapsed >= 1200)));
+  const shown = running && liveText ? liveText : undefined;
 
   const Icon = toolIcon(part.name);
   // A command the agent ran in a container can be taken to a shell of that container.
-  const target =
-    part.name === 'container_exec' && part.input && typeof part.input === 'object'
-      ? shellTarget(part.input as Record<string, unknown>)
-      : null;
+  const target = !calling && part.name === 'container_exec' && argsObj ? shellTarget(argsObj) : null;
   const shell = target && chat ? { chat, ...target } : null;
   const asked =
-    part.name === 'wait_for_user' && part.input && typeof part.input === 'object'
-      ? (part.input as { question?: string; choices?: { id: string; title: string }[] })
+    part.name === 'wait_for_user' && !writing && argsObj
+      ? (argsObj as { question?: string; choices?: { id: string; title: string }[] })
       : null;
-  const argsObj = part.input && typeof part.input === 'object' ? (part.input as Record<string, unknown>) : null;
-  const pretty = argsObj ? JSON.stringify(argsObj, null, 2) : null;
-  const input = calling || !pretty ? part.args : pretty;
   const state = live ? (calling ? 'streaming' : 'running') : interrupted ? 'interrupted' : failed ? 'fail' : 'ok';
-  const elapsed = live && result ? now - Date.parse(result.ts) : 0;
   // A command that exited nonzero is the one outcome the operator scans for, and the call itself
   // always succeeded — the service returns its output either way. So the code is read out of it.
   const exit = result?.complete && result.ok !== false ? exitOf(part.name, result.output) : null;
@@ -285,19 +285,25 @@ export function ToolCard({
 
   return (
     <section className={cx('tool', state)} aria-busy={live}>
-      <button type="button" className="tool-head" onClick={() => setOpen(!open)} aria-expanded={open}>
+      <button
+        type="button"
+        className="tool-head"
+        onClick={() => {
+          if (!open) onInspect?.();
+          setOpen(!open);
+        }}
+        aria-expanded={open}
+      >
         <span className="tool-icon">
           <Icon size={13} />
         </span>
         <span className="tool-name">{part.name || 'calling…'}</span>
-        <span className={cx('tool-hint', 'ellipsis', shown && 'live-hint')}>
-          {shown ? shown.trimEnd().split('\n').pop() || subject(part) : subject(part)}
-        </span>
+        <span className="tool-hint ellipsis">{oneLine(subject(part.name, argsObj))}</span>
         <span className="tool-state">
           {calling ? (
             <>
               <Spinner size={11} />
-              <span>calling</span>
+              <span>{writing ? 'generating' : 'ready'}</span>
             </>
           ) : running ? (
             <>
@@ -340,7 +346,7 @@ export function ToolCard({
               )}
             </div>
           ) : (
-            <Args name={part.name} input={argsObj} raw={input} />
+            <Args name={part.name} input={argsObj} raw={part.args} writing={writing} />
           )}
           {shell && (
             <div className="tool-actions">
@@ -359,7 +365,7 @@ export function ToolCard({
               <div className="tool-title">
                 <span>output · so far</span>
               </div>
-              <LiveOutput text={shown} />
+              <LiveText text={shown} />
             </div>
           )}
           {result &&

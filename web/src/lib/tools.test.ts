@@ -2,9 +2,30 @@
 // the model's plumbing. Every branch of the table is pinned, and the fallback is pinned to be
 // `key=value` rather than JSON.
 import { describe, expect, it } from 'vitest';
-import { oneLine, subject } from './tools';
+import { oneLine, previewInput, subject } from './tools';
 
 const NO_JSON = /\{"|":/;
+
+describe('previewInput', () => {
+  it('keeps the complete fields and the string being written, even between escapes', () => {
+    const raw = String.raw`{"name":"ubuntu","script":"echo \"hi\"\nls {x}\u0021"}`;
+    const final = JSON.parse(raw);
+    for (let i = 0; i <= raw.length; i++) {
+      const preview = previewInput(raw.slice(0, i));
+      if (i >= raw.indexOf(',')) expect(preview.name).toBe('ubuntu');
+      if (preview.script !== undefined) expect(final.script.startsWith(preview.script)).toBe(true);
+    }
+    expect(previewInput(raw.slice(0, -4))).toEqual({ name: 'ubuntu', script: 'echo "hi"\nls {x}' });
+    expect(previewInput(raw)).toEqual(final);
+  });
+
+  it('does not mistake a key or text inside a string for a field', () => {
+    expect(previewInput('{"path":"a.md","con')).toEqual({ path: 'a.md' });
+    expect(previewInput('{"queries":["one","two')).toEqual({ queries: ['one', 'two'] });
+    expect(previewInput('{"data":{"script":"echo hi')).toEqual({ data: { script: 'echo hi' } });
+    expect(previewInput('not json')).toEqual({});
+  });
+});
 
 describe('subject', () => {
   it('says which container and what it ran', () => {
