@@ -1,5 +1,17 @@
 # ChatOps
 
+**A background AI agent for operations work.**
+
+Give it a task from your desktop or phone. Close the tab — it keeps working. Open the same live thread from your phone.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/hero-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="assets/readme/hero-light.png">
+  <img src="assets/readme/hero-light.png" alt="ChatOps desktop and phone interfaces showing the same live thread: the agent is running tools, streaming reasoning and command output." width="100%">
+</picture>
+
+*The same live thread on desktop and phone. The agent keeps working when the page is closed.*
+
 ChatOps is a self-hosted AI agent harness for operational work. A harness is the layer between a language model and real work: it gives the model tools, storage, permissions, schedules and a place to report what it did. ChatOps provides that layer as one Rust service with a web interface built in and a single data directory on disk. There is no database.
 
 > **A background agent, not only a chat box.** You can still send a message and get an answer, but that is not the main point. The service can run ongoing work while you are away: on a schedule, check an HTTP API for alerts, decide whether anything changed, and wake the model only when there is something to handle. While nothing happens, the check costs no model tokens.
@@ -54,6 +66,15 @@ Waiting messages appear above the composer. You can drop one, or take it back in
 ChatOps is not only request and response. The service itself can run work continuously in the background.
 
 A **scheduled script** is Lua running inside the service, not a model turn. It can call an HTTP API, use the chat's tools, keep a small `state` between runs, and decide what to do. It wakes the model only when it calls `inject{ text = "..." }`.
+
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/background-agent-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="assets/readme/background-agent-light.png">
+  <img src="assets/readme/background-agent-light.png" alt="Diagram: a scheduled Lua script checks a monitoring API every five minutes. With no new alert it sleeps and spends zero model tokens. With a new alert it injects a message, waking a model turn with tools, memory and notifications." width="100%">
+</picture>
+
+*A scheduled script does the cheap check. The model is woken only when there is something to handle.*
 
 For example, watch a monitoring API for active alerts every five minutes:
 
@@ -120,6 +141,15 @@ A turn shows what the model is doing, not just the final answer:
 - Large tool outputs are saved as artifacts instead of being cut out of the record.
 
 Technical-only steps from a finished turn are grouped under an **Activity** row. Click it to see every step exactly as it ran. A step that contains an assistant message is never hidden.
+
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/thread-running-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="assets/readme/thread-running-light.png">
+  <img src="assets/readme/thread-running-light.png" alt="A live ChatOps thread: reasoning tails, a running container_exec card with streamed output, and the composer with model, context and cache status." width="100%">
+</picture>
+
+*Live reasoning tails, a running tool card with streamed output, and the composer status line — all in the same thread.*
 
 ### Isolation and safety
 
@@ -376,6 +406,15 @@ Renaming happens in place: double-click a thread or chat name, or use Rename fro
 ### Narrow screens
 
 Below 1100 px the sidebar becomes a drawer opened by the hamburger button. Below 700 px the header wraps and the composer stays at the bottom above the keyboard. Non-thread pages get a four-tab bottom bar: **Now**, **Chats**, **Schedule**, **More**. Panels and dialogs become sheets or full-screen layers, the resources view opens inside the sidebar drawer, and controls grow to finger-sized targets.
+
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/mobile-pair-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="assets/readme/mobile-pair-light.png">
+  <img src="assets/readme/mobile-pair-light.png" alt="Two phone screens: starting a task from the Home composer, and reading the answer in the same chat thread." width="100%">
+</picture>
+
+*Start a task from your phone and read the answer later from the same chat.*
 
 ## Appearance and layout
 
