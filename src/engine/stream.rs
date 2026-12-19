@@ -38,8 +38,8 @@ pub(super) struct StreamState<'a> {
 }
 
 /// A provider promises ids unique within one reply; a thread keeps every reply. An id that
-/// another part of this thread already holds gets a suffix, so `Manifest::call_seq` finds this
-/// call's own artifact. `(skip_block, skip_part)` is the part being named now: it may already
+/// another part of this thread already holds gets a suffix to keep results unambiguous.
+/// `(skip_block, skip_part)` is the part being named now: it may already
 /// carry the id, because a server may repeat the id on every chunk of one call.
 fn call_id_taken(inner: &Inner, id: &str, skip_block: usize, skip_part: usize) -> bool {
     inner.blocks.iter().enumerate().any(|(bi, b)| {
@@ -445,7 +445,7 @@ pub(super) async fn stream_step(
     // Finalise the block in memory before anything reads it: the wire renderer decides
     // on `stop`, which only now is set. A text-only reply is complete here and gets its
     // wire entry at once; a reply with tool calls is complete on disk but its wire
-    // entry waits for `run_tools`, when the manifest holds those calls.
+    // entry waits for `run_tools` to commit the call and its results together.
     let (calls, block, with_calls) = {
         let mut inner = h.lock();
         let b = inner.blocks.last_mut().expect("streaming block exists");
@@ -471,12 +471,7 @@ pub(super) async fn stream_step(
     };
     if !with_calls {
         let masker = app.masker(&h.chat_id).await;
-        let manifest = h.lock().artifacts.clone();
-        let wctx = crate::wire::WireCtx {
-            thread_id: &h.id,
-            artifacts: &manifest,
-        };
-        let msg = crate::wire::assistant(&block, &masker, &wctx);
+        let msg = crate::wire::assistant(&block, &masker);
         super::turn::deliver::commit(h, &[], &[(block.seq, msg)]).await?;
     }
 

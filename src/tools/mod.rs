@@ -203,6 +203,12 @@ impl Registry {
                 policy.mode
             ));
         }
+        if crate::artifacts::is_call_stub(&args) {
+            return Err(format!(
+                "`{name}` did not run: an artifact reference is not a tool call. \
+                 Retry with the actual arguments from the tool schema, without underscore-prefixed fields."
+            ));
+        }
         // Each tool answers for its own time; one that overruns is dropped where it
         // stands, and a cancelled turn drops it at its next await point.
         let limit = tool.spec.timeout.unwrap_or(TOOL_TIMEOUT);

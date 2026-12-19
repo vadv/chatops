@@ -124,14 +124,7 @@ impl App {
         let thread_id_owned = thread_id.to_string();
         let (wire, report) = crate::wire::ensure(&wire_path, &blocks, |b| match b.kind {
             Kind::User | Kind::System => Some(crate::wire::user(b, &masker)),
-            Kind::Assistant => crate::wire::assistant(
-                b,
-                &masker,
-                &crate::wire::WireCtx {
-                    thread_id: &thread_id_owned,
-                    artifacts: &artifacts,
-                },
-            ),
+            Kind::Assistant => crate::wire::assistant(b, &masker),
             Kind::Tool => Some(crate::wire::tool(
                 b,
                 &masker,
