@@ -257,6 +257,16 @@ async fn unknown_tool_and_missing_args_are_plain_errors() {
         .await
         .unwrap_err();
     assert!(err.contains("`content`"), "{err}");
+    for args in [
+        json!({"_artifact": "c9", "_preview": {"path": "x.md", "content": "x"}}),
+        json!({"_path": "x.md", "content": "x"}),
+    ] {
+        let err = r
+            .call(ctx.clone(), &act, "memory_write", args)
+            .await
+            .unwrap_err();
+        assert!(err.contains("Retry") && err.contains("schema"), "{err}");
+    }
     // In plan mode the write is refused before it runs, whatever the arguments say.
     let err = r
         .call(

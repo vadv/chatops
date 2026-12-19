@@ -1537,11 +1537,6 @@ async fn a_tail_assistant_with_open_calls_is_repaired_on_load_whatever_its_stop_
                 .unwrap();
             let h = app.create_thread(&chat.id, None).await.unwrap();
             let masker = app.masker(&chat.id).await;
-            let manifest = crate::artifacts::Manifest::fresh();
-            let ctx = crate::wire::WireCtx {
-                thread_id: &chat.id,
-                artifacts: &manifest,
-            };
 
             let ask = Block::user(1, ids::now_rfc3339(), "deploy it");
             deliver::commit(
@@ -1575,7 +1570,7 @@ async fn a_tail_assistant_with_open_calls_is_repaired_on_load_whatever_its_stop_
                 w.end(Some(&json!({ "stop": reason })));
                 w.sync().await.unwrap();
             }
-            let entry = crate::wire::assistant(&reply, &masker, &ctx);
+            let entry = crate::wire::assistant(&reply, &masker);
             deliver::commit(&h, &[], &[(2, entry)]).await.unwrap();
             h.persist(&app.store).await;
             h.id.clone()

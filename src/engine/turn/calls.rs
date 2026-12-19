@@ -190,8 +190,7 @@ pub async fn run_tools(
         finished.push(block);
     }
 
-    // The manifest is final for every tool of this step, so the assistant's arguments
-    // envelope is available now. Assistant entry first, then each tool, one commit.
+    // Finalise result metadata before committing the assistant and its tools together.
     {
         let mut inner = h.lock();
         for (seq, item) in &new_items {
@@ -215,7 +214,7 @@ pub async fn run_tools(
     };
     let mut wire: Vec<(u64, Option<Msg>)> = Vec::with_capacity(finished.len() + 1);
     if let Some(a) = &assistant {
-        wire.push((a.seq, crate::wire::assistant(a, &masker, &wctx)));
+        wire.push((a.seq, crate::wire::assistant(a, &masker)));
     }
     let mut transcript_blocks: Vec<Block> = Vec::with_capacity(finished.len());
     for b in &finished {
@@ -282,10 +281,7 @@ pub async fn finish_abandoned(
         artifacts: &manifest,
     };
     let mut wire: Vec<(u64, Option<Msg>)> = Vec::with_capacity(blocks.len() + 1);
-    wire.push((
-        assistant.seq,
-        crate::wire::assistant(&assistant, &masker, &wctx),
-    ));
+    wire.push((assistant.seq, crate::wire::assistant(&assistant, &masker)));
     let masked: Vec<Block> = blocks.iter().map(|b| masker.block(b)).collect();
     for b in &masked {
         wire.push((b.seq, Some(crate::wire::tool(b, &masker, &wctx))));

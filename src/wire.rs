@@ -10,9 +10,8 @@ use crate::{
     transcript::Block,
 };
 
-/// Bumped together with `artifacts::PROJECTION_VERSION` whenever the rendering of any
-/// kind changes. A bump migrates every thread's wire log once, explicitly.
-pub const WIRE_VERSION: u32 = 1;
+/// V2 restores masked arguments from the transcript. Result artifacts still use v1.
+pub const WIRE_VERSION: u32 = 2;
 
 /// Largest tool result kept inline when no manifest entry exists (legacy blocks only).
 const MAX_TOOL_RESULT: usize = 12_000;
@@ -64,7 +63,7 @@ pub fn user(block: &Block, masker: &Masker) -> Msg {
 
 /// An assistant block. `None` for a reply that failed before it produced anything the
 /// model needs; that block has no wire entry and the gap is legal.
-pub fn assistant(block: &Block, masker: &Masker, ctx: &WireCtx) -> Option<Msg> {
+pub fn assistant(block: &Block, masker: &Masker) -> Option<Msg> {
     if block.failed() && block.tool_calls().is_empty() {
         return None;
     }
@@ -73,24 +72,11 @@ pub fn assistant(block: &Block, masker: &Masker, ctx: &WireCtx) -> Option<Msg> {
     let tool_calls = masked
         .tool_calls()
         .into_iter()
-        .map(|(call, args)| {
-            // The envelope when the manifest has this call. The manifest is in its final
-            // state for this assistant by the time it is rendered: tools have run, or
-            // placeholders were written for them.
-            let args = ctx
-                .artifacts
-                .call_seq(&call.id)
-                .and_then(|seq| ctx.artifacts.lookup(seq).map(|item| (seq, item)))
-                .map(|(seq, item)| {
-                    let cleaned = clean_args(&args);
-                    render_call_dispatch(item, seq, ctx.thread_id, &cleaned)
-                })
-                .unwrap_or_else(|| clean_args(&args));
-            ToolCall {
-                id: call.id,
-                name: call.name,
-                args,
-            }
+        // Models imitate previous calls, so never substitute an artifact for arguments.
+        .map(|(call, args)| ToolCall {
+            id: call.id,
+            name: call.name,
+            args: clean_args(&args),
         })
         .collect();
     Some(Msg::Assistant {
@@ -114,28 +100,6 @@ pub fn tool(block: &Block, masker: &Masker, ctx: &WireCtx) -> Msg {
         .map(|item| render_result_dispatch(item, block.seq, ctx.thread_id, &masked))
         .unwrap_or_else(|| legacy_project(&masked, block.seq, MAX_TOOL_RESULT));
     Msg::Tool { call_id, content }
-}
-
-// The projection version is matched exhaustively: a manifest item written by a future
-// version cannot be rendered by this code silently. Both dispatchers exist so that the
-// compiler, not a comment, ties `PROJECTION_VERSION` to this module.
-fn render_call_dispatch(item: &artifacts::Item, seq: u64, thread: &str, args: &str) -> String {
-    match item.pver {
-        1 => artifacts::render_call(item, seq, thread, args),
-        other => {
-            // A manifest written by another build — a newer deploy, or a rollback to an older
-            // A manifest from another build. Panicking here would leave the thread unopenable on
-            // the load path, so the call renders as its raw arguments — what threads looked like
-            // before projections existed.
-            tracing::error!(
-                seq,
-                thread,
-                pver = other,
-                "manifest item has no renderer in wire v{WIRE_VERSION}; rendering its call raw"
-            );
-            args.to_string()
-        }
-    }
 }
 
 fn render_result_dispatch(item: &artifacts::Item, seq: u64, thread: &str, content: &str) -> String {
@@ -245,7 +209,7 @@ mod tests {
         }
     }
 
-    // Golden v1 — byte-exact. Do not update without bumping WIRE_VERSION.
+    // Golden v2 — byte-exact. Do not update without bumping WIRE_VERSION.
 
     #[test]
     fn golden_user() {
@@ -289,12 +253,7 @@ mod tests {
 
     #[test]
     fn golden_assistant_text_only() {
-        let m = assistant(
-            &asst(3, "done", &[], "let me think"),
-            &masker(),
-            &ctx_in(&Manifest::fresh()),
-        )
-        .unwrap();
+        let m = assistant(&asst(3, "done", &[], "let me think"), &masker()).unwrap();
         assert_eq!(
             serde_json::to_string(&m.to_json()).unwrap(),
             r#"{"role":"assistant","content":"done","reasoning_content":"let me think"}"#
@@ -305,43 +264,33 @@ mod tests {
     fn failed_assistant_without_calls_has_no_entry() {
         let mut b = asst(4, "", &[], "");
         b.attrs.insert("stop".into(), json!("error"));
-        assert!(assistant(&b, &masker(), &ctx_in(&Manifest::fresh())).is_none());
+        assert!(assistant(&b, &masker()).is_none());
     }
 
     #[test]
     fn failed_assistant_with_calls_has_an_entry() {
         let mut b = asst(5, "", &[("c1", "{}")], "");
         b.attrs.insert("stop".into(), json!("error"));
-        assert!(assistant(&b, &masker(), &ctx_in(&Manifest::fresh())).is_some());
+        assert!(assistant(&b, &masker()).is_some());
     }
 
     #[test]
-    fn assistant_args_use_envelope_when_manifest_has_the_call() {
-        let mut manifest = Manifest::fresh();
-        manifest.items.insert(
-            7,
-            artifacts::make_item(
-                "container_exec",
-                "c1",
-                true,
-                5,
-                &format!("{{\"script\":\"{}\"}}", "x".repeat(600)),
-                "ok",
-            ),
-        );
-        let b = asst(6, "", &[("c1", "{\"script\":\"xxx…\"}")], "");
-        let m = assistant(&b, &masker(), &ctx_in(&manifest)).unwrap();
-        let Msg::Assistant { tool_calls, .. } = m else {
-            panic!()
-        };
-        let v: serde_json::Value = serde_json::from_str(&tool_calls[0].args).unwrap();
-        assert_eq!(v["_artifact"], "c7");
+    fn large_arguments_stay_complete_and_masked() {
+        let masker = Masker::new(&[secret("db_password", b"s3cr3t")]);
+        let args = serde_json::json!({"script": "x".repeat(20_000) + " s3cr3t"}).to_string();
+        let b = asst(6, "", &[("c1", &args)], "");
+        let msg = assistant(&b, &masker).unwrap().to_json();
+        let sent = msg["tool_calls"][0]["function"]["arguments"]
+            .as_str()
+            .unwrap();
+        assert_eq!(sent, masker.text(&args));
+        assert!(!sent.contains("s3cr3t"));
     }
 
     #[test]
-    fn assistant_args_stay_raw_when_manifest_lacks_the_call() {
+    fn small_arguments_stay_raw() {
         let b = asst(6, "", &[("c1", "{\"path\":\"x\"}")], "");
-        let m = assistant(&b, &masker(), &ctx_in(&Manifest::fresh())).unwrap();
+        let m = assistant(&b, &masker()).unwrap();
         let Msg::Assistant { tool_calls, .. } = m else {
             panic!()
         };
@@ -411,7 +360,7 @@ mod tests {
             call: None,
             ms: None,
         });
-        let m = assistant(&b, &masker, &ctx_in(&Manifest::fresh())).unwrap();
+        let m = assistant(&b, &masker).unwrap();
         let v = m.to_json();
         assert!(!v.to_string().contains("s3cr3t"), "{}", v);
         let t = tool(
@@ -575,23 +524,21 @@ pub fn trailing_gap(blocks: &[Block]) -> Option<(usize, Vec<String>)> {
     (!missing.is_empty()).then_some((at, missing))
 }
 
-/// Whether the log already answers `u`: the assistant's entry is in the file, and every call it
-/// asked for has a tool result among the entries right after it. Then nothing has to be written
-/// for the lost results, and what the model was sent stays byte-identical.
-fn log_answers(log: &[Line], u: &Unpaired) -> bool {
-    let Some(i) = log.iter().position(|l| l.seq == u.assistant_seq) else {
-        return false;
-    };
+/// A crash can leave the wire log as the only copy of some tool results.
+fn log_answers(log: &[Line], u: &Unpaired) -> Option<Vec<(u64, Msg)>> {
+    let i = log.iter().position(|l| l.seq == u.assistant_seq)?;
     let mut wanted: Vec<&str> = u.call_ids.iter().map(String::as_str).collect();
+    let mut answers = Vec::new();
     for l in &log[i + 1..] {
-        let Some(Msg::Tool { call_id, .. }) = parse_msg(&l.msg) else {
-            return wanted.is_empty();
+        let Some(Msg::Tool { call_id, content }) = parse_msg(&l.msg) else {
+            break;
         };
         if let Some(p) = wanted.iter().position(|w| *w == call_id) {
             wanted.remove(p);
+            answers.push((l.seq, Msg::Tool { call_id, content }));
         }
     }
-    wanted.is_empty()
+    wanted.is_empty().then_some(answers)
 }
 /// Bring the wire file in line with the transcript. Two things, in order:
 ///
@@ -629,18 +576,18 @@ where
     // An assistant whose calls have no result makes the provider reject the prompt. The log may
     // still answer them from before the crash — then the file is left byte-identical, reported only.
     // Every gap is checked: one answered gap says nothing about another.
+    let mut recovered = BTreeMap::new();
     for u in find_unpaired(blocks) {
-        if !log_answers(&existing, &u) {
-            return Err(EnsureError::Unpaired {
-                assistant_seq: u.assistant_seq,
-                call_ids: u.call_ids.clone(),
-            });
-        }
+        let answers = log_answers(&existing, &u).ok_or_else(|| EnsureError::Unpaired {
+            assistant_seq: u.assistant_seq,
+            call_ids: u.call_ids.clone(),
+        })?;
+        recovered.insert(u.assistant_seq, answers);
         tracing::error!(
             file = %path.display(),
             block = u.assistant_seq,
             calls = %u.call_ids.join(","),
-            "wire log: an assistant's tool calls have no result in the transcript; the log already answers them and is left exactly as it is"
+            "wire log: keeping tool results missing from the transcript"
         );
     }
 
@@ -685,25 +632,25 @@ where
     if versioned || mid_log_hole {
         // The one whole-file rewrite. Every block is rendered in block order with fresh `w`s.
         let old = existing.first().map(|l| l.v).unwrap_or(0);
-        // Every block is emitted in block order, so the entries stay sorted by seq.
         let mut text = String::new();
         let mut entries = Vec::new();
-        let mut w = 0u64;
-        let emit = |b: &Block, w: &mut u64, text: &mut String, entries: &mut Vec<WireEntry>| {
-            if let Some(m) = rendered.get(&b.seq) {
-                *w += 1;
-                let line = serde_json::json!({ "w": *w, "seq": b.seq, "v": WIRE_VERSION, "msg": m.to_json() });
-                text.push_str(&line.to_string());
-                text.push('\n');
-                entries.push(WireEntry {
-                    w: *w,
-                    seq: b.seq,
-                    msg: m.clone(),
-                });
-            }
+        let mut emit = |seq: u64, msg: Msg| {
+            let w = entries.len() as u64 + 1;
+            let line =
+                serde_json::json!({ "w": w, "seq": seq, "v": WIRE_VERSION, "msg": msg.to_json() });
+            text.push_str(&line.to_string());
+            text.push('\n');
+            entries.push(WireEntry { w, seq, msg });
         };
         for b in blocks {
-            emit(b, &mut w, &mut text, &mut entries);
+            if let Some(msg) = rendered.remove(&b.seq) {
+                emit(b.seq, msg);
+            }
+            if let Some(answers) = recovered.remove(&b.seq) {
+                for (seq, msg) in answers {
+                    emit(seq, msg);
+                }
+            }
         }
         let tmp = path.with_extension("jsonl.tmp");
         crate::store::atomic_write(&tmp, text.as_bytes())
@@ -910,9 +857,49 @@ mod ensure_tests {
     }
 
     #[tokio::test]
+    async fn v1_migration_restores_args_and_keeps_wire_only_results() {
+        let (_d, path) = tmp().await;
+        let stub = json!({"_artifact": "c2", "_preview": {"script": "never run"}}).to_string();
+        let args = json!({"script": "x".repeat(900)}).to_string();
+        // Both calls looked identical in v1. Only the second actually copied a stub.
+        let blocks = [assistant(1, &[("a", &args), ("b", &stub)]), user(4)];
+        let old_call = |id| json!({"id": id, "function": {"name": "t", "arguments": stub}});
+        let old = [
+            json!({"role":"assistant", "content":"", "tool_calls":[old_call("a"), old_call("b")]}),
+            json!({"role":"tool", "tool_call_id":"a", "content":"ok"}),
+            json!({"role":"tool", "tool_call_id":"b", "content":"missing script"}),
+        ];
+        let mut log = String::new();
+        for (i, msg) in old.iter().enumerate() {
+            log.push_str(&json!({"w":i+1,"seq":i+1,"v":1,"msg":msg}).to_string());
+            log.push('\n');
+        }
+        std::fs::write(&path, log).unwrap();
+
+        let render = |b: &Block| match b.kind {
+            Kind::Assistant => super::assistant(b, &Masker::default()),
+            _ => Some(super::user(b, &Masker::default())),
+        };
+        let (entries, report) = ensure(&path, &blocks, render).await.unwrap();
+        assert_eq!(report.migrated, Some((1, WIRE_VERSION)));
+        let calls = &entries[0].msg.to_json()["tool_calls"];
+        assert_eq!(calls[0]["function"]["arguments"], args);
+        assert_eq!(calls[1]["function"]["arguments"], "{}");
+        assert_eq!(entries[1].msg.to_json(), old[1]);
+        assert_eq!(entries[2].msg.to_json(), old[2]);
+        let migrated = std::fs::read_to_string(&path).unwrap();
+        assert!(!migrated.contains("_artifact"));
+        let (_, report) = ensure(&path, &blocks, render).await.unwrap();
+        assert_eq!(report.migrated, None);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), migrated);
+    }
+
+    #[tokio::test]
     async fn partial_tail_is_truncated_and_the_prefix_keeps_its_w() {
         let (_d, p) = tmp().await;
-        std::fs::write(&p, "{\"w\":1,\"seq\":1,\"v\":1,\"msg\":{\"role\":\"user\",\"content\":\"a\"}}\n{\"w\":2,\"seq\":2").unwrap();
+        let first_line =
+            json!({"w":1,"seq":1,"v":WIRE_VERSION,"msg":{"role":"user","content":"a"}});
+        std::fs::write(&p, format!("{first_line}\n{{\"w\":2,\"seq\":2")).unwrap();
         let blocks = vec![user(1), user(2), user(3)];
         let (entries, report) = ensure(&p, &blocks, render).await.unwrap();
         assert!(report.dropped_partial);
@@ -922,16 +909,16 @@ mod ensure_tests {
         // Line 1 is untouched: same bytes as written, `w` still 1.
         let text = std::fs::read_to_string(&p).unwrap();
         let first = text.lines().next().unwrap();
-        assert_eq!(
-            first,
-            "{\"w\":1,\"seq\":1,\"v\":1,\"msg\":{\"role\":\"user\",\"content\":\"a\"}}"
-        );
+        assert_eq!(first, first_line.to_string());
     }
 
     #[tokio::test]
     async fn an_orphan_line_is_left_alone() {
         let (_d, p) = tmp().await;
-        std::fs::write(&p, "{\"w\":1,\"seq\":1,\"v\":1,\"msg\":{\"role\":\"user\",\"content\":\"a\"}}\n{\"w\":2,\"seq\":2,\"v\":1,\"msg\":{\"role\":\"user\",\"content\":\"gone\"}}\n").unwrap();
+        let lines = [user(1), user(2)].map(|b| {
+            json!({"w": b.seq, "seq": b.seq, "v": WIRE_VERSION, "msg": render(&b).unwrap().to_json()}).to_string()
+        });
+        std::fs::write(&p, lines.join("\n") + "\n").unwrap();
         // The transcript no longer has block 2 (the chat deleted it).
         let blocks = vec![user(1), user(3)];
         let (entries, report) = ensure(&p, &blocks, render).await.unwrap();
@@ -1223,11 +1210,6 @@ mod ensure_tests {
             },
             pver: 99,
         };
-        let call = render_call_dispatch(&item, 7, "t1", "{\"cmd\":\"ls\"}");
-        assert_eq!(
-            call, "{\"cmd\":\"ls\"}",
-            "the raw arguments, as before projections"
-        );
         let result = render_result_dispatch(&item, 7, "t1", "plain output");
         assert!(result.contains("plain output"), "{result}");
         item.pver = 1;
@@ -1288,14 +1270,7 @@ mod prod_transcript_check {
         let tid = "T";
         let (entries, report) = ensure(&wire, &blocks, |b| match b.kind {
             Kind::User | Kind::System => Some(user(b, &Masker::default())),
-            Kind::Assistant => assistant(
-                b,
-                &Masker::default(),
-                &WireCtx {
-                    thread_id: tid,
-                    artifacts: &manifest,
-                },
-            ),
+            Kind::Assistant => assistant(b, &Masker::default()),
             Kind::Tool => Some(tool(
                 b,
                 &Masker::default(),

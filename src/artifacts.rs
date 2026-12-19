@@ -9,11 +9,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Projection formatter version. Changing the output of [`render_result`] or
-/// [`render_call`] requires bumping this and an explicit migration decision.
+/// Version of the artifact manifest and result formatter. A bump rebuilds artifact files.
 pub const PROJECTION_VERSION: u32 = 1;
 
-/// Content up to this many bytes stays inline in the model prompt.
+/// Results up to this many bytes stay inline in the model prompt.
 pub const INLINE_LIMIT: usize = 512;
 
 /// Retrieval tool results stay inline up to this cap so the model gets real data back.
@@ -106,14 +105,6 @@ impl Manifest {
         crate::store::atomic_write(path, text.as_bytes()).await
     }
 
-    /// Reverse index: call_id → tool-block seq.
-    pub fn call_seq(&self, call_id: &str) -> Option<u64> {
-        self.items
-            .iter()
-            .find(|(_, item)| item.call_id == call_id)
-            .map(|(seq, _)| *seq)
-    }
-
     pub fn lookup(&self, seq: u64) -> Option<&Item> {
         self.items.get(&seq)
     }
@@ -185,22 +176,11 @@ pub fn render_result(item: &Item, seq: u64, thread: &str, content: &str) -> Stri
     }
 }
 
-/// Render the assistant tool-call arguments projection for the model prompt.
-///
-/// `cleaned_args` is `llm::clean_args` for inline calls, and is ignored for a stubbed one.
-pub fn render_call(item: &Item, seq: u64, thread: &str, cleaned_args: &str) -> String {
-    if item.call.inline {
-        cleaned_args.to_string()
-    } else {
-        let path = call_path(thread, seq);
-        serde_json::json!({
-            "_artifact": format!("c{seq}"),
-            "_path": path,
-            "_bytes": item.call.bytes,
-            "_preview": item.call.preview,
-        })
-        .to_string()
-    }
+/// V1 call previews are not executable arguments, even when a model copies only one field.
+pub fn is_call_stub(args: &serde_json::Value) -> bool {
+    ["_artifact", "_path", "_bytes", "_preview"]
+        .iter()
+        .any(|key| args.get(*key).is_some())
 }
 
 // ---------------------------------------------------------------------------
@@ -438,14 +418,6 @@ mod tests {
     }
 
     #[test]
-    fn lookup_by_call_id() {
-        let mut m = Manifest::fresh();
-        m.items.insert(124, sample_item("web_search", 100, 5000));
-        m.items.insert(125, sample_item("web_read", 100, 300));
-        assert_eq!(m.call_seq("tool_abc"), Some(124)); // first match wins
-    }
-
-    #[test]
     fn small_result_stays_inline() {
         let item = sample_item("workspace_write", 100, 200);
         let out = render_result(&item, 127, "T1", "memory/plan.md written");
@@ -469,23 +441,6 @@ mod tests {
         item.result.ok = false;
         let out = render_result(&item, 50, "T1", "boom");
         assert!(out.contains("error"));
-    }
-
-    #[test]
-    fn small_args_stay_inline() {
-        let item = sample_item("workspace_write", 200, 100);
-        let out = render_call(&item, 127, "T1", "{\"path\":\"x\"}");
-        assert_eq!(out, "{\"path\":\"x\"}");
-    }
-
-    #[test]
-    fn large_args_become_envelope() {
-        let item = sample_item("container_exec", 18_240, 100);
-        let out = render_call(&item, 124, "T1", "ignored");
-        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(v["_artifact"], "c124");
-        assert_eq!(v["_path"], "/chat/artifacts/T1/calls/00000124.json");
-        assert_eq!(v["_bytes"], 18_240);
     }
 
     #[test]
@@ -550,12 +505,6 @@ mod tests {
              /chat/artifacts/T1/results/00000124.log\n\
              Use artifact_read(\"r124\") or artifact_grep(...)."
         );
-
-        let call_out = render_call(&item, 124, "T1", "ignored");
-        let v: serde_json::Value = serde_json::from_str(&call_out).unwrap();
-        assert_eq!(v["_artifact"], "c124");
-        assert_eq!(v["_bytes"], 18_240);
-        assert_eq!(v["_preview"], "set -e\npython analyze.py");
 
         let small = Item {
             tool: "workspace_write".into(),

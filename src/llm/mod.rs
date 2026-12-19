@@ -100,6 +100,8 @@ pub fn clean_args(raw: &str) -> String {
         return "{}".into();
     }
     match serde_json::from_str::<Value>(t) {
+        // Discard copied v1 stubs in history, not the call ID or its paired error.
+        Ok(args) if crate::artifacts::is_call_stub(&args) => "{}".into(),
         Ok(Value::Object(_)) => t.to_string(),
         _ => json!({ "_raw": t }).to_string(),
     }

@@ -234,10 +234,9 @@ async fn turn_steps(app: &Arc<App>, h: &Arc<ThreadHandle>, cancel: &Cancellation
             .calls
             .iter()
             .find(|call| call.name == "wait_for_user")
-            .and_then(|call| {
-                let args = transcript::parse_args(&call.args);
-                tools::wait_question(&args).ok()
-            });
+            .map(|call| transcript::parse_args(&call.args))
+            .filter(|args| !crate::artifacts::is_call_stub(args))
+            .and_then(|args| tools::wait_question(&args).ok());
         if let Err(e) = run_tools(app, h, step.calls, cancel).await {
             notice(
                 app,

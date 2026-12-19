@@ -52,6 +52,7 @@ pub async fn system_prompt(
     let code = crate::sandbox::prompt_section();
     let artifacts = "\
 ## Tool artifacts\n\
+Call tools with their actual arguments as defined by the schema, never with an artifact preview.\n\
 Long tool results are stored as files outside the conversation. A result shown as a stub\n\
 (`[r123 · tool · ok · 45.2 kB]`) means the full output is available via `artifact_read`.\n\
 Use `artifact_read(\"r123\")` to read it, or `artifact_grep` to search across all artifacts.\n\

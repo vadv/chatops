@@ -538,7 +538,7 @@ return hits
 
 ### Tool output and artifacts
 
-Every tool call and result is saved as a file under the chat's `artifacts/<thread>/` directory and indexed in the thread's `artifacts.json`. The model prompt gets an inline preview up to 512 bytes (16 KiB for retrieval tools such as `artifact_read`, `artifact_grep`, `thread_read` and `thread_search`). Larger results appear as a stub with an artifact id that the model can inspect with `artifact_read` or search with `artifact_grep`. The UI shows a preview and lets you expand the rest. Artifacts stay available for later threads in the same chat when a tool names them explicitly.
+Every tool call and result is saved as a file under the chat's `artifacts/<thread>/` directory and indexed in the thread's `artifacts.json`. The model sees the full arguments with secrets masked. Results stay inline up to 512 bytes (16 KiB for retrieval tools such as `artifact_read`, `artifact_grep`, `thread_read` and `thread_search`). Larger results appear as a stub with an artifact id that the model can inspect with `artifact_read` or search with `artifact_grep`. The UI shows a preview and lets you expand the rest. Artifacts stay available for later threads in the same chat when a tool names them explicitly.
 
 Tool output kept in the transcript is capped at 200,000 bytes. A tool call that does not finish within its timeout is dropped with an error.
 
