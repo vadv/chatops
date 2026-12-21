@@ -111,7 +111,8 @@ Other parts of the background mode:
 - **You do not need the page open.** Turns run on the server and keep going after you close the browser.
 - **Browser notifications** can tell you when a turn finishes, fails, needs an answer, or when the agent calls `notify`.
 - **The agent can schedule its own follow-up** with `remind` or `schedule` in Act mode.
-- **Costs stay small when nothing happens.** A script that finds nothing new costs no model tokens; failures are recorded, and after three failures in a row the job tells its thread.
+- **Costs stay small when nothing happens.** A script that finds nothing new costs no model tokens; failures are recorded, and after three failures in a row the job notifies its legacy owner thread or opens a fresh one when it targets new threads.
+- **Each incident can get its own thread.** A job set to *New thread per injection* opens a fresh, isolated conversation per alert in the same chat instead of growing one long thread, and never writes to the job's own thread; `inject{ title = "..." }` names it, or it takes the message's first line. After three days without activity such a thread — files and all — moves to the trash, which is only ever emptied by hand.
 
 
 ### Plan and Act
@@ -361,11 +362,12 @@ An injection is either a message sent into a thread on a schedule, or a Lua scri
 - **Name** and either a message or a Lua script.
 - **Schedule**: cron (`0 6 * * *`), a short form like `every 30m`, or `once <RFC 3339 time>`. Times are UTC. Runs cannot be more often than once a minute.
 - **If the thread is busy**: **Skip this run** or **Queue it**; scripts default to queue.
+- **Where the run lands**: **Existing thread** preserves the selected target; **New thread per injection** creates an isolated, automatically titled conversation in the same chat for every inject.
 - Script runs support **Dry run**, which runs the script now and reports what it would have injected without scheduling anything.
 
 A card shows the next run, last status, run count and last output. From a card you can edit, pause or resume, run now, or delete it. A dead or closed target thread makes a message injection fail instead of waking anything.
 
-A chat can have at most 50 injections. Up to 10 `inject` calls are allowed in one script run; output and state carried between runs are bounded. After three failed runs in a row the injection tells its thread. One run at a time; a restart does not replay missed runs.
+A chat can have at most 50 injections. Up to 10 `inject` calls are allowed in one script run; output and state carried between runs are bounded. After three failed runs in a row the injection notifies its legacy owner thread or opens a fresh one in `new_thread` mode. One run at a time; a restart does not replay missed runs.
 
 A message injected into a thread appears in its timeline with an **injection** tag and the job's name; clicking the name opens the job.
 
@@ -551,9 +553,9 @@ Scheduled injections run inside the service, independent of the browser. They ar
   - `tools.<name>{ ... }` for the chat's allowed tools (policy checked on every call);
   - `http.request` / `http.json` for APIs (default timeout 20 s, max 4 MiB response, GET/HEAD only in plan mode);
   - `state` table persisted between runs (up to 64 KiB, saved only after a successful run);
-  - `inject{ thread, text }` to put a message into a thread (this thread by default, up to 10 injections per run);
+  - `inject{ thread, chat, title, text }` to put a message into an explicitly named existing thread, or into a fresh titled thread per call when the job targets new threads; `title` is optional (up to 10 injections per run);
   - ordinary Lua helpers and `time.now()`.
-- A script costs no model tokens until it injects a message. One run at a time; a restart skips a run rather than replaying it. After three failed runs in a row the job tells its thread.
+- A script costs no model tokens until it injects a message. One run at a time; a restart skips a run rather than replaying it. After three failed runs in a row the job notifies its legacy owner thread or opens a fresh one in `new_thread` mode.
 - Script failures keep the previous `state`; `last_output` shows what was printed or returned (up to 4 KiB).
 
 ## Data on disk

@@ -102,11 +102,10 @@ pub async fn commit(
             }
             // A wire entry for a block that was sealed earlier (an assistant whose entry
             // waits for its tool results) closes that block now: its `block_end` is the
-            // moment its results are on disk.
-            for (seq, msg) in wire {
-                if msg.is_none() {
-                    continue;
-                }
+            // moment its results are on disk. A sealed block whose entry is `None` — a
+            // stopped or failed reply that produced nothing — closes here too: the wire
+            // gap is legal, but a step left open on screen is not.
+            for (seq, _) in wire {
                 if !new_blocks.iter().any(|b| b.seq == *seq)
                     && let Some(api) = inner
                         .blocks
@@ -145,7 +144,9 @@ pub async fn notice(app: &App, h: &ThreadHandle, code: &str, text: &str) -> Resu
 pub fn phase(app: &App, h: &ThreadHandle, phase: &str) {
     {
         let mut inner = h.lock();
-        inner.phase = Some(phase.to_string());
+        // `idle` is the absence of a phase, not a phase of its own: the field is emptied so no
+        // reader has to decide whether `Some("idle")` means busy or free.
+        inner.phase = (phase != "idle").then(|| phase.to_string());
         emit(&mut inner, "phase", json!({ "phase": phase }));
     }
     app.bus

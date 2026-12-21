@@ -9,6 +9,7 @@ import { Injections, openInjections, openNewInjection } from './Injections';
 const job: Job = {
   id: 'j1',
   thread: 't1',
+  target: 'thread',
   chat: 'c1',
   name: 'check-in',
   schedule: 'every 1d',

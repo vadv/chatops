@@ -245,7 +245,7 @@ pub fn install(
     Ok(())
 }
 
-/// `inject{ chat = …, thread = …, text = … }`: the way a job's script wakes a thread.
+/// `inject{ chat = …, thread = …, text = …, title = … }`: the way a job's script wakes a thread.
 pub fn install_inject(
     lua: &Lua,
     run: &Rc<Run>,
@@ -269,7 +269,7 @@ pub fn install_inject(
         let value = to_json_strict(&args, &null, 0).map_err(mlua::Error::RuntimeError)?;
         let args: InjectArgs = serde_json::from_value(value).map_err(|e| {
             mlua::Error::RuntimeError(format!(
-                "inject{{ text = …, thread = …, chat = … }} takes those, as strings: {e}"
+                "inject{{ text = …, thread = …, chat = …, title = … }} takes those, as strings: {e}"
             ))
         })?;
         if args.text.trim().is_empty() {

@@ -1,0 +1,490 @@
+/* The header instruments, the context ring, the question and the status line. */
+
+/* ---- header instruments ------------------------------------------------------------- */
+
+.status,
+.digest-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  height: 18px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--pill);
+  background: var(--violet-soft);
+  color: var(--violet);
+  font-size: var(--fs-1);
+  white-space: nowrap;
+}
+
+.status.waiting {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+/* The stopwatch and the rate tick ten times a second; their slots are sized for the widest
+   value, so the pill keeps still instead of nudging its neighbours with every change. */
+.status-time,
+.status-rate {
+  min-width: 7ch;
+  text-align: right;
+}
+
+.status-rate {
+  min-width: 9ch;
+}
+
+@media (max-width: 700px) {
+  .status-rate {
+    display: none;
+  }
+}
+
+.digest-chip:hover {
+  box-shadow: inset 0 0 0 1px var(--violet-line);
+}
+
+.digest-note {
+  margin: 0 0 var(--sp-3);
+  color: var(--fg-2);
+  font-size: var(--fs-3);
+  line-height: 1.55;
+}
+
+.digest-text {
+  padding: var(--sp-3) var(--sp-4);
+  border-radius: var(--r-10);
+  border: 1px solid var(--line-2);
+  background: var(--bg-1);
+  color: var(--fg-1);
+  font-size: var(--fs-3);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* ---- the one setup button under the composer: a ring for the context, and — opened —
+      the numbers, the agent and the model ------------------------------------------------- */
+
+.setup-pop {
+  width: 320px;
+  padding: var(--sp-3);
+}
+
+.ctx-ring {
+  display: block;
+  flex: none;
+}
+
+.ctx-ring-track {
+  stroke: var(--line-3);
+  stroke-width: 3;
+}
+
+.ctx-ring-fill {
+  stroke: var(--acc);
+  stroke-width: 3;
+  transition:
+    stroke-dasharray var(--t-2) var(--ease),
+    stroke var(--t-2) var(--ease);
+}
+
+.ctx-ring[data-level='high'] .ctx-ring-fill {
+  stroke: var(--amber);
+}
+
+.ctx-ring[data-level='full'] .ctx-ring-fill {
+  stroke: var(--red);
+}
+
+.ctx-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: var(--fs-2);
+  font-weight: 600;
+  color: var(--fg-1);
+}
+
+.ctx-head .num {
+  font-weight: 500;
+  color: var(--fg-2);
+}
+
+.ctx-bar {
+  height: 4px;
+  margin: var(--sp-1) 0 var(--sp-3);
+  border-radius: 2px;
+  background: var(--bg-5);
+  overflow: hidden;
+}
+
+.ctx-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--acc);
+}
+
+.ctx-parts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--sp-2);
+}
+
+.ctx-parts li {
+  display: grid;
+  grid-template-columns: 116px minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-2);
+  color: var(--fg-2);
+}
+
+.ctx-part-bar {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--bg-5);
+  overflow: hidden;
+}
+
+.ctx-part-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--fg-4);
+}
+
+.ctx-part-value {
+  text-align: right;
+}
+
+.ctx-part-note {
+  grid-column: 1 / -1;
+  margin-top: -4px;
+  font-size: var(--fs-1);
+  color: var(--fg-4);
+}
+
+/* One band: the estimate's fine print at the left, the action at the right edge. */
+.ctx-fold {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  margin-top: var(--sp-3);
+}
+
+.ctx-fold-note {
+  font-size: var(--fs-2);
+  line-height: 1.4;
+  color: var(--fg-3);
+}
+
+/* Never squeezed: the note wraps, the action keeps its width. */
+.ctx-fold .btn {
+  flex: none;
+}
+
+.ctx-foot {
+  margin: var(--sp-3) 0 0;
+  font-size: var(--fs-2);
+  line-height: 1.5;
+  color: var(--fg-3);
+}
+
+/* The cache ledger opened from the status line: a compact panel with the thread's totals as a
+   receipt, and a tick per model call whose height is the share the server reused. */
+.cache-pop {
+  width: 300px;
+  padding: var(--sp-3);
+}
+.cache-totals {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: var(--sp-1) var(--sp-3);
+  margin: 0 0 var(--sp-3);
+}
+.cache-totals > div {
+  display: contents;
+}
+.cache-totals dt {
+  font-size: var(--fs-2);
+  color: var(--fg-3);
+}
+.cache-totals dd {
+  margin: 0;
+  font-size: var(--fs-2);
+  font-weight: 600;
+  color: var(--fg-1);
+  text-align: right;
+}
+.cache-strip {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  height: 36px;
+  margin: 0 0 var(--sp-2);
+}
+.cache-col {
+  flex: 1 1 0;
+  min-width: 2px;
+  display: flex;
+  align-items: flex-end;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--bg-5);
+}
+.cache-hit {
+  width: 100%;
+  border-radius: 2px;
+  background: var(--acc);
+}
+.cache-legend {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  margin: 0 0 var(--sp-1);
+  font-size: var(--fs-1);
+  color: var(--fg-3);
+}
+.cache-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  white-space: nowrap;
+}
+.cache-legend i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+.cache-legend .hit {
+  background: var(--acc);
+}
+.cache-legend .fresh {
+  background: var(--bg-5);
+  border: 1px solid var(--line-2);
+}
+.cache-legend-note {
+  margin-left: auto;
+  color: var(--fg-4);
+}
+
+/* An explicit model question stays above the composer and mirrors the push actions. */
+.question-card {
+  width: calc(100% - 32px);
+  max-width: var(--content);
+  margin: 0 auto var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--amber-line);
+  border-radius: var(--r-8);
+  background: var(--amber-soft);
+}
+
+.question-kicker {
+  margin-bottom: var(--sp-1);
+  color: var(--amber);
+  font-size: var(--fs-1);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.question-text {
+  color: var(--fg-0);
+  font-size: var(--fs-4);
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+/* The question as the timeline remembers it: a record above, the answer surface below. */
+.question-record {
+  padding: var(--sp-0) 0 var(--sp-1);
+}
+
+.question-choices {
+  display: grid;
+  gap: var(--sp-1);
+  margin: var(--sp-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.question-choices li {
+  padding-left: var(--sp-3);
+  position: relative;
+  color: var(--fg-1);
+  font-size: var(--fs-3);
+  line-height: 1.45;
+}
+
+.question-choices li::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 8px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--amber);
+}
+
+.question-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
+}
+
+@media (max-width: 700px) {
+  /* A phone has no room for the readouts beside the provider and the send. The context, cache
+     and agent readouts give up their space; the provider keeps the toolbar's middle. */
+  .statusline > .menu:has(.sl-seg.num),
+  .statusline > button.sl-seg {
+    display: none;
+  }
+}
+
+@container (width < 230px) {
+  .sl-label {
+    display: none;
+  }
+}
+
+/* ---- the status line in the composer dock (§7) -------------------------------------------- */
+
+/* One line of values riding the dock's toolbar row: the provider the thread asks, and the quiet
+   readouts of what the next prompt costs. It is part of the dock now, not a bar beneath it. */
+.statusline {
+  container-type: inline-size;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  /* Keep the delivery menu reachable when typing adds Schedule and Send. */
+  flex-wrap: wrap;
+  flex: 1;
+  min-width: 0;
+  min-height: var(--h-status);
+  color: var(--fg-3);
+  font-size: var(--fs-2);
+}
+
+.statusline > .menu,
+.statusline .menu-trigger,
+.statusline .sl-seg {
+  max-width: 100%;
+}
+
+.statusline .menu-trigger {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+button.sl-seg {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* A segment is a value with its own hover, whether it opens something or only explains. */
+.sl-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex: none;
+  padding: 0 var(--sp-1);
+  border-radius: var(--r-6);
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+}
+
+.sl-seg .chev {
+  flex: none;
+  color: var(--fg-4);
+}
+
+button.sl-seg:hover,
+.menu[open] > summary .sl-seg,
+.menu-trigger:hover .sl-seg {
+  background: var(--bg-3);
+  color: var(--fg-1);
+}
+
+/* The provider is the value an operator acts on from the dock, so it rests as a chip — a step
+   brighter than the readouts around it — and the picker stays one click away. */
+.statusline > :first-child .sl-seg {
+  color: var(--fg-1);
+  background: var(--bg-3);
+  font-weight: 500;
+}
+
+/* The dot is the server's health, and the only red on a healthy line is a refusal. */
+.sl-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: var(--pill);
+  background: var(--fg-4);
+}
+
+.sl-dot[data-health='ok'] {
+  background: var(--mint);
+}
+
+.sl-dot[data-health='failed'] {
+  background: var(--amber);
+}
+
+.sl-dot[data-health='refused'] {
+  background: var(--red);
+}
+
+.sl-why {
+  color: inherit;
+}
+
+.sl-seg.bad {
+  color: var(--red);
+}
+
+/* The picker's mark on the service's preselected server: what a new thread starts with, named
+   so the chip's concrete name has a reference. It is no choice this thread has made. */
+.menu-item .opt-default {
+  margin-left: var(--sp-1);
+  padding: 0 var(--sp-1);
+  border-radius: var(--pill);
+  background: var(--bg-3);
+  color: var(--fg-4);
+  font-size: var(--fs-1);
+}
+
+/* The delivery control is the one that acts on the next message, so it sits apart from the
+   values that only report. */
+.statusline > :last-child:not(:first-child) {
+  margin-left: auto;
+}
+
+/* The four parts of the window, in the order the prompt is built from. */
+.sl-ctx {
+  display: inline-flex;
+  gap: 1px;
+  width: 56px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: var(--pill);
+}
+
+.sl-ctx > span {
+  min-width: 1px;
+  background: var(--fg-4);
+}
+
+.sl-ctx[data-level='high'] > span {
+  background: var(--amber);
+}
+
+.sl-ctx[data-level='full'] > span {
+  background: var(--red);
+}

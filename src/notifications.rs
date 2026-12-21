@@ -605,6 +605,7 @@ mod tests {
             last_error: None,
             waiting_for_user: None,
             provider: String::new(),
+            created_by_job: None,
         }
     }
 

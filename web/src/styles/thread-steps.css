@@ -1,0 +1,609 @@
+/* The model's steps: reasoning, text, tool calls, a run of calls, the turn summary. */
+
+/* ---- a model step: reasoning, text, tool calls --------------------------------------- */
+
+.step {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+/* What a step cost (§8.4): the figures on hover, the two things that cost money or cut the
+   answer short always. A step is its text, and figures on every step are a wall nobody reads. */
+.step-meta {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  min-height: var(--h-row);
+  font: 11px var(--mono);
+  color: var(--fg-4);
+  font-variant-numeric: tabular-nums;
+}
+
+.step-meta-hint {
+  display: flex;
+  gap: var(--sp-3);
+  opacity: 0;
+  transition: opacity var(--t-1) var(--ease);
+}
+
+.step:hover .step-meta-hint,
+.step:focus-within .step-meta-hint {
+  opacity: 1;
+}
+
+/* A chip is a claim about money or about a cut answer, so it does not wait for a hover. */
+.step-meta .chip {
+  height: 20px;
+  font-size: var(--fs-1);
+}
+
+.step-meta .chip.bad {
+  border-color: var(--red-line);
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.step-meta .chip.warn {
+  border-color: var(--amber-line);
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+/* A phone has no hover, so §8.4 puts the figures in the step's menu instead. */
+@media (max-width: 700px) {
+  .step-meta {
+    display: none;
+  }
+}
+
+/* The row the step ends on: the token figures, and nothing else — the copy button moved up into
+   the author strip. It takes no height of its own, so a step with nothing to report costs no
+   empty row. */
+.step-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}
+
+.step-foot:empty {
+  display: none;
+}
+
+.step-foot .step-meta {
+  min-height: 0;
+}
+
+.thinking {
+  border-radius: var(--r-8);
+}
+
+.thinking-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  min-height: var(--h-row);
+  padding: var(--sp-0) var(--sp-1) var(--sp-0) 0;
+  color: var(--fg-2);
+  font-size: var(--fs-2);
+  text-align: left;
+  border-radius: var(--r-6);
+  transition: background var(--t-1) var(--ease);
+}
+
+.thinking-head:hover {
+  background: var(--bg-2);
+  color: var(--fg-1);
+}
+
+.thinking-label {
+  font-weight: 500;
+}
+.thinking.live .thinking-label {
+  background: linear-gradient(90deg, var(--violet) 20%, var(--fg-0) 50%, var(--violet) 80%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer 1.8s linear infinite;
+}
+
+.thinking-meta {
+  font: 11px var(--mono);
+  color: var(--fg-4);
+  font-variant-numeric: tabular-nums;
+}
+
+.thinking-head .chev {
+  flex: none;
+  color: var(--fg-4);
+}
+
+.thinking-body {
+  position: relative;
+  margin: var(--sp-0) 0 var(--sp-1);
+  padding: var(--sp-0) 0 var(--sp-0) var(--sp-3);
+  color: var(--fg-2);
+  font-style: italic;
+  font-size: var(--fs-3);
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.thread-menu .segmented {
+  display: flex;
+  width: 100%;
+}
+
+.thread-menu .segmented > button {
+  flex: 1;
+  padding: 0 var(--sp-1);
+}
+
+.thread-menu.sheet .segmented > button {
+  height: 44px;
+}
+
+.thinking-tail {
+  max-height: 6lh;
+  overflow: hidden;
+}
+
+.thinking-tail.current {
+  max-height: 12lh;
+}
+
+.thinking-more {
+  display: block;
+  margin: var(--sp-1) 0 var(--sp-1) var(--sp-3);
+  color: var(--acc);
+  font-size: var(--fs-2);
+}
+
+.thinking-more:hover {
+  text-decoration: underline;
+}
+
+/* the rail beside the reasoning carries a travelling light while the model thinks */
+.thinking-body::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 4px;
+  bottom: 4px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--violet-line);
+}
+
+.thinking.live .thinking-body {
+  color: var(--fg-1);
+}
+
+.thinking.live .thinking-body::before {
+  background: linear-gradient(180deg, var(--violet-line), var(--violet), var(--violet-line));
+  background-size: 100% 200%;
+  animation: rail-travel 1.6s linear infinite;
+}
+
+@keyframes rail-travel {
+  from {
+    background-position: 0 200%;
+  }
+  to {
+    background-position: 0 -200%;
+  }
+}
+
+.dots {
+  display: inline-flex;
+  gap: var(--sp-1);
+  color: var(--violet);
+}
+
+.dots i {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: eq 1.2s ease-in-out infinite;
+}
+
+.dots i:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.dots i:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+/* ---- tool card ---------------------------------------------------------------------- */
+
+.tool {
+  container: tool / inline-size;
+  border-radius: var(--r-10);
+  background: var(--bg-2);
+  border: 1px solid var(--line-2);
+  box-shadow: var(--shadow-1);
+  overflow: hidden;
+}
+
+/* the left rail says what state the call is in, without shifting the layout */
+.tool.streaming {
+  box-shadow:
+    inset 2px 0 0 var(--fg-4),
+    var(--shadow-1);
+}
+
+.tool.running {
+  box-shadow:
+    inset 2px 0 0 color-mix(in oklab, var(--amber) 70%, var(--bg-2)),
+    var(--shadow-1);
+}
+
+.tool.ok {
+  box-shadow:
+    inset 2px 0 0 color-mix(in oklab, var(--mint) 62%, var(--bg-2)),
+    var(--shadow-1);
+}
+
+.tool.fail {
+  box-shadow:
+    inset 2px 0 0 color-mix(in oklab, var(--red) 78%, var(--bg-2)),
+    var(--shadow-1);
+}
+
+/* a call the process died on: nothing more will arrive, so it is not waiting */
+.tool.interrupted {
+  box-shadow:
+    inset 2px 0 0 var(--fg-3),
+    var(--shadow-1);
+}
+
+/* One compact row unless the live command would be squeezed out by its status. */
+.tool-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  min-height: var(--h-row);
+  padding: 0 var(--sp-2) 0 var(--sp-3);
+  text-align: left;
+  font-family: var(--mono);
+  font-size: var(--fs-2);
+  color: var(--fg-1);
+  transition: background var(--t-1) var(--ease);
+}
+
+.tool-head:hover {
+  background: var(--bg-3);
+}
+
+@container tool (max-width: 420px) {
+  .tool-head {
+    gap: var(--sp-1);
+    padding-inline: var(--sp-2);
+  }
+
+  .tool-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .tool:not(.ok, .run) > .tool-head {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    row-gap: 0;
+    padding-block: var(--sp-1);
+  }
+
+  .tool:not(.ok, .run) > .tool-head .tool-hint {
+    grid-area: 2 / 2 / 3 / -1;
+  }
+}
+
+.tool-icon {
+  display: grid;
+  place-items: center;
+  color: var(--fg-3);
+}
+
+.tool-name {
+  color: var(--fg-0);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.tool-hint {
+  flex: 1;
+  min-width: 0;
+  color: var(--fg-3);
+}
+
+.tool-state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  color: var(--fg-3);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.tool.running .tool-state {
+  color: var(--amber);
+}
+
+.tool.ok .tool-state {
+  color: var(--mint);
+}
+
+.tool.fail .tool-state {
+  color: var(--red);
+}
+
+.tool.interrupted .tool-state {
+  color: var(--fg-2);
+}
+
+.tool-head .chev {
+  color: var(--fg-4);
+  transition: transform var(--t-1) var(--ease);
+}
+
+.tool-head .chev.open {
+  transform: rotate(180deg);
+}
+
+.tool-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.tool-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3) var(--sp-3);
+  border-top: 1px solid var(--line-1);
+}
+
+.tool-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--sp-1);
+  color: var(--fg-4);
+  font-size: var(--fs-1);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.tool-pre {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  color: var(--fg-1);
+  font: 12px/1.6 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.tool-pre.error {
+  color: var(--red);
+}
+
+/* ---- what a finished turn's steps add up to (§8.7) ----------------------------------------- */
+
+/* One line where four steps were. It is a row of the timeline, not a card: the steps were rows,
+   and the row that replaces them keeps their place, their time and their dot. */
+.turn-steps {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  min-height: var(--h-row);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg-3);
+  font-family: var(--mono);
+  font-size: var(--fs-2);
+  text-align: left;
+  cursor: pointer;
+}
+
+.turn-steps:hover {
+  color: var(--fg-1);
+}
+
+.turn-steps .chev {
+  flex: none;
+  color: var(--fg-4);
+  transition: transform var(--t-1) var(--ease);
+}
+
+.turn-steps .chev.open {
+  transform: rotate(90deg);
+}
+
+.turn-steps-list {
+  display: grid;
+  gap: var(--sp-1);
+  margin: 0;
+  padding: var(--sp-1) 0 var(--sp-2);
+  list-style: none;
+}
+
+.turn-steps-list li {
+  display: flex;
+  gap: var(--sp-2);
+  font-family: var(--mono);
+  font-size: var(--fs-1);
+  color: var(--fg-3);
+}
+
+.turn-steps-time {
+  flex: none;
+  color: var(--fg-4);
+}
+
+.turn-steps-what {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- a run of calls (§8.6) ------------------------------------------------------------------ */
+
+/* The run is a card like any other, and its cards are the body: same shell, same 28px line, so a
+   reader who has learned one has learned the other. */
+.tool.run > .tool-body {
+  display: grid;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-2) var(--sp-2);
+}
+
+.tool.run .tool {
+  border: 0;
+  box-shadow: none;
+  background: none;
+}
+
+/* ---- what an expanded call shows (§8.5) --------------------------------------------------- */
+
+/* A block of lines: the name of what it is, how long it is, twelve lines and a link for the
+   rest. The script and the output are the two blocks a call has, so both are this. */
+.fold {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-1);
+}
+
+.fold-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  color: var(--fg-4);
+  font-family: var(--mono);
+  font-size: var(--fs-1);
+}
+
+/* Lowercase and beside the count: the spec's `bash ── 34 lines` reads as one caption, and a
+   kicker in caps would say "this is a label" about a language name. */
+.fold-title {
+  font-weight: 600;
+}
+
+.fold-meta {
+  margin-left: 0;
+}
+
+.fold-pre {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--line-1);
+  border-radius: var(--r-6);
+  background: var(--bg-1);
+  color: var(--fg-1);
+  font: 12px/1.6 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* A script scrolls sideways instead of wrapping: a line broken inside `$(…)` reads as two
+   commands, and on a phone that is every line. The block has its own scroll, so the page does
+   not (§17.9). Output still wraps — it is prose the operator reads, not code. */
+.fold-pre.code {
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+.fold-pre.writing {
+  max-height: 240px;
+  overflow: auto;
+}
+
+.fold-pre.writing::after {
+  content: '';
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: var(--acc);
+}
+
+.fold-pre.error {
+  color: var(--red);
+}
+
+.fold-more {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg-4);
+  font-family: var(--mono);
+  font-size: var(--fs-1);
+  cursor: pointer;
+}
+
+.fold-more:hover {
+  color: var(--acc);
+}
+
+/* The table and the switch under it, one grid item of the card rather than two: the switch belongs
+   to the rows it talks about. */
+.args-block {
+  display: grid;
+  gap: var(--sp-1);
+}
+
+.args {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--mono);
+  font-size: var(--fs-2);
+}
+
+.args th {
+  /* As wide as the longest key, not a third of the card: on a wide window 30% put the value a
+     third of the screen away from `timeout_s`, and the space between them was all empty. */
+  width: 1%;
+  padding: var(--sp-1) var(--sp-2) var(--sp-1) 0;
+  color: var(--fg-4);
+  font-weight: 400;
+  text-align: left;
+  vertical-align: top;
+}
+
+.args td {
+  padding: var(--sp-1) 0;
+  color: var(--fg-1);
+  overflow-wrap: anywhere;
+}
+
+.j-key {
+  color: var(--acc);
+}
+
+.j-str {
+  color: var(--amber);
+}
+
+.j-num,
+.j-lit {
+  color: var(--violet);
+}

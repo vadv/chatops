@@ -1,0 +1,537 @@
+/* The thread timeline: the rail, its rows and notices, the empty state, the minimap. */
+
+/* ---- timeline ----------------------------------------------------------------------- */
+
+.timeline {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--gutter) var(--tl-track) minmax(0, 1fr);
+  column-gap: var(--sp-2);
+  row-gap: var(--sp-5);
+  max-width: var(--content);
+  margin: 0 auto;
+  padding: var(--sp-5) var(--sp-5) var(--sp-5);
+  list-style: none;
+}
+
+/* The rail every dot sits on: one line, so the dots read as one thread of events. */
+.timeline::before {
+  content: '';
+  position: absolute;
+  top: 16px;
+  bottom: 16px;
+  /* The middle of the dot: the timeline's own padding, the time column, the gap, then the
+     6px dot centred in its track. */
+  left: calc(var(--sp-5) + var(--gutter) + var(--sp-2) + var(--tl-track) / 2);
+  width: 1px;
+  background: linear-gradient(to bottom, transparent, var(--line-2) 40px, var(--line-2) calc(100% - 40px), transparent);
+  pointer-events: none;
+}
+
+.tl-row,
+.tl-more,
+.tl-retry,
+.tl-gap {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: start;
+}
+
+.tl-row {
+  animation: rise 0.24s var(--ease-out) both;
+}
+
+/* The time column is 44px and its stamp is the hour and the minute only (§8.1); the seconds
+   and the full date are in the tip, which is where a reader who needs them will look. */
+.tl-time {
+  padding-top: 2px;
+  text-align: right;
+  font-family: var(--mono);
+  font-size: var(--fs-1);
+  color: var(--fg-4);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  cursor: default;
+}
+
+.tl-time:hover {
+  color: var(--fg-2);
+}
+
+/* The event's colour, 6px, centred on the rail. A 24px icon in a circle took a third of the
+   row to say what this says at a glance. */
+.tl-dot {
+  position: relative;
+  z-index: 1;
+  /* Centred in its own track, which is what puts it on the rail; 4px down to sit against the
+     first line of the row's text. */
+  justify-self: center;
+  width: 6px;
+  height: 6px;
+  margin-top: var(--sp-1);
+  border-radius: var(--pill);
+  background: var(--fg-4);
+}
+
+.tl-dot.user,
+.tl-row[data-kind='user'] .tl-dot {
+  background: var(--blue);
+}
+
+.tl-dot.thinking {
+  background: var(--violet);
+}
+
+.tl-dot.tool {
+  background: var(--acc);
+}
+
+.tl-row[data-kind='system'] .tl-dot {
+  background: var(--fg-3);
+}
+
+.tl-row[data-kind='system'] .tl-dot.error,
+.tl-dot.interrupted,
+.tl-dot.cut {
+  background: var(--red);
+}
+
+.tl-row[data-kind='system'] .tl-dot.compaction {
+  background: var(--violet);
+}
+
+.tl-dot.injection {
+  background: var(--violet);
+}
+
+/* The step under way is the only one that moves. */
+.tl-row.is-live .tl-dot {
+  background: var(--amber);
+}
+
+.tl-row.is-live .tl-dot::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: var(--pill);
+  box-shadow: 0 0 0 1px var(--amber);
+  animation: pulse-ring 1.5s ease-out infinite;
+}
+
+/* What sits between two events: a day, or a stretch of nothing. */
+.tl-gap {
+  padding: var(--sp-1) 0;
+}
+
+.tl-gap > .tl-body > span {
+  display: block;
+  color: var(--fg-4);
+  font-size: var(--fs-2);
+  letter-spacing: var(--track-label);
+}
+
+.tl-gap.silence > .tl-body > span {
+  font-family: var(--mono);
+  letter-spacing: 0;
+}
+
+.tl-body {
+  grid-column: 3;
+  min-width: 0;
+}
+
+/* The operator's line sits on the left like every other one (§8.2): a bubble pushed to the
+   right took the width of the column away from the text and read as a chat app. */
+.tl-row[data-kind='user'] .tl-body {
+  justify-self: stretch;
+  max-width: none;
+}
+
+/* Whose line it is, said once above the message rather than by the colour of a box: a small
+   strip holding the author and the copy button. The copy icon is quiet but visible, and takes
+   its full colour on hover or focus; it keeps its place, so nothing shifts around it. */
+.message-head {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+/* The user's strip sits above the bubble; the assistant's sits in the step's own gap. */
+.tl-row[data-kind='user'] .message-head {
+  margin-bottom: var(--sp-1);
+}
+
+.tl-who {
+  color: var(--blue);
+  font-size: var(--fs-2);
+  font-weight: 500;
+  letter-spacing: var(--track-label);
+}
+
+.step-author {
+  color: var(--fg-1);
+  font-size: var(--fs-2);
+  font-weight: 500;
+  letter-spacing: var(--track-label);
+}
+
+.message-copy {
+  opacity: 0.55;
+  transition: opacity var(--t-1) var(--ease);
+}
+
+.message-head:hover .message-copy,
+.message-copy:hover,
+.message-copy:focus-visible {
+  opacity: 1;
+}
+
+/* A notice sits on the left like every other row (§8.8). Centred, it read as a toast floating
+   over the thread rather than as a row of it — and the dot of the rail lost its neighbour. */
+
+.tl-more,
+.tl-retry {
+  justify-items: center;
+}
+
+.tl-more > *,
+.tl-retry > * {
+  grid-column: 1 / -1;
+}
+
+/* ---- the user's message, and one that is still waiting ------------------------------ */
+
+.user-msg {
+  position: relative;
+  /* A soft, subtly tinted block that hugs the operator's words, in place of the old 2px
+     bar. It reads as the human's voice in the timeline: rounded and calm, on a wash of
+     the thread's blue, and it keeps its own shape however short or long the message is. */
+  width: fit-content;
+  max-width: 100%;
+  padding: var(--sp-2) var(--sp-4);
+  border: 1px solid color-mix(in oklab, var(--blue) 20%, transparent);
+  border-radius: var(--r-10);
+  background: color-mix(in oklab, var(--blue) 10%, transparent);
+  font-size: var(--fs-4);
+  line-height: 1.6;
+}
+
+/* The operator's words are Markdown like the model's: a code block pasted in a message
+   renders as one. The bubble hugs what is inside it. */
+.user-msg .md {
+  font-size: inherit;
+  overflow-wrap: anywhere;
+}
+
+.user-msg .md > :first-child,
+.user-msg .md > :last-child,
+.user-msg .md > p:only-child {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+.user-msg .md .codeblock {
+  margin: 0.6em 0;
+}
+
+.user-msg.ghost {
+  padding-right: var(--sp-6);
+  border: 1px dashed var(--amber-line);
+  background: var(--amber-soft);
+  color: var(--fg-1);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ghost-tag {
+  position: absolute;
+  top: -9px;
+  left: 10px;
+  padding: 0 var(--sp-1);
+  border-radius: var(--r-6);
+  background: var(--bg-0);
+  color: var(--amber);
+  font-size: var(--fs-1);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  line-height: 1.6;
+  text-transform: uppercase;
+}
+
+.ghost-x {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--r-6);
+  color: var(--fg-3);
+  font-size: var(--fs-4);
+  line-height: 1;
+}
+
+.ghost-x:hover {
+  background: var(--bg-5);
+  color: var(--fg-0);
+}
+
+/* ---- service notices ---------------------------------------------------------------- */
+
+/* A notice of the run (§8.8), on the left like every other row: a centred pill reads as a
+   toast, and a failure the operator has to act on is not a toast. */
+.notice {
+  display: grid;
+  gap: var(--sp-1);
+  padding: var(--sp-1) 0;
+  font-size: var(--fs-2);
+}
+
+.notice-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.notice-what {
+  color: var(--fg-2);
+}
+
+.notice.error .notice-what {
+  color: var(--red);
+}
+
+/* How many times, and over what stretch. `×3 · 08:59–09:00` says a provider is down; three
+   identical rows say nothing. */
+.notice-runs {
+  color: var(--fg-4);
+  font-family: var(--mono);
+  font-size: var(--fs-1);
+}
+
+.notice-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+/* The server's own words: a link, not a block, until the operator asks for them. */
+.notice-more {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg-4);
+  font-family: var(--mono);
+  font-size: var(--fs-1);
+  cursor: pointer;
+}
+
+.notice-more:hover {
+  color: var(--acc);
+}
+
+.notice-raw {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--line-1);
+  border-radius: var(--r-6);
+  background: var(--bg-1);
+  color: var(--fg-3);
+  font: 12px/1.6 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.notice.compaction .notice-what {
+  color: var(--violet);
+}
+
+.notice.stopped .notice-what,
+.notice.interrupted .notice-what,
+.notice.cut .notice-what {
+  color: var(--amber);
+}
+
+.working {
+  padding: var(--sp-1) 0;
+  color: var(--fg-2);
+  font-size: var(--fs-3);
+}
+
+/* The slot has no height, ever: the pill hangs off its bottom edge, above the composer however
+   tall the composer has grown.
+
+   Giving the pill its own room (§8.9) meant the slot grew to 40px — and the slot is a sibling of
+   the scroller in a flex column, so the scroller shrank by 40px. The scroller is what the reader
+   is scrolling: resizing it from the reader's own stick state makes the thread jump 40px up when
+   the pill appears and 40px down when it leaves, and near the bottom the state flips on alternating
+   wheel ticks. So the pill floats over the last row instead. A pill over the text it counts is
+   worth little; a thread that shakes under the reader's hand is worth less. */
+.jump-slot {
+  position: relative;
+  height: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+.jump {
+  position: absolute;
+  pointer-events: auto;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  height: 28px;
+  padding: 0 var(--sp-3);
+  border-radius: var(--pill);
+  background: var(--bg-5);
+  border: 1px solid var(--line-3);
+  color: var(--fg-0);
+  font-size: var(--fs-2);
+  box-shadow: var(--shadow-2);
+  animation: rise 0.15s var(--ease-out);
+}
+
+/* ---- a thread with nothing in it yet ------------------------------------------------ */
+
+.thread-start {
+  display: grid;
+  justify-items: center;
+  gap: var(--sp-3);
+  max-width: 600px;
+  margin: 9vh auto 0;
+  padding: var(--sp-5);
+  text-align: center;
+  animation: rise 0.3s var(--ease-out) both;
+}
+
+.thread-start-glyph {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--r-8);
+  background: var(--acc-soft);
+  box-shadow: inset 0 0 0 1px var(--acc-line);
+  color: var(--acc);
+}
+
+.thread-start h1 {
+  margin: var(--sp-1) 0 0;
+  font-size: var(--fs-7);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.thread-start p {
+  margin: 0;
+  max-width: 46ch;
+  color: var(--fg-2);
+  font-size: var(--fs-4);
+  line-height: 1.6;
+}
+
+.starters {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--sp-2);
+  width: 100%;
+  margin-top: var(--sp-2);
+  text-align: left;
+}
+
+.starter {
+  display: grid;
+  align-content: start;
+  gap: var(--sp-1);
+  padding: var(--sp-3) var(--sp-3) var(--sp-3);
+  border-radius: var(--r-10);
+  border: 1px solid var(--line-2);
+  background: var(--bg-2);
+  text-align: left;
+  transition:
+    border-color var(--t-1) var(--ease),
+    background var(--t-1) var(--ease),
+    transform var(--t-1) var(--ease);
+}
+
+.starter:hover {
+  border-color: var(--acc-line);
+  background: var(--bg-3);
+  transform: translateY(-1px);
+}
+
+.starter-title {
+  color: var(--acc);
+  font-size: var(--fs-2);
+  font-weight: 600;
+}
+
+.starter-text {
+  color: var(--fg-2);
+  font-size: var(--fs-2);
+  line-height: 1.5;
+}
+
+/* ---- the minimap (§14, §8.9) --------------------------------------------------------- */
+
+/* The wrapper grows with the timeline, so a mark's `top` in percent means where in the thread the
+   turn was. Pinned to the scroller's edge instead, the same percentage would mean where in the
+   *viewport* — and in a 200-block thread every mark would land within the first screen. */
+.tl-wrap {
+  position: relative;
+}
+
+/* 6px at the right edge, one mark per turn. Only where there is room for a column beside the
+   timeline: on a phone the map would sit over the text it is meant to summarise. */
+.minimap {
+  display: none;
+}
+
+@media (min-width: 1100px) {
+  .minimap {
+    position: absolute;
+    inset: 0 6px 0 auto;
+    display: block;
+    width: 6px;
+  }
+}
+
+.minimap-mark {
+  position: absolute;
+  right: 0;
+  width: 6px;
+  height: 6px;
+  margin-top: -3px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--pill);
+  background: var(--fg-4);
+  cursor: pointer;
+}
+
+.minimap-mark.bad {
+  background: var(--red);
+}
+
+.minimap-mark.running {
+  background: var(--amber);
+}
+
+.minimap-mark.wait {
+  background: var(--violet);
+}
+
+/* A 6px dot is not a target; the touch rule grows the hit area without growing the mark. */
+@media (pointer: coarse) {
+  .minimap-mark::after {
+    content: '';
+    position: absolute;
+    inset: -8px;
+  }
+}

@@ -113,7 +113,11 @@ pub async fn compact_now(
     let Ok(_turn) = h.gate.try_lock() else {
         return Err(AppError::conflict("thread is running; stop it first"));
     };
-    fold_requested(app, h).await
+    // The fold announces `compacting` and must take the announcement back whatever it ends
+    // in: a model, digest or write error would otherwise leave the UI folding forever.
+    let result = fold_requested(app, h).await;
+    phase(app, h, "idle");
+    result
 }
 
 /// The fold a thread asked for, from inside its own turn or from [`compact_now`]. Keeps the

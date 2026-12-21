@@ -6,23 +6,31 @@ import { describe, expect, it } from 'vitest';
 import css from './tokens.css?raw';
 
 import base from './base.css?raw';
+import composer from './thread-composer.css?raw';
 import content from './content.css?raw';
+import context from './thread-context.css?raw';
 import controls from './controls.css?raw';
 import hands from './hands.css?raw';
 import injections from './injections.css?raw';
 import pages from './pages.css?raw';
 import shell from './shell.css?raw';
+import steps from './thread-steps.css?raw';
 import thread from './thread.css?raw';
+import timeline from './thread-timeline.css?raw';
 
 const STYLES: ReadonlyArray<[string, string]> = [
   ['base', base],
+  ['composer', composer],
   ['content', content],
+  ['context', context],
   ['controls', controls],
   ['hands', hands],
   ['injections', injections],
   ['pages', pages],
   ['shell', shell],
+  ['steps', steps],
   ['thread', thread],
+  ['timeline', timeline],
 ];
 
 type Color = { r: number; g: number; b: number; a: number };
@@ -282,7 +290,7 @@ describe('the conversation column fills the width it is given', () => {
   });
 
   it('keeps the user bubble hugging its words, within the column', () => {
-    const block = /(?:^|\n)\s*\.user-msg\s*\{([^}]*)\}/.exec(thread)![1];
+    const block = /(?:^|\n)\s*\.user-msg\s*\{([^}]*)\}/.exec(timeline)![1];
     expect(block).toContain('width: fit-content');
     expect(block).toContain('max-width: 100%');
   });

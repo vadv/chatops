@@ -6,7 +6,7 @@ import { lazy, Suspense, useMemo, useState, type FormEvent, type ReactNode } fro
 import { api, messageOf } from '../../lib/api';
 import { scriptSuggestions } from '../../lib/scriptSuggestions';
 import { useStoreState } from '../../lib/store';
-import type { DryRun, Job } from '../../lib/types';
+import type { DryRun, Job, JobTarget } from '../../lib/types';
 import { toast } from '../../lib/toasts';
 import { Button, Field, Modal, Segmented, Spinner } from '../ui';
 import { ScheduleField } from './ScheduleField';
@@ -24,12 +24,18 @@ const KINDS = [
   ['script', 'Script'],
 ] as const;
 
-const SCRIPT_HERE = `-- Watch something, and wake this thread when it changes
+const TARGETS = [
+  ['thread', 'Existing thread'],
+  ['new_thread', 'New thread per injection'],
+] as const;
+
+const SCRIPT_HERE = `-- Watch something; each inject opens a new thread when target = new_thread
+-- inject{ title = "PagerDuty · incident", text = "..." }
 local answer = http.json{ url = "https://api.example.com/v1/things" }
 local previous = state.last
 state.last = answer.count
 if previous ~= nil and answer.count ~= previous then
-  inject{ text = "Things changed: " .. previous .. " → " .. answer.count }
+  inject{ title = "Things changed", text = "Things changed: " .. previous .. " → " .. answer.count }
 end`;
 
 export function InjectionForm({
@@ -49,6 +55,7 @@ export function InjectionForm({
   onCancel?: () => void;
 }) {
   const [kind, setKind] = useState<Job['kind']>(job?.kind ?? 'message');
+  const [target, setTarget] = useState<JobTarget>(job?.target ?? 'thread');
   const [body, setBody] = useState(job?.prompt ?? defaultPrompt ?? '');
   const [name, setName] = useState(job?.name ?? '');
   const [schedule, setSchedule] = useState(job?.schedule ?? '0 6 * * *');
@@ -63,7 +70,15 @@ export function InjectionForm({
   async function save() {
     setBusy(true);
     try {
-      const patch = { thread, kind, prompt: body.trim(), name: name.trim() || undefined, schedule: schedule.trim(), if_busy: ifBusy };
+      const patch = {
+        thread,
+        target,
+        kind,
+        prompt: body.trim(),
+        name: name.trim() || undefined,
+        schedule: schedule.trim(),
+        if_busy: ifBusy,
+      };
       if (job) await api.updateJob(job.id, patch);
       else await api.createJob(patch);
       toast(job ? 'Injection saved' : 'Injection scheduled', 'ok');
@@ -97,6 +112,15 @@ export function InjectionForm({
     <form className="inj-form" onSubmit={submit}>
       {threadPicker}
       <div className="field">
+        <span className="field-label">Where the run lands</span>
+        <Segmented label="Target" value={target} options={TARGETS} onChange={setTarget} />
+        <span className="field-hint">
+          {target === 'new_thread'
+            ? 'Each inject gets an isolated conversation in the same chat. The thread above is where the job lives, not where new conversations go.'
+            : 'Deliver to the selected thread.'}
+        </span>
+      </div>
+      <div className="field">
         <span className="field-label">What the schedule runs</span>
         <Segmented
           label="Kind"
@@ -118,7 +142,7 @@ export function InjectionForm({
         <Field
           as="div"
           label="Script"
-          hint="Lua 5.4: tools.<name>{ … } for the chat’s tools, http.request / http.json for APIs, state to remember between runs, inject{ thread, text } — this thread unless named."
+          hint="Lua 5.4: tools.<name>{ … } for the chat’s tools, http.request / http.json for APIs, state to remember between runs, inject{ title, thread, text } — a fresh thread per injection when the job opens one, else this thread unless named."
         >
           <div className="script-box">
             <span className="script-preview-tag">Preview · read-only</span>
@@ -181,6 +205,7 @@ export function InjectionForm({
               ? 'A thread still working on something else is left alone; the script’s message is not injected.'
               : 'A thread still working on something else is left alone; the run counts as skipped.'
             : 'The message waits and joins the conversation at the next step of the running turn.'}
+          {target === 'new_thread' && ' With a new thread per injection, this applies only to a message that names an existing thread.'}
         </span>
       </div>
 

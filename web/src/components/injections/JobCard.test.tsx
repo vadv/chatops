@@ -2,13 +2,15 @@
 // its failures named — and the rail's words for its runs.
 
 import { fireEvent, render, screen } from '@testing-library/react';
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
+import { toasts } from '../../lib/toasts';
 import type { Job } from '../../lib/types';
-import { JobCard, statusText } from './JobCard';
+import { JobCard, runJob, statusText } from './JobCard';
 
 const job = (over: Partial<Job>): Job => ({
   id: 'j1',
   thread: 't1',
+  target: 'thread',
   chat: 'c1',
   name: 'Watch the edge',
   schedule: 'every 1h',
@@ -29,6 +31,11 @@ const job = (over: Partial<Job>): Job => ({
   failures: 0,
   state: null,
   ...over,
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  toasts.list = [];
 });
 
 it('says of a script in words of its own', () => {
@@ -68,4 +75,16 @@ it('a message shows its text, as before', () => {
   render(<JobCard job={job({ kind: 'message', prompt: 'Check the certificates', last_status: 'injected' })} onEdit={vi.fn()} />);
   expect(screen.getByText('Check the certificates')).toBeInTheDocument();
   expect(screen.queryByText('script')).not.toBeInTheDocument();
+});
+
+it('reports a fresh destination instead of the owner thread after Run', async () => {
+  localStorage.setItem('chat.key', 'k');
+  const fresh = job({ target: 'new_thread', last_status: 'injected' });
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(JSON.stringify(fresh), { status: 200 })),
+  );
+  await runJob(fresh);
+  expect(toasts.list.at(-1)?.message).toContain('injected into a new thread in “OPS”');
+  expect(toasts.list.at(-1)?.message).not.toContain('Ops');
 });

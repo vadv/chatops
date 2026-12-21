@@ -5,6 +5,13 @@ import './styles/tokens.css';
 import './styles/base.css';
 import './styles/controls.css';
 import './styles/shell.css';
+// The thread page is split by theme; the order keeps the cascade the single file had:
+// rows first, then the instruments above and the dock below, and the shared
+// responsive overrides and layout last, so they still win where they must.
+import './styles/thread-timeline.css';
+import './styles/thread-steps.css';
+import './styles/thread-context.css';
+import './styles/thread-composer.css';
 import './styles/thread.css';
 import './styles/content.css';
 import './styles/pages.css';

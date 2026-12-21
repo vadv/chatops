@@ -1,0 +1,523 @@
+/* The queue, the composer and the attachments in the dock. */
+
+/* ---- the queue: the operator's own words, waiting to be said ------------------------ */
+
+/* No frame of its own. The rows sit on the composer's own gradient, so the tray and the
+   input read as one device rather than two boxes stacked on each other. */
+.queue-card {
+  width: 100%;
+  max-width: var(--content);
+  margin: 0 auto;
+  padding: 0 var(--sp-6) var(--sp-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.queue-head {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: var(--sp-1);
+  margin-left: var(--sp-1);
+  padding: var(--sp-0) var(--sp-2) var(--sp-0) var(--sp-1);
+  border: 1px solid var(--line-1);
+  border-radius: var(--pill);
+  background: none;
+  color: var(--fg-3);
+  font: inherit;
+  font-size: var(--fs-1);
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition:
+    color var(--t-1) var(--ease),
+    border-color var(--t-1) var(--ease);
+}
+
+.queue-head:hover {
+  color: var(--fg-2);
+  border-color: var(--line-2);
+}
+
+.queue-caret {
+  flex: none;
+  transition: transform var(--t-1) var(--ease);
+}
+
+.queue-caret.closed {
+  transform: rotate(-90deg);
+}
+
+.queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  max-height: 11rem;
+  overflow-y: auto;
+  margin: 0;
+  padding: var(--sp-0) 0 0;
+  list-style: none;
+}
+
+/* A queued message is the operator's own words that have not entered the conversation
+   yet, so it is the same bubble as a sent one and simply unlit: less of the blue, a
+   quieter edge. The tail sits at the bottom left, the way a line comes from the person
+   typing rather than from the agent. */
+.queue-item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  /* A message, not a form field: it hugs a readable measure instead of spanning the
+     page, so a queue of them still reads as things someone typed. */
+  width: fit-content;
+  max-width: min(64ch, 100%);
+  padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3);
+  border: 1px solid color-mix(in oklab, var(--blue) 13%, var(--line-1));
+  border-radius: var(--r-6) var(--r-8) var(--r-8) var(--r-8);
+  background: color-mix(in oklab, var(--blue) 4%, var(--bg-2));
+  /* the state is a bar inset in the left edge, the way a tool card says its state:
+     no extra column, nothing shifts as the state changes */
+  box-shadow:
+    inset 3px 0 0 var(--fg-4),
+    var(--shadow-1);
+  animation: rise var(--t-2) var(--ease-out);
+  transition:
+    border-color var(--t-1) var(--ease),
+    background var(--t-1) var(--ease),
+    transform var(--t-1) var(--ease);
+}
+
+.queue-item:hover {
+  border-color: color-mix(in oklab, var(--blue) 26%, var(--line-2));
+  background: color-mix(in oklab, var(--blue) 7%, var(--bg-2));
+  transform: translateY(-1px);
+}
+
+.queue-item.next {
+  box-shadow:
+    inset 3px 0 0 var(--blue),
+    var(--shadow-1);
+  /* The one that goes next is the one about to be read, so waiting has a direction
+     instead of being a still image. The global reduced-motion guard stops it. */
+  animation:
+    rise var(--t-2) var(--ease-out),
+    queue-breathe 2.6s var(--ease) infinite;
+}
+
+.queue-item.later {
+  box-shadow:
+    inset 3px 0 0 var(--fg-3),
+    var(--shadow-1);
+}
+
+/* The bar and the edge say "this one cuts"; a whole slab of amber would outshout the
+   notices below it, which are the same kind of fact and are barely tinted at all. */
+.queue-item.cuts {
+  border-color: var(--amber-line);
+  background: color-mix(in oklab, var(--amber) 6%, var(--bg-2));
+  box-shadow:
+    inset 3px 0 0 var(--amber),
+    var(--shadow-1);
+}
+
+@keyframes queue-breathe {
+  0%,
+  100% {
+    box-shadow:
+      inset 3px 0 0 var(--blue),
+      var(--shadow-1);
+  }
+
+  50% {
+    box-shadow:
+      inset 3px 0 0 color-mix(in oklab, var(--blue) 30%, transparent),
+      var(--shadow-1);
+  }
+}
+
+.queue-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+.queue-text {
+  color: var(--fg-0);
+  font-size: var(--fs-4);
+  line-height: 1.5;
+  overflow-wrap: break-word;
+}
+
+.queue-text em {
+  color: var(--fg-3);
+}
+
+.queue-note,
+.queue-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+.queue-tag,
+.queue-file {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  max-width: 100%;
+  padding: var(--sp-0) var(--sp-2);
+  border: 1px solid var(--line-2);
+  border-radius: var(--pill);
+  color: var(--fg-3);
+  font-size: var(--fs-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* the same amber the "stopped" notice wears, because it is the same kind of fact */
+.queue-tag.cut {
+  color: var(--amber);
+  border-color: var(--amber-line);
+  background: color-mix(in oklab, var(--amber) 8%, transparent);
+}
+
+.queue-file {
+  background: var(--bg-3);
+}
+
+/* Revealed on hover, but kept visible while focused: an opacity-0 button is still
+   focusable, and a keyboard user would otherwise type blind. Touch has no hover, so
+   there they are always shown. */
+.queue-actions {
+  display: flex;
+  flex: none;
+  gap: var(--sp-0);
+  opacity: 0;
+  transition: opacity var(--t-1) var(--ease);
+}
+
+.queue-item:hover .queue-actions,
+.queue-actions:focus-within {
+  opacity: 1;
+}
+
+.queue-actions .icon-btn {
+  color: var(--fg-3);
+}
+
+.queue-actions .icon-btn:hover {
+  color: var(--fg-1);
+}
+
+@media (hover: none) {
+  .queue-actions {
+    opacity: 1;
+  }
+}
+
+@media (max-width: 700px) {
+  .queue-card {
+    padding-inline: var(--sp-3);
+  }
+}
+
+/* ---- composer ----------------------------------------------------------------------- */
+
+.composer {
+  /* §17.3 counts the bars, not the air around them: 40 + 44 + 24. The padding is trimmed to the
+     grid so the whole bottom region stays close to that. */
+  padding: var(--sp-1) var(--sp-5);
+  background: linear-gradient(to top, var(--bg-0) 72%, transparent);
+  flex: none;
+}
+
+.composer-box {
+  display: flex;
+  flex-direction: column;
+  /* One dock, two rows: the message takes the top, the toolbar sits under it. The radius and
+     the lift are what make it read as a single elevated surface rather than a flat field. */
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+  max-width: var(--content);
+  margin: 0 auto;
+  border-radius: var(--r-16);
+  background: var(--bg-2);
+  border: 1px solid var(--line-2);
+  box-shadow: var(--shadow-2);
+  transition:
+    border-color var(--t-1) var(--ease),
+    box-shadow var(--t-1) var(--ease);
+}
+
+.composer-box:focus-within {
+  border-color: var(--acc-line);
+  box-shadow:
+    var(--shadow-2),
+    0 0 0 3px var(--acc-soft);
+}
+
+.composer-box textarea {
+  display: block;
+  /* The message owns the dock's top row: full width, a comfortable measure, and it grows
+     with the draft up to the dock's own ceiling instead of sharing one cramped line. */
+  width: 100%;
+  flex: none;
+  min-width: 0;
+  min-height: 44px;
+  max-height: 40dvh;
+  field-sizing: content;
+  resize: none;
+  border: 0;
+  outline: 0;
+  background: none;
+  padding: var(--sp-1) var(--sp-2);
+  color: var(--fg-0);
+  font-size: var(--fs-4);
+  line-height: 1.5;
+}
+
+.composer-box textarea::placeholder {
+  color: var(--fg-3);
+}
+
+/* The toolbar row: actions on the left, the provider and the quiet secondary readouts in the
+   middle, send and stop on the right — all on the dock's own surface. */
+.composer-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.composer-bar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: var(--sp-1);
+}
+
+.composer-send {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: var(--sp-1);
+  margin-left: auto;
+}
+
+.composer-bar .icon-btn {
+  width: var(--h-row);
+  height: var(--h-row);
+  min-width: var(--h-row);
+  min-height: var(--h-row);
+}
+
+.composer-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex: none;
+  max-width: 220px;
+  height: 28px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--pill);
+  border: 1px solid var(--line-2);
+  background: var(--bg-3);
+  color: var(--fg-2);
+  font-size: var(--fs-2);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+/* A chip that opens a menu reads as one. */
+.composer-chip.opens {
+  cursor: pointer;
+  color: var(--fg-1);
+}
+
+.composer-chip.opens:hover,
+.menu[open] > summary .composer-chip.opens {
+  border-color: var(--line-3);
+  color: var(--fg-0);
+}
+
+.composer-chip .chev {
+  color: var(--fg-4);
+}
+
+.composer-hints {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin-right: var(--sp-1);
+  color: var(--fg-4);
+  font-size: var(--fs-2);
+}
+
+.composer-hints kbd {
+  height: 16px;
+  min-width: 16px;
+  padding: 0 var(--sp-1);
+  font-size: var(--fs-1);
+}
+
+.send {
+  display: grid;
+  place-items: center;
+  width: var(--h-control);
+  height: var(--h-control);
+  flex: none;
+  border-radius: var(--r-8);
+  background: var(--acc);
+  color: var(--acc-ink);
+  transition:
+    background var(--t-1) var(--ease),
+    color var(--t-1) var(--ease),
+    transform 60ms var(--ease);
+}
+
+.send:hover:not(:disabled) {
+  background: var(--acc-strong);
+}
+
+.send:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.send:disabled {
+  background: var(--bg-4);
+  color: var(--fg-3);
+}
+
+.send.stop {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.send.stop:hover {
+  background: var(--red);
+  color: var(--red-ink);
+}
+
+/* ---- images the operator attaches ----------------------------------------------------- */
+
+.composer-attachments {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  /* Its own row in the dock, between the message and the toolbar — not a chip among controls. */
+  flex: none;
+  padding: var(--sp-1) 0 0;
+}
+
+.pending {
+  position: relative;
+  display: inline-flex;
+  height: 56px;
+  min-width: 56px;
+  max-width: 128px;
+  border-radius: var(--r-8);
+  overflow: hidden;
+  border: 1px solid var(--line-2);
+  background: var(--bg-3);
+}
+
+/* The whole picture, at a glance: wide ones widen the chip, up to a point. */
+.pending img {
+  width: auto;
+  max-width: 128px;
+  height: 100%;
+  object-fit: contain;
+}
+
+/* A file with no picture of its own: its name is the picture. */
+.pending-file {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: 0 var(--sp-2);
+  font: 500 11px/1.3 var(--mono);
+  color: var(--fg-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pending-x {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  color: var(--fg-0);
+  background: rgb(0 0 0 / 0.6);
+}
+
+.pending-note {
+  color: var(--fg-3);
+  font-size: var(--fs-2);
+}
+
+.msg-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  margin-top: var(--sp-2);
+}
+
+/* An attached file the page cannot picture: the name, in a chip that matches the
+   thumbnails it sits beside. */
+.msg-file {
+  display: inline-flex;
+  align-items: center;
+  max-width: 160px;
+  padding: var(--sp-1) var(--sp-2);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-8);
+  background: var(--bg-3);
+  font: 500 11px/1.3 var(--mono);
+  color: var(--fg-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attached {
+  display: block;
+  width: 160px;
+  max-height: 160px;
+  padding: 0;
+  border-radius: var(--r-8);
+  overflow: hidden;
+  border: 1px solid var(--line-2);
+  background: var(--bg-3);
+  cursor: zoom-in;
+}
+
+.attached img {
+  display: block;
+  width: 100%;
+  max-height: 158px;
+  object-fit: cover;
+}
+
+.attached-full {
+  display: block;
+  max-width: 100%;
+  max-height: 76vh;
+  margin: 0 auto;
+  border-radius: var(--r-8);
+}
+
+/* Addresses in a tool's output open where they lead. */
+.tool-pre a {
+  color: var(--blue);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}

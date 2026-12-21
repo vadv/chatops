@@ -19,12 +19,17 @@ pub(crate) fn is_final(b: &Block) -> bool {
     b.kind == Kind::Assistant && b.tool_calls().is_empty() && b.complete && !b.text().is_empty()
 }
 
-/// Idle, nothing queued, and at least `count` final answers so far.
+/// Idle, nothing queued, the turn's gate released, and at least `count` final answers so far.
 pub(crate) fn answered(h: &ThreadHandle, count: usize) -> bool {
-    let inner = h.lock();
-    inner.meta.status == IDLE
-        && inner.queue.is_empty()
-        && inner.blocks.iter().filter(|b| is_final(b)).count() >= count
+    let settled = {
+        let inner = h.lock();
+        inner.meta.status == IDLE
+            && inner.queue.is_empty()
+            && inner.blocks.iter().filter(|b| is_final(b)).count() >= count
+    };
+    // The status can read idle a moment before the turn lets its gate go, and a caller that
+    // needs the gate free — a fold, say — would otherwise race that release.
+    settled && h.gate.try_lock().is_ok()
 }
 
 pub(crate) async fn pull_due(app: &Arc<App>, at: usize) {

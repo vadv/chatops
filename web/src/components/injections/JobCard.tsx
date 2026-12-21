@@ -49,7 +49,9 @@ export async function runJob(job: Job) {
     const news = said ? ` — ${said.length > 140 ? `${said.slice(0, 140)}…` : said}` : '';
     toast(
       injected
-        ? `“${job.name}” injected into “${job.thread_title || 'thread'}”${news}`
+        ? job.target === 'new_thread'
+          ? `“${job.name}” injected into a new thread in “${job.chat_title || 'chat'}”${news}`
+          : `“${job.name}” injected into “${job.thread_title || 'thread'}”${news}`
         : `“${job.name}”: ${statusText(after.last_status, after.kind)}${news}`,
       injected ? 'ok' : 'info',
     );
@@ -119,13 +121,19 @@ export function JobCard({ job, onEdit, showThread }: { job: Job; onEdit: (job: J
         {script && <span className="job-kind">script</span>}
         <span className="job-runs num">{job.runs === 1 ? '1 run' : `${job.runs} runs`}</span>
       </div>
-      {showThread && (
-        <button type="button" className="job-thread" onClick={() => navigate(`/t/${job.thread}`)} data-tip="Open the thread">
-          <CalendarClock size={11} />
-          {job.chat_title ? `${job.chat_title} › ` : ''}
-          {job.thread_title || 'untitled'}
-        </button>
-      )}
+      {showThread &&
+        (job.target === 'new_thread' ? (
+          <span className="job-thread" data-tip="Each inject opens a fresh thread in this chat">
+            <CalendarClock size={11} />
+            {job.chat_title ? `new thread in ${job.chat_title}` : 'fresh thread per inject'}
+          </span>
+        ) : (
+          <button type="button" className="job-thread" onClick={() => navigate(`/t/${job.thread}`)} data-tip="Open the thread">
+            <CalendarClock size={11} />
+            {job.chat_title ? `${job.chat_title} › ` : ''}
+            {job.thread_title || 'untitled'}
+          </button>
+        ))}
       <div className="job-when">
         <span className="job-schedule ellipsis" data-tip={job.schedule}>
           {scheduleLabel}

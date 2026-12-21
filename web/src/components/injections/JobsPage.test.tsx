@@ -19,6 +19,7 @@ vi.mock('../ui/EditorWindow', () => ({
 const job: Job = {
   id: 'j1',
   thread: 't1',
+  target: 'thread',
   chat: 'c1',
   name: 'Watch the edge',
   schedule: '*/5 * * * *',

@@ -60,6 +60,7 @@ impl App {
             id: DRY_RUN.into(),
             thread: thread_id.to_string(),
             chat: thread.chat_id.clone(),
+            target: jobs::TARGET_THREAD.to_string(),
             name: jobs::name_from_script(code),
             schedule: String::new(),
             enabled: false,
@@ -118,8 +119,9 @@ impl App {
         }))
     }
 
-    /// Put the message into the thread — unless the thread is busy and the job skips —
-    /// and write down how it went. A scheduled run also moves `next_run` forward.
+    /// Deliver the message — into the job's thread, or into a fresh one for a
+    /// `new_thread` job — and write down how it went. A scheduled run also moves
+    /// `next_run` forward.
     async fn fire(
         self: &Arc<Self>,
         job: &Job,
@@ -131,20 +133,36 @@ impl App {
         }
         let mut next = job.clone();
         let now = ids::now_rfc3339();
-        let status: &str = match self.thread(&job.thread).await {
-            Err(_) => {
-                // Nothing to inject into any more; stop trying until someone says otherwise.
-                next.enabled = false;
-                "thread gone"
-            }
-            Ok(h) => match h.status().as_str() {
-                CLOSED => "thread closed",
-                RUNNING if job.if_busy == jobs::SKIP_IF_BUSY => "skipped",
-                _ => match self.inject(&h, job, body.to_string()).await {
+        let status: &str = if job.target == jobs::TARGET_NEW_THREAD {
+            // A fresh thread per run: the job's own thread is where it belongs, not where
+            // its messages land. Nothing here reads the owner, so it can be busy, closed
+            // or gone without mattering.
+            match self
+                .create_injection_thread(job, &job.chat, Some(job.name.clone()), body)
+                .await
+            {
+                Err(_) => "failed",
+                Ok(h) => match self.inject(&h, job, body.to_string()).await {
                     Ok(()) => "injected",
                     Err(_) => "failed",
                 },
-            },
+            }
+        } else {
+            match self.thread(&job.thread).await {
+                Err(_) => {
+                    // Nothing to inject into any more; stop trying until someone says otherwise.
+                    next.enabled = false;
+                    "thread gone"
+                }
+                Ok(h) => match h.status().as_str() {
+                    CLOSED => "thread closed",
+                    RUNNING if job.if_busy == jobs::SKIP_IF_BUSY => "skipped",
+                    _ => match self.inject(&h, job, body.to_string()).await {
+                        Ok(()) => "injected",
+                        Err(_) => "failed",
+                    },
+                },
+            }
         };
         next.last_run = Some(now.clone());
         next.last_status = Some(status.to_string());
@@ -297,14 +315,9 @@ impl App {
     }
 
     /// A watcher that stopped working is worse than none: every so many failed runs in
-    /// a row, the job's own thread hears of it.
+    /// a row, the job hears of it — in its own thread, or in a fresh one when the job
+    /// delivers to fresh threads.
     async fn tell_of_failures(self: &Arc<Self>, job: &Job) {
-        let Ok(h) = self.thread(&job.thread).await else {
-            return;
-        };
-        if h.status() == CLOSED {
-            return;
-        }
         let output: String = job
             .last_output
             .as_deref()
@@ -316,13 +329,44 @@ impl App {
             "The script “{}” failed {} times in a row.\n\nIts last output:\n{}",
             job.name, job.failures, output
         );
+        if job.target == jobs::TARGET_NEW_THREAD {
+            // The owner thread may be closed, busy or gone by now; the notice gets a
+            // fresh thread of its own instead of reloading the owner's whole context.
+            let title = format!("{} · script failed", job.name);
+            match self
+                .create_injection_thread(job, &job.chat, Some(title), &text)
+                .await
+            {
+                Err(e) => tracing::warn!(
+                    job = %job.id,
+                    error = %e.message,
+                    "could not open a thread for a failing-script notice"
+                ),
+                Ok(h) => {
+                    if let Err(e) = self.inject(&h, job, text).await {
+                        tracing::warn!(
+                            job = %job.id,
+                            error = %e.message,
+                            "could not tell the fresh thread of a failing script"
+                        );
+                    }
+                }
+            }
+            return;
+        }
+        let Ok(h) = self.thread(&job.thread).await else {
+            return;
+        };
+        if h.status() == CLOSED {
+            return;
+        }
         if let Err(e) = self.inject(&h, job, text).await {
             tracing::warn!(job = %job.id, error = %e.message, "could not tell the thread of a failing script");
         }
     }
-
-    /// `inject{ … }` from a job's script: the job's own chat and thread unless it names
-    /// another; the job's own `if_busy` when that thread is busy.
+    /// `inject{ … }` from a job's script: a thread the script names takes it as of old;
+    /// without one, a `new_thread` job opens a fresh thread in its chat (or the chat the
+    /// script names), and a `thread` job falls back to its own thread.
     async fn inject_from(
         self: &Arc<Self>,
         job: &Job,
@@ -335,24 +379,82 @@ impl App {
             }
             return Ok(Injected::DryRun);
         }
-        let thread_id = args.thread.clone().unwrap_or_else(|| job.thread.clone());
-        let thread = self
-            .thread(&thread_id)
+        match args.thread {
+            // A thread the script names is its own choice: exactly that thread, under
+            // the job's busy rules, and its title stays as it is.
+            Some(thread_id) => {
+                let thread = self
+                    .thread(&thread_id)
+                    .await
+                    .map_err(|_| format!("no thread `{thread_id}`"))?;
+                self.inject_into(&thread, job, args.chat.as_deref(), args.text)
+                    .await
+            }
+            // Without one, a `new_thread` job opens a fresh thread per injection — in the
+            // chat the script names, or its own — and never reads the job's thread.
+            None if job.target == jobs::TARGET_NEW_THREAD => {
+                let chat_id = args.chat.unwrap_or_else(|| job.chat.clone());
+                let thread = self
+                    .create_injection_thread(job, &chat_id, args.title, &args.text)
+                    .await
+                    .map_err(|e| e.message)?;
+                self.inject(&thread, job, args.text)
+                    .await
+                    .map(|()| Injected::Queued)
+                    .map_err(|e| e.message)
+            }
+            // And without one, a `thread` job says its own thread, as it always did.
+            None => {
+                let thread = self
+                    .thread(&job.thread)
+                    .await
+                    .map_err(|_| format!("no thread `{}`", job.thread))?;
+                self.inject_into(&thread, job, args.chat.as_deref(), args.text)
+                    .await
+            }
+        }
+    }
+
+    /// A fresh thread inside a chat for one injection: named by what the message or the
+    /// script says, or by the job when neither does, and marked as made by the job so
+    /// retention knows it is safe to trash once it has been idle long enough.
+    async fn create_injection_thread(
+        self: &Arc<Self>,
+        job: &Job,
+        chat_id: &str,
+        title: Option<String>,
+        text_for_fallback: &str,
+    ) -> Result<Arc<ThreadHandle>, AppError> {
+        let title = title
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| jobs::name_from(text_for_fallback));
+        self.create_thread_with_origin(chat_id, Some(title), Some(job.id.clone()))
             .await
-            .map_err(|_| format!("no thread `{thread_id}`"))?;
-        if let Some(chat) = &args.chat
-            && thread.chat_id != *chat
+    }
+
+    /// An existing thread takes the message under the job's busy rules; `chat` is the
+    /// script's claim of where the thread lives, checked when the script says it.
+    async fn inject_into(
+        self: &Arc<Self>,
+        thread: &Arc<ThreadHandle>,
+        job: &Job,
+        chat: Option<&str>,
+        text: String,
+    ) -> Result<Injected, String> {
+        if let Some(chat) = chat
+            && thread.chat_id != chat
         {
             return Err(format!(
-                "thread `{thread_id}` is not in chat `{chat}`: it is in `{}`",
-                thread.chat_id
+                "thread `{}` is not in chat `{chat}`: it is in `{}`",
+                thread.id, thread.chat_id
             ));
         }
         match thread.status().as_str() {
             CLOSED => Ok(Injected::Closed),
             RUNNING if job.if_busy == jobs::SKIP_IF_BUSY => Ok(Injected::Skipped),
             _ => self
-                .inject(&thread, job, args.text)
+                .inject(thread, job, text)
                 .await
                 .map(|()| Injected::Queued)
                 .map_err(|e| e.message),
@@ -404,5 +506,7 @@ impl App {
                 app.run_due_jobs().await;
             }
         });
+        // The retention sweep is its own task: it must never hold up the due-job loop.
+        self.start_retention();
     }
 }

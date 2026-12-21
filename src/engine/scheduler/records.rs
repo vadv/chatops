@@ -145,6 +145,9 @@ impl App {
                 None if kind == jobs::KIND_SCRIPT => jobs::QUEUE_IF_BUSY.to_string(),
                 None => jobs::SKIP_IF_BUSY.to_string(),
             },
+            // Where a run's message lands; a patch without it, and every record from
+            // before the field existed, is the old `thread`.
+            target: check_target(patch.target.as_deref())?,
             created: ids::now_rfc3339(),
             updated: ids::now_rfc3339(),
             next_run: parsed.next_after(now).map(|t| cron::stamp(&t)),
@@ -172,6 +175,9 @@ impl App {
         }
         if let Some(kind) = patch.kind {
             job.kind = jobs::check_kind(Some(&kind)).map_err(AppError::bad_request)?;
+        }
+        if let Some(target) = patch.target {
+            job.target = check_target(Some(&target))?;
         }
         let body_changed = if let Some(text) = patch
             .prompt

@@ -38,6 +38,7 @@ const thread = (id: string, chat: string, title: string, status: ThreadMeta['sta
 const job = (id: string, chat: string, threadId: string, name: string, threadTitle: string): Job => ({
   id,
   thread: threadId,
+  target: 'thread',
   chat,
   name,
   schedule: '0 6 * * *',

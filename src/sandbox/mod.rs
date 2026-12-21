@@ -106,8 +106,8 @@ pub struct Extras {
     pub inject: Option<Inject>,
 }
 
-/// What a script asks to inject: the text, and where — the job's own chat and thread
-/// unless it says.
+/// What a script asks to inject: the text, where it goes — the job's own chat and
+/// thread unless it says — and, for a fresh thread, what to call it.
 #[derive(Clone, Debug, Default, serde::Deserialize)]
 pub struct InjectArgs {
     #[serde(default)]
@@ -115,6 +115,9 @@ pub struct InjectArgs {
     #[serde(default)]
     pub thread: Option<String>,
     pub text: String,
+    /// What a fresh thread should be called; ignored when the script names a thread.
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 /// How an inject went, in the words the script reads.

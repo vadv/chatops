@@ -15,3 +15,15 @@ it('nothing shows while the thread is quiet', () => {
   const { container } = render(<StatusInstrument running={false} closed={false} waiting={false} since={null} rate={0} />);
   expect(container.querySelector('.status')).toBeNull();
 });
+
+it('a manual fold shows its phase even while the turn is idle, with no fake rate or stopwatch', () => {
+  const { container } = render(
+    <StatusInstrument running={false} closed={false} waiting={false} phase="compacting" since={null} rate={0} />,
+  );
+  const status = container.querySelector('.status')!;
+  expect(status).not.toBeNull();
+  expect(status.querySelector('.status-phase')?.textContent).toBe('compacting');
+  expect(status.querySelector('.pulse')).not.toBeNull();
+  expect(status.querySelector('.status-rate')).toBeNull();
+  expect(status.querySelector('.status-time')).toBeNull();
+});

@@ -36,10 +36,11 @@ const tool = (seq: number): ToolBlock => ({
   ms: 12,
 });
 const history = [user, step(2, 'First'), tool(3), step(4), tool(5), step(6, 'Second'), tool(7)];
-function show(blocks: Block[], status = 'running') {
+function show(blocks: Block[], status = 'running', phase?: string) {
   const store = new ThreadStore('t');
   const meta = { id: 't', chat: 'c', title: 'Test', updated: ts, status, last_seq: blocks.at(-1)?.seq, queue: [] };
   store.apply({ type: 'snapshot', blocks, meta, total: blocks.length, has_more: false });
+  if (phase !== undefined) store.apply({ type: 'phase', phase });
   vi.mocked(useThread).mockReturnValue(store.getSnapshot());
   return <ThreadView id="t" />;
 }
@@ -100,4 +101,73 @@ it('changes the window in the thread menu without changing ordinary messages', (
     expect(messages()).toEqual(['First', 'Second']);
     expect(JSON.parse(localStorage.getItem(PREF_THINKING)!)).toBe(label === 'All' ? 'all' : count);
   }
+});
+
+// §7.5: a turn that was stopped leaves its last assistant unfinished on the wire. That
+// unfinished block is finished news, not a live one — it must not keep the amber ring or the
+// live Thinking, while its text and the stop notice stay readable.
+it('leaves a stopped turn’s unfinished assistant inert — no live row, no live Thinking', () => {
+  const unfinished: AssistantBlock = {
+    kind: 'assistant',
+    seq: 2,
+    ts,
+    complete: false,
+    parts: [{ t: 'thinking', text: 'considering the alert', ms: null }],
+  };
+  const stopped: Block = { kind: 'system', seq: 3, ts, text: 'Stopped by user.', code: 'stopped', complete: true };
+  const { container } = render(show([unfinished, stopped], 'idle'));
+  expect(container.querySelector('.tl-row.is-live')).toBeNull();
+  expect(container.querySelector('.thinking.live')).toBeNull();
+  expect(container.querySelector('.thinking-label')?.textContent).toBe('Thought');
+  expect(container.textContent).toContain('considering the alert');
+  expect(container.textContent).toContain('Stopped by user.');
+});
+
+it('keeps only the new turn live when an older assistant was left unfinished', () => {
+  const old: AssistantBlock = { kind: 'assistant', seq: 2, ts, complete: false, parts: [{ t: 'text', text: 'Old', ms: null }] };
+  const again: Block = { kind: 'user', seq: 3, ts, text: 'Again', complete: true };
+  const fresh: AssistantBlock = {
+    kind: 'assistant',
+    seq: 4,
+    ts,
+    complete: false,
+    parts: [{ t: 'thinking', text: 'new reasoning', ms: null }],
+  };
+  const { container } = render(show([old, again, fresh], 'running'));
+  const live = Array.from(container.querySelectorAll('.tl-row.is-live'), (el) => el.getAttribute('data-seq'));
+  expect(live).toEqual(['4']);
+});
+
+it('keeps a normally streaming assistant live', () => {
+  const streaming: AssistantBlock = {
+    kind: 'assistant',
+    seq: 2,
+    ts,
+    complete: false,
+    parts: [{ t: 'thinking', text: 'streaming thought', ms: null }],
+  };
+  const { container } = render(show([user, streaming], 'running'));
+  expect(container.querySelector('.tl-row.is-live')?.getAttribute('data-seq')).toBe('2');
+  expect(container.querySelector('.thinking.live')).not.toBeNull();
+  expect(container.querySelector('.thinking-label')?.textContent).toBe('Thinking');
+});
+
+// §8.4: a manual fold keeps the turn idle, so the phase — not `running` — is what makes it
+// visible. The global indicators (the header instrument and the timeline's working row) must
+// show it, and must disappear once the phase returns to idle.
+it('shows the global fold indicators while a manual compact runs on an idle thread', () => {
+  const { container } = render(show(history, 'idle', 'compacting'));
+  expect(container.querySelector('.status .status-phase')?.textContent).toBe('compacting');
+  expect(container.querySelector('.working .shimmer')?.textContent).toBe('Folding older blocks into the digest…');
+});
+
+it('hides the fold indicators once the phase returns to idle', () => {
+  const { container } = render(show(history, 'idle'));
+  expect(container.querySelector('.status')).toBeNull();
+  expect(container.querySelector('.working')).toBeNull();
+});
+
+it('still shows the fold indicators when the turn is running and folding', () => {
+  const { container } = render(show(history, 'running', 'compacting'));
+  expect(container.querySelector('.status .status-phase')?.textContent).toBe('compacting');
 });

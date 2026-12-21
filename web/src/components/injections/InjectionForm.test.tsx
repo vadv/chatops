@@ -54,6 +54,16 @@ it('schedules a message without a kind field it does not need', async () => {
   expect(body).toMatchObject({ thread: 't1', kind: 'message', prompt: 'Check the edge' });
 });
 
+it('schedules an isolated new thread for every injection', async () => {
+  render(<InjectionForm thread="t1" onDone={vi.fn()} />);
+  fireEvent.change(screen.getByPlaceholderText(/Check certificate expiry/), { target: { value: 'Check the edge' } });
+  fireEvent.click(screen.getByRole('tab', { name: 'New thread per injection' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Schedule' }));
+  await waitFor(() => expect(posts().some(([u]) => String(u).endsWith('/jobs'))).toBe(true));
+  const body = JSON.parse(String(posts().find(([u]) => String(u).endsWith('/jobs'))?.[1]?.body));
+  expect(body).toMatchObject({ thread: 't1', target: 'new_thread', prompt: 'Check the edge' });
+});
+
 it('takes a script, tries it without scheduling, then schedules it as one', async () => {
   render(<InjectionForm thread="t1" onDone={vi.fn()} />);
   fireEvent.click(screen.getByRole('tab', { name: 'Script' }));

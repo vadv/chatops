@@ -24,6 +24,7 @@ const thread = (over: Partial<ThreadMeta> = {}): ThreadMeta => ({
 const job = (over: Partial<Job> = {}): Job => ({
   id: 'j1',
   thread: 't1',
+  target: 'thread',
   chat: 'c1',
   name: 'nightly-check',
   schedule: '0 3 * * *',

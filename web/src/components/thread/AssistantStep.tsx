@@ -163,6 +163,7 @@ export const AssistantStep = memo(function AssistantStep({
   onPin,
   turnRunning = false,
   waitingCall,
+  active,
 }: {
   block: AssistantBlock;
   /** The previous model call's counts, to flag a cache that did not grow with the prompt. */
@@ -177,12 +178,20 @@ export const AssistantStep = memo(function AssistantStep({
   onPin?: (seq: number, index: number, full: boolean) => void;
   /** The turn is in play: its tool calls can still be running. */
   turnRunning?: boolean;
+  /**
+   * The block is the turn's current one: the last block, while the turn is still in play. A
+   * stopped or failed turn leaves its assistant unfinished on the wire, and that unfinished
+   * block must not read as live. Absent keeps the old "unfinished means live" behaviour.
+   */
+  active?: boolean;
   /** The call id of the question that is still open. */
   waitingCall?: string;
   /** Output running tools have pushed, by the seq of their block. */
   liveOutput: Record<number, string>;
 }) {
-  const live = !block.complete;
+  // Live means "still being written now", which needs both an unfinished block and the turn
+  // still in play; an unfinished block of an over turn is finished news, not a live one.
+  const live = (active ?? true) && !block.complete;
   // The runs are found once per step, not once per part.
   const runs = callRuns(block.parts);
   const text = block.parts
@@ -206,7 +215,7 @@ export const AssistantStep = memo(function AssistantStep({
               key={i}
               text={part.text}
               ms={part.ms}
-              live={isLive(block, i)}
+              live={live && isLive(block, i)}
               open={showThinking && !!thoughts?.has(i)}
               paused={paused}
               onPin={(full) => onPin?.(block.seq, i, full)}
@@ -215,7 +224,7 @@ export const AssistantStep = memo(function AssistantStep({
         }
         // A local link is taken here even while the text streams: the click must not leave
         // the page, and there is simply nothing to open until the answer is finished.
-        if (part.t === 'text') return <Markdown key={i} text={part.text} caret={isLive(block, i)} onLocalLink={openLocalFile} />;
+        if (part.t === 'text') return <Markdown key={i} text={part.text} caret={live && isLive(block, i)} onLocalLink={openLocalFile} />;
         // Keep the same card mounted when a second streamed call makes it a group.
         const run = runs.find((r) => r[0] === i);
         if (!run) return null;

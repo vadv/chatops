@@ -22,7 +22,10 @@ export function StatusInstrument({
   since: number | null;
   rate: number;
 }) {
-  const now = useNow(100, running);
+  // A manual fold runs while the turn is idle, so `phase` — not `running` — is what makes it
+  // visible; the pill has to appear on `compacting` even with no turn in flight.
+  const compacting = phase === 'compacting';
+  const now = useNow(100, running || compacting);
 
   if (running) {
     return (
@@ -31,6 +34,14 @@ export function StatusInstrument({
         <span className="status-phase">{phaseLabel(phase)}</span>
         {since !== null && <span className="status-time num">{stopwatch(now - since)}</span>}
         <span className="status-rate num">~{rate} tok/s</span>
+      </span>
+    );
+  }
+  if (compacting) {
+    return (
+      <span className="status" role="status" data-tip="Folding older blocks into the digest; the turn waits for it">
+        <span className="pulse" />
+        <span className="status-phase">{phaseLabel(phase)}</span>
       </span>
     );
   }

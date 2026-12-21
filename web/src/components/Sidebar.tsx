@@ -65,6 +65,9 @@ function usePinned(): [string[], (id: string) => void, (ids: string[]) => void] 
 
 export const ThreadRow = memo(function ThreadRow({ thread, active, seen = NO_SEEN }: { thread: ThreadMeta; active: boolean; seen?: Seen }) {
   const running = thread.status === 'running';
+  // A manual fold keeps the thread idle, so the phase — not `running` — is what marks it busy;
+  // the row has to say `compacting` outside the open thread too.
+  const compacting = thread.phase === 'compacting';
   const signal = threadSignal(thread, seen);
   const [pinned, togglePin] = usePinned();
   const isPinned = pinned.includes(thread.id);
@@ -102,7 +105,7 @@ export const ThreadRow = memo(function ThreadRow({ thread, active, seen = NO_SEE
           <span className={cx('row-title', 'ellipsis', signal === 'unread' && 'unread')}>{thread.title || <em>untitled</em>}</span>
           {signal === 'waiting' ? (
             <span className="row-phase wait">needs you</span>
-          ) : running ? (
+          ) : running || compacting ? (
             <span className="row-phase">{phaseLabel(thread.phase)}</span>
           ) : signal === 'error' ? (
             <span className="row-phase failed">error</span>

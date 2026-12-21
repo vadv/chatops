@@ -198,6 +198,18 @@ impl App {
         chat_id: &str,
         title: Option<String>,
     ) -> Result<Arc<ThreadHandle>, AppError> {
+        self.create_thread_with_origin(chat_id, title, None).await
+    }
+
+    /// As `create_thread`, but marks the thread as made by an injection, when an
+    /// injection made it. The marker is on the metadata before the thread is written
+    /// or announced, so no snapshot ever shows a thread whose origin arrives later.
+    pub(super) async fn create_thread_with_origin(
+        self: &Arc<Self>,
+        chat_id: &str,
+        title: Option<String>,
+        created_by_job: Option<String>,
+    ) -> Result<Arc<ThreadHandle>, AppError> {
         self.store.read_chat_meta(chat_id).await?;
         let now = ids::now_rfc3339();
         let meta = ThreadMeta {
@@ -214,6 +226,7 @@ impl App {
             // What the new-thread form had preselected becomes this thread's own choice right
             // here: from now on only `meta.provider` decides where its turns go.
             provider: self.providers.read().await.default.clone(),
+            created_by_job,
         };
         self.store.create_thread(&meta, &ids::nonce()).await?;
         let h = self.load_thread(chat_id, &meta.id).await?;
@@ -582,6 +595,26 @@ impl App {
             cancel.cancel();
         }
         let _permit = h.gate.lock().await;
+        let previous_status = h.status();
+        h.set_status(CLOSED);
+        if let Err(error) = self.trash_thread(&h).await {
+            h.set_status(&previous_status);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// The move itself, for a caller holding the gate and having closed the thread. The maps
+    /// stay intact until the transcript move succeeds; on error the caller can restore status
+    /// without leaving a live-looking handle that has already disappeared from the engine.
+    pub(super) async fn trash_thread(
+        self: &Arc<Self>,
+        h: &Arc<ThreadHandle>,
+    ) -> Result<(), AppError> {
+        let pending = h.meta().waiting_for_user;
+        self.store
+            .trash(&self.store.thread_dir_path(&h.chat_id, &h.id))
+            .await?;
         self.threads
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -590,10 +623,6 @@ impl App {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&h.id);
-        let pending = h.meta().waiting_for_user;
-        self.store
-            .trash(&self.store.thread_dir_path(&h.chat_id, &h.id))
-            .await?;
         // Artifacts live outside the thread dir; trash them too.
         let artifacts_dir = self
             .store

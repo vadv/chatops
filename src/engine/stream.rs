@@ -654,6 +654,7 @@ mod tests {
                 last_error: None,
                 waiting_for_user: None,
                 provider: "mock".into(),
+                created_by_job: None,
             },
             blocks: vec![Block::user(1, "2026-01-01T00:00:00Z", "one"), b],
             queue: Vec::new().into(),

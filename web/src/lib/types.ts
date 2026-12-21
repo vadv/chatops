@@ -122,10 +122,15 @@ export interface Queued {
   attachments?: string[];
 }
 
+/** Where a run's message lands: the job's own thread, or a fresh one per injection. */
+export type JobTarget = 'thread' | 'new_thread';
+
 /** A scheduled injection: a message put into a thread on a schedule. */
 export interface Job {
   id: string;
   thread: string;
+  /** Where a run's message lands; a record from before this field reads as `thread`. */
+  target: JobTarget;
   chat: string;
   name: string;
   /** As written: a cron, `every 30m`, or `once <time>`. */
@@ -155,6 +160,7 @@ export interface Job {
 
 export type JobInput = {
   thread?: string;
+  target?: JobTarget;
   kind?: Job['kind'];
   name?: string;
   prompt?: string;
@@ -200,6 +206,8 @@ export interface ThreadMeta {
   phase?: string | null;
   created: string;
   updated: string;
+  /** Set when a new-thread injection created this conversation; retention uses it. */
+  created_by_job?: string;
   digest_upto: number;
   last_error: string | null;
   /** Explicit wait_for_user question; absent during ordinary idle. */

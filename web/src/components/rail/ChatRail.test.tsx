@@ -52,6 +52,7 @@ const shell: ShellInfo = { id: 's-1', name: 'shell-test', created: new Date(Date
 const job: Job = {
   id: 'j1',
   thread: 't1',
+  target: 'thread',
   chat: 'c1',
   name: 'nightly-check',
   schedule: '0 3 * * *',
