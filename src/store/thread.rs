@@ -22,13 +22,26 @@ impl Store {
             if !entry.file_type().await.map(|t| t.is_dir()).unwrap_or(false) {
                 continue;
             }
-            let Ok(src) = tokio::fs::read_to_string(entry.path().join("state.md")).await else {
-                continue;
+            let src = match tokio::fs::read_to_string(entry.path().join("state.md")).await {
+                Ok(src) => src,
+                Err(_) => {
+                    tracing::warn!(thread = ?entry.file_name(), "thread state cannot be read; skipped");
+                    continue;
+                }
             };
             match from_meta::<StateDoc>(&src) {
-                Ok(state) => out.push((state.meta, state.queue.len())),
+                Ok(state) => {
+                    if state.meta.chat != chat
+                        || state.meta.id.as_str() != entry.file_name()
+                        || !ids::is_ulid(&state.meta.id)
+                    {
+                        tracing::warn!(thread = ?entry.file_name(), "thread state does not match its directory");
+                        continue;
+                    }
+                    out.push((state.meta, state.queue.len()))
+                }
                 Err(e) => {
-                    tracing::warn!(path = ?entry.path(), error = %e.message, "unreadable thread state")
+                    tracing::warn!(thread = ?entry.file_name(), error = %e.message, "unreadable thread state")
                 }
             }
         }

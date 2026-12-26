@@ -163,24 +163,40 @@ impl Jobs {
         Ok(())
     }
 
-    pub async fn list(&self) -> Vec<Job> {
+    /// Every job, and the files that could not be read (the directory itself, when even listing
+    /// failed). A list with any of those is incomplete, and nothing may be decided from it: a
+    /// thread that owns an unreadable job still owns it.
+    pub async fn list_checked(&self) -> (Vec<Job>, Vec<String>) {
         let mut out = Vec::new();
-        let Ok(mut rd) = tokio::fs::read_dir(&self.dir).await else {
-            return out;
+        let mut unreadable = Vec::new();
+        let mut rd = match tokio::fs::read_dir(&self.dir).await {
+            Ok(rd) => rd,
+            Err(_) => return (out, vec!["jobs directory".into()]),
         };
-        while let Ok(Some(entry)) = rd.next_entry().await {
+        loop {
+            let entry = match rd.next_entry().await {
+                Ok(Some(entry)) => entry,
+                Ok(None) => break,
+                Err(_) => {
+                    unreadable.push("jobs directory".into());
+                    break;
+                }
+            };
             if entry.path().extension().is_none_or(|e| e != "md") {
                 continue;
             }
+            let name = || entry.file_name().to_string_lossy().into_owned();
             let Ok(src) = tokio::fs::read_to_string(entry.path()).await else {
+                unreadable.push(name());
                 continue;
             };
-            if let Ok(job) = store::from_meta::<Job>(&src) {
-                out.push(job);
+            match store::from_meta::<Job>(&src) {
+                Ok(job) => out.push(job),
+                Err(_) => unreadable.push(name()),
             }
         }
         out.sort_by(|a, b| a.created.cmp(&b.created));
-        out
+        (out, unreadable)
     }
 
     fn file(&self, id: &str) -> PathBuf {

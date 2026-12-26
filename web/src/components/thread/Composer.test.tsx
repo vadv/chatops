@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Toasts } from '../Toasts';
 import { pointThreadAt } from '../../lib/actions';
 import { store, type State } from '../../lib/store';
-import { Composer } from './Composer';
+import { Composer, UnsentDraft } from './Composer';
 
 // A service with a server on it and one preselected: the composer refuses to send a thread that
 // has nowhere to ask, so a test that sends needs one.
@@ -179,6 +179,17 @@ describe('Composer with attachments', () => {
     // The untrimmed text is back, and the chip came back exactly once.
     expect(area.value).toBe('  what is this?  ');
     expect(screen.getAllByRole('img', { name: 'shot.png' })).toHaveLength(1);
+  });
+
+  it('keeps the text copyable if the thread disappears while posting', async () => {
+    holdPost = true;
+    const { container, rerender } = render(<Composer thread="gone" chat="c1" running={false} disabled={false} provider="deepseek" />);
+    fireEvent.change(container.querySelector('textarea')!, { target: { value: 'keep this' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(postsTo('/messages')).toHaveLength(1));
+    rerender(<UnsentDraft thread="gone" />);
+    releasePost?.(new Response('{}', { status: 404 }));
+    expect(await screen.findByRole('textbox', { name: 'Unsent draft' })).toHaveValue('keep this');
   });
 
   it('a failed post keeps the unsent text and any draft typed while it was in flight', async () => {

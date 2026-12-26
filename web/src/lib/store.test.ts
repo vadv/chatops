@@ -135,6 +135,33 @@ it('a load that answers late keeps what the stream brought while it was out', as
   expect(store.state.threads.t1).toBeUndefined();
 });
 
+it('a thread deleted before this screen ever saw it is not brought back by a late answer', async () => {
+  const c1 = chatMeta('c1', '2026-01-01T00:00:00.000Z');
+  const t5 = threadMeta('t5', 'c1', '2026-01-01T00:00:00.000Z');
+  const t6 = threadMeta('t6', 'c1', '2026-01-01T00:00:00.000Z');
+  store.state = { ...store.state, ready: false, chats: [], threads: {}, seen: {} };
+  let answer!: (b: Bootstrap) => void;
+  vi.mocked(api.bootstrap).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+  );
+  const pending = store.load();
+  // The initial snapshot still includes t5, which this browser has never seen.
+  store.apply({ type: 'thread_deleted', data: { id: 't5', chat: c1.id } });
+  answer(bootstrapAnswer([c1], [t5, t6]));
+  await pending;
+  expect(store.state.threads.t5).toBeUndefined();
+  expect(store.state.threads.t6?.id).toBe('t6');
+  expect(store.state.seen.t5).toBeUndefined();
+  // The next load, read after the deletion, agrees with the event: nothing is remembered against it.
+  vi.mocked(api.bootstrap).mockResolvedValueOnce(bootstrapAnswer([c1], [t6]));
+  await store.load();
+  expect(store.state.threads.t6?.id).toBe('t6');
+  expect(store.state.threads.t5).toBeUndefined();
+});
+
 it('a load answered after a newer load is not written over it', async () => {
   store.state = { ...store.state, ready: true, chats: [], threads: {}, seen: {} };
   let first!: (b: Bootstrap) => void;

@@ -80,8 +80,8 @@ class Store {
     stream: { up: false, changedAt: Date.now(), readAt: 0 },
   };
 
-  /** Bumped by every load: only the newest request may write its snapshot. */
-  private loadGen = 0;
+  /** Only the newest bootstrap can publish, and it must not revive a deleted thread. */
+  private deletedDuringLoad?: Set<string>;
 
   private listeners = new Set<() => void>();
 
@@ -100,16 +100,22 @@ class Store {
   }
 
   async load() {
-    const gen = ++this.loadGen;
+    const deleted = new Set<string>();
+    this.deletedDuringLoad = deleted;
     // What the stream has touched since the request went out. The answer describes the world
     // as of before the request: anything that differs from these is an event, and newer.
     const beforeThreads = this.state.threads;
     const beforeChats = this.state.chats;
-    const b = await api.bootstrap();
-    // An older request resolving after a newer one is answered by the newer snapshot alone.
-    if (gen !== this.loadGen) return;
+    let b;
+    try {
+      b = await api.bootstrap();
+      if (this.deletedDuringLoad !== deleted) return;
+    } finally {
+      if (this.deletedDuringLoad === deleted) this.deletedDuringLoad = undefined;
+    }
     const threads: Record<string, ThreadMeta> = {};
     for (const t of b.threads) {
+      if (deleted.has(t.id)) continue;
       const live = this.state.threads[t.id];
       if (live === beforeThreads[t.id])
         threads[t.id] = t; // untouched by events: the snapshot speaks
@@ -130,7 +136,7 @@ class Store {
     for (const c of this.state.chats) if (!chats.some((x) => x.id === c.id) && c !== beforeChats.find((x) => x.id === c.id)) chats.push(c);
     // A thread met for the first time is read up to its last event: history is not unread.
     const seen = { ...this.state.seen };
-    if (!this.state.ready) for (const t of b.threads) if (!(t.id in seen)) seen[t.id] = t.last_seq;
+    if (!this.state.ready) for (const t of Object.values(threads)) if (!(t.id in seen)) seen[t.id] = t.last_seq;
     this.set({
       ready: true,
       providers: b.providers,
@@ -208,10 +214,11 @@ class Store {
       }
       case 'thread_deleted': {
         const { id } = event.data as { id: string };
-        if (!s.threads[id]) break;
+        this.deletedDuringLoad?.add(id);
+        threadStores.delete(id);
+        if (!s.threads[id] && !(id in s.seen)) break;
         const threads = { ...s.threads };
         delete threads[id];
-        threadStores.delete(id);
         const seen = { ...s.seen };
         delete seen[id];
         // `setSeen` writes only `seen`, so the threads it just lost would stay on screen until

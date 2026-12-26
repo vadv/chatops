@@ -28,6 +28,9 @@ pub async fn get(State(app): State<Arc<App>>) -> ApiResult<Json<Value>> {
 }
 
 pub async fn empty_trash(State(app): State<Arc<App>>) -> ApiResult<Json<Value>> {
+    // With the sweep's moves locked out: nothing lands in the trash midway, to be counted by
+    // one call and deleted by the other.
+    let _moves = app.moves.read().await;
     let removed = app.store.empty_trash().await?;
     Ok(Json(json!({ "removed": removed })))
 }

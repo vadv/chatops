@@ -53,25 +53,51 @@ impl App {
         out
     }
 
+    /// A late run must not resurrect a deleted job or undo a change of owner.
     pub(super) async fn save_job(&self, job: Job, prompt: &str) -> Result<Value, AppError> {
-        self.job_store.write(&job, prompt).await?;
-        {
-            let mut jobs = self.jobs.write().await;
-            match jobs.iter_mut().find(|j| j.id == job.id) {
-                Some(existing) => *existing = job.clone(),
-                None => jobs.push(job.clone()),
+        let owner = job.thread.clone();
+        self.publish_job(job, prompt, Some(&owner)).await
+    }
+
+    async fn publish_job(
+        &self,
+        job: Job,
+        prompt: &str,
+        previous_owner: Option<&str>,
+    ) -> Result<Value, AppError> {
+        let value = self.job_api(&job, prompt).await;
+        let _moves = self.moves.read().await;
+        let mut jobs = self.jobs.write().await;
+        let existing = jobs.iter_mut().find(|known| known.id == job.id);
+        if let Some(owner) = previous_owner {
+            let current = existing
+                .as_ref()
+                .ok_or_else(|| AppError::not_found("injection"))?;
+            if current.thread != owner {
+                return Err(AppError::conflict("injection owner changed"));
             }
         }
+        // A new owner may have gone to the trash while the request was being validated.
+        if previous_owner != Some(job.thread.as_str())
+            && !self.thread_in_chat(&job.chat, &job.thread)
+        {
+            return Err(AppError::not_found("thread"));
+        }
+        self.job_store.write(&job, prompt).await?;
+        match existing {
+            Some(current) => *current = job,
+            None => jobs.push(job),
+        }
         self.jobs_changed.notify_one();
-        let value = self.job_api(&job, prompt).await;
         self.bus.send(json!({ "type": "job", "data": value }));
         Ok(value)
     }
 
     pub async fn delete_job(&self, id: &str) -> Result<(), AppError> {
+        let mut jobs = self.jobs.write().await;
         self.job_store.read(id).await?; // 404 when it is not there
         self.job_store.delete(id).await?;
-        self.jobs.write().await.retain(|j| j.id != id);
+        jobs.retain(|j| j.id != id);
         self.bus
             .send(json!({ "type": "job_deleted", "data": { "id": id } }));
         Ok(())
@@ -159,7 +185,7 @@ impl App {
             failures: 0,
             state: Value::Null,
         };
-        self.save_job(job, &body).await
+        self.publish_job(job, &body, None).await
     }
 
     pub async fn update_job(
@@ -168,6 +194,7 @@ impl App {
         patch: JobPatch,
     ) -> Result<Value, AppError> {
         let (mut job, mut body) = self.job_store.read(id).await?;
+        let owner = job.thread.clone();
         if let Some(thread_id) = patch.thread {
             let thread = self.thread(&thread_id).await?;
             job.thread = thread_id;
@@ -225,6 +252,6 @@ impl App {
                 .map(|t| cron::stamp(&t));
         }
         job.updated = ids::now_rfc3339();
-        self.save_job(job, &body).await
+        self.publish_job(job, &body, Some(&owner)).await
     }
 }

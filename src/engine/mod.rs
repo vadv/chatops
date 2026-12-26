@@ -133,6 +133,8 @@ pub struct App {
     pub(super) chat_of: RwLock<HashMap<String, String>>,
     /// Serializes loads so a thread never gets two handles (and two writers).
     pub(super) loading: AsyncMutex<()>,
+    /// A sweep moves one thread exclusively against job publication, chat deletion and Empty.
+    pub(super) moves: AsyncRwLock<()>,
     /// One HTTP client for the process. There is no per-provider TLS, proxy or timeout to
     /// configure, and a cache keyed by URL hands two threads on two providers a brand new
     /// client on every single call.
@@ -216,6 +218,7 @@ impl App {
             threads: Mutex::new(HashMap::new()),
             chat_of: RwLock::new(HashMap::new()),
             loading: AsyncMutex::new(()),
+            moves: AsyncRwLock::new(()),
             client,
             notifications,
             jobs: AsyncRwLock::new(Vec::new()),
@@ -348,6 +351,7 @@ impl App {
             keys: None,
             docker_host: None,
             secrets_key: key,
+            ordinary_thread_retention: crate::config::ThreadRetention::Off,
             #[cfg(debug_assertions)]
             dev_check: false,
             #[cfg(debug_assertions)]
@@ -404,7 +408,14 @@ impl App {
             }
         }
         self.job_store.init().await?;
-        *self.jobs.write().await = self.job_store.list().await;
+        let (jobs, unreadable) = self.job_store.list_checked().await;
+        if !unreadable.is_empty() {
+            tracing::warn!(
+                count = unreadable.len(),
+                "injections could not be read in full; the retention sweep moves nothing until they can"
+            );
+        }
+        *self.jobs.write().await = jobs;
         Ok(())
     }
 
@@ -472,6 +483,15 @@ impl App {
             .unwrap_or_else(|e| e.into_inner())
             .get(id)
             .cloned()
+    }
+
+    /// Includes cold threads, excludes any leftover artifacts of retired threads.
+    pub(crate) fn thread_in_chat(&self, chat_id: &str, thread_id: &str) -> bool {
+        self.chat_of
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(thread_id)
+            .is_some_and(|chat| chat == chat_id)
     }
 
     pub fn memory_changed(&self, chat_id: &str) {
