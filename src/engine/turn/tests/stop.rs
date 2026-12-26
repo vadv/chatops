@@ -436,3 +436,86 @@ async fn finish_abandoned_does_not_deadlock_and_pairs_the_assistant() {
         .collect();
     assert_eq!(roles, ["assistant", "tool"]);
 }
+
+#[tokio::test]
+async fn interrupting_a_tool_that_ignores_cancel_does_not_hang_on_live_output() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::for_tests(dir.path()).await;
+    let started = Arc::new(AtomicBool::new(false));
+    let tool_started = started.clone();
+    Arc::get_mut(&mut app).unwrap().tools.register(
+        tools::ToolSpec::new("test_never_finishes", "test", true, "hangs", json!({})).always(),
+        move |ctx, _| {
+            let tool_started = tool_started.clone();
+            async move {
+                tool_started.store(true, Ordering::SeqCst);
+                // Hold the ToolCtx (and its live-output sender) across an await that never
+                // resolves and never observes `cancel`, like a stuck HTTP request.
+                std::future::pending::<()>().await;
+                drop(ctx);
+                Ok(String::new())
+            }
+        },
+    );
+
+    let chat = app
+        .store
+        .create_chat_with("c", "default", crate::store::MODE_ACT, vec![])
+        .await
+        .unwrap();
+    let h = app.create_thread(&chat.id, None).await.unwrap();
+    let ts = ids::now_rfc3339();
+    {
+        let mut w = h.writer.lock().await;
+        w.begin(&Block::assistant(1, &ts, ""));
+        w.part_begin(
+            "call",
+            Some(&json!({ "id": "c1", "name": "test_never_finishes" })),
+        );
+        w.push("{}");
+        w.part_end("call", None);
+        w.end(Some(&json!({ "stop": "tool_calls" })));
+        w.sync().await.unwrap();
+    }
+    let calls: Vec<ToolCall> = {
+        let (_, blocks) = app.store.read_transcript(&chat.id, &h.id).await.unwrap();
+        let calls = blocks[0]
+            .tool_calls()
+            .into_iter()
+            .map(|(c, args)| ToolCall {
+                id: c.id,
+                name: c.name,
+                args,
+            })
+            .collect();
+        h.lock().blocks = blocks;
+        calls
+    };
+
+    let cancel = CancellationToken::new();
+    let task = tokio::spawn({
+        let app = app.clone();
+        let h = h.clone();
+        let cancel = cancel.clone();
+        async move { run_tools(&app, &h, calls, &cancel).await }
+    });
+
+    assert!(
+        wait_until(Duration::from_secs(5), || started.load(Ordering::SeqCst)).await,
+        "the tool never started"
+    );
+    cancel.cancel();
+
+    tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .expect("run_tools hung waiting for live-output forwarders after cancel")
+        .unwrap()
+        .unwrap();
+    let blocks = h.blocks();
+    assert_eq!(blocks.len(), 2, "assistant + cancelled tool result");
+    assert_eq!(blocks[1].kind, Kind::Tool);
+    assert!(blocks[1].complete);
+    assert_eq!(blocks[1].output, "cancelled");
+}

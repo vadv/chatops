@@ -103,23 +103,26 @@ pub async fn run_tools(
             (result, started.elapsed().as_millis() as u64)
         }
     });
-    let all = join_all(futs);
-    tokio::pin!(all);
-    // Dropping the futures on stop cancels cooperative tools at their next await point.
-    // A tool tidying up after a stop — killing the command it had started — gets a moment.
-    let results: Vec<Result<(tools::ToolResult, u64), ()>> = tokio::select! {
-        results = &mut all => results.into_iter().map(Ok).collect(),
-        _ = cancel.cancelled() => {
-            match tokio::time::timeout(Duration::from_millis(1_500), &mut all).await {
-                Ok(results) => results.into_iter().map(Ok).collect(),
-                Err(_) => calls.iter().map(|_| Err(())).collect(),
+    let results: Vec<Result<(tools::ToolResult, u64), ()>> = {
+        let all = join_all(futs);
+        tokio::pin!(all);
+        // Dropping the futures on stop cancels cooperative tools at their next await point.
+        // A tool tidying up after a stop — killing the command it had started — gets a moment.
+        tokio::select! {
+            results = &mut all => results.into_iter().map(Ok).collect(),
+            _ = cancel.cancelled() => {
+                match tokio::time::timeout(Duration::from_millis(1_500), &mut all).await {
+                    Ok(results) => results.into_iter().map(Ok).collect(),
+                    Err(_) => calls.iter().map(|_| Err(())).collect(),
+                }
             }
         }
     };
+    // Drop `all` above before awaiting the forwarders: an unfinished future still holds its
+    // `ToolCtx`, whose live-output sender would otherwise keep `rx` open and hang this loop.
     for forward in forwards {
         let _ = forward.await;
     }
-
     let artifacts_root = app.store.chat_dir(&h.chat_id).join("artifacts");
     let manifest_file =
         crate::artifacts::manifest_path(&app.store.thread_dir_path(&h.chat_id, &h.id));
