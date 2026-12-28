@@ -99,13 +99,15 @@ pub struct ProvidersPatch {
 impl ProviderPatch {
     /// A form row becomes a provider, keeping the key it already holds.
     ///
-    /// A key belongs to a row, not to a URL: two rows may serve the same server with different
-    /// keys, so a URL can never say which key a row keeps. A row that names no key inherits one
-    /// only from a row it identifies by name — its copy source, or itself under `previous_name`.
-    /// The browser never holds a key, so this is the only place one survives an edit.
+    /// A key is found by the row's name, never by its URL: two rows may serve the same server
+    /// with different keys. A row that names no key inherits one only from a row it identifies
+    /// by name — its copy source, or itself under `previous_name` — and only while that row's
+    /// URL is still the submitted one. The URL is a guard, not a lookup: a key must not be sent
+    /// to a host it was never saved for. The browser never holds a key, so this is the only
+    /// place one survives an edit.
     fn into_provider(self, stored: &ProviderConfig) -> Provider {
-        // `validate` trims the trailing slash on save; do it here too, or a URL typed with one
-        // misses the stored row and loses its key.
+        // `validate` trims the trailing slash on save; do it here too, so a URL typed with one
+        // still matches the stored row it was saved under.
         let base_url = self.base_url.trim().trim_end_matches('/').to_string();
         let name = self.name.trim().to_string();
         let api_key = match self.key {
@@ -114,7 +116,12 @@ impl ProviderPatch {
                 Secret((!key.is_empty()).then(|| key.to_string()))
             }
             None => {
-                let by_name = |n: &str| stored.find(n).map(|p| p.api_key.clone());
+                let by_name = |n: &str| {
+                    stored
+                        .find(n)
+                        .filter(|p| p.base_url == base_url)
+                        .map(|p| p.api_key.clone())
+                };
                 self.inherit_from
                     .as_deref()
                     .map(str::trim)
@@ -294,6 +301,20 @@ mod tests {
             clone.into_provider(&stored).api_key.get(),
             Some("sk-second-2222")
         );
+    }
+
+    /// A key is not sent to a host it was never saved for: naming a stored row at a different
+    /// URL inherits nothing, whether the name comes from an edit or from a clone. The operator
+    /// types a key for the new host instead.
+    #[test]
+    fn a_key_does_not_follow_its_row_to_another_host() {
+        let mut renamed = row("home", "https://elsewhere.example/v1", None);
+        renamed.previous_name = Some("home".into());
+        assert_eq!(renamed.into_provider(&stored()).api_key.get(), None);
+
+        let mut clone = row("home copy", "https://elsewhere.example/v1", None);
+        clone.inherit_from = Some("home".into());
+        assert_eq!(clone.into_provider(&stored()).api_key.get(), None);
     }
 
     /// What the operator typed wins; an empty field is a removal, not a no-op.

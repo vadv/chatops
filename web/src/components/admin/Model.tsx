@@ -98,22 +98,27 @@ export function copyName(name: string, taken: string[]): string {
   return `${base} copy ${taken.length + 1}`;
 }
 
-/** The same server and the same numbers, a name of its own, and no key: the browser never held
- *  one, so the service hands back the key of the row this was copied from — by its saved name,
- *  because a URL can hold several rows with different keys. */
-export const cloneCard = (c: Card, taken: string[]): Card => ({
-  ...c,
-  id: uid(),
-  name: copyName(c.name, taken),
-  key: '',
-  dropKey: false,
-  keyHint: null,
-  inheritFrom: c.previousName ?? (c.name.trim() || undefined),
-  previousName: undefined,
-  models: null,
-  error: null,
-  testing: false,
-});
+/** A copy of a row, with a name of its own. The key follows the source's current state, not
+ *  the last saved one: a typed key is carried over, a pending removal stays a removal, and an
+ *  unsaved clone keeps inheriting from the same stored row its source inherited from. Only a
+ *  saved row with nothing pending names itself, by its saved name. */
+export const cloneCard = (c: Card, taken: string[]): Card => {
+  const typed = c.key.trim();
+  const inheritFrom = c.dropKey || typed ? undefined : (c.inheritFrom ?? c.previousName ?? (c.name.trim() || undefined));
+  return {
+    ...c,
+    id: uid(),
+    name: copyName(c.name, taken),
+    key: typed,
+    dropKey: c.dropKey && !typed,
+    keyHint: null,
+    inheritFrom,
+    previousName: undefined,
+    models: null,
+    error: null,
+    testing: false,
+  };
+};
 
 /** The extra request fields, or the reason the card cannot be sent. */
 function bodyOf(text: string): { value: Record<string, unknown>; error: string | null } {

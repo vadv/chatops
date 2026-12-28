@@ -66,6 +66,25 @@ describe('cloneCard', () => {
     expect(clone.previousName).toBeUndefined();
   });
 
+  it('cloning an unsaved clone keeps inheriting from the same stored row', () => {
+    const first = cloneCard(source, ['second']);
+    const second = cloneCard(first, ['second', first.name]);
+    expect(second.inheritFrom).toBe('second');
+    expect(second.key).toBe('');
+  });
+
+  it('carries a typed key over instead of naming a row the service has never seen', () => {
+    const clone = cloneCard({ ...source, key: 'sk-typed-1234' }, ['second']);
+    expect(clone.key).toBe('sk-typed-1234');
+    expect(clone.inheritFrom).toBeUndefined();
+  });
+
+  it('keeps a pending removal a removal', () => {
+    const clone = cloneCard({ ...source, dropKey: true }, ['second']);
+    expect(clone.dropKey).toBe(true);
+    expect(clone.inheritFrom).toBeUndefined();
+  });
+
   it('keeps the server and the numbers of the source', () => {
     const clone = cloneCard(source, ['second']);
     expect(clone.base_url).toBe(source.base_url);
