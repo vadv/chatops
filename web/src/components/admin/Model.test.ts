@@ -66,7 +66,6 @@ describe('cloneCard', () => {
     expect(clone.previousName).toBeUndefined();
   });
 
-
   it('keeps the server and the numbers of the source', () => {
     const clone = cloneCard(source, ['second']);
     expect(clone.base_url).toBe(source.base_url);

@@ -453,9 +453,7 @@ export function Model() {
                   <Field
                     label="API key"
                     as="div"
-                    hint={
-                      c.keyHint ? `saved · ${c.keyHint}` : keyFrom ? `same key as ${keyFrom.name} — copied from it` : 'none saved'
-                    }
+                    hint={c.keyHint ? `saved · ${c.keyHint}` : keyFrom ? `same key as ${keyFrom.name} — copied from it` : 'none saved'}
                   >
                     <div className="row-actions">
                       <input
