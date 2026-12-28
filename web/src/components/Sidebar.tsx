@@ -118,7 +118,12 @@ export const ThreadRow = memo(function ThreadRow({ thread, active, seen = NO_SEE
       )}
       {!renaming && (
         <Menu label="Thread actions">
-          <button type="button" className="menu-item" onClick={() => togglePin(thread.id)}>
+          <button
+            type="button"
+            className="menu-item"
+            title="A pin keeps a thread at hand. It does not keep it out of the trash."
+            onClick={() => togglePin(thread.id)}
+          >
             {isPinned ? <PinOff size={14} /> : <Pin size={14} />} {isPinned ? 'Unpin' : 'Pin'}
           </button>
           <button type="button" className="menu-item" onClick={() => setRenaming(true)}>

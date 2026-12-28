@@ -257,7 +257,7 @@ The sidebar lists:
 - **pinned** threads;
 - **chats**, each expandable to show its threads. A chat row has a new-thread `+` button, a resources button (package icon) and a menu for Open chat, Settings, Rename and Delete. Thread rows have a menu for Pin, Rename, Stop, Close/Reopen and Delete.
 
-The three newest open threads of a chat are shown. Older open threads and closed threads sit behind **Show N older** and **Show N closed**.
+The three newest open threads of a chat are shown. Older open threads and closed threads sit behind **Show N older** and **Show N closed**. A pin is a bookmark on this device; it does not prevent automatic moves to the trash.
 
 At the bottom of the sidebar are the default model and its health, the next scheduled run countdown, a freshness warning when the event stream is stale, the Administration button, and the keyboard-shortcuts button.
 
@@ -370,6 +370,20 @@ A card shows the next run, last status, run count and last output. From a card y
 A chat can have at most 50 injections. Up to 10 `inject` calls are allowed in one script run; output and state carried between runs are bounded. After three failed runs in a row the injection notifies its legacy owner thread or opens a fresh one in `new_thread` mode. One run at a time; a restart does not replay missed runs.
 
 A message injected into a thread appears in its timeline with an **injection** tag and the job's name; clicking the name opens the job.
+
+### Thread retention
+
+The server checks for inactive threads at startup and once an hour. Threads created by an injection move to the trash after **72 hours** in every mode. For other threads the threshold is **168 hours**. Set `--ordinary-thread-retention` or `CHAT_ORDINARY_THREAD_RETENTION`:
+
+- `report` (default): log how many ordinary threads would move, without moving them.
+- `apply`: move eligible ordinary threads, including existing history on the first pass.
+- `off`: skip ordinary threads. This does not restore earlier moves.
+
+Age is measured from the last update, not creation. Messages, renaming, closing and reopening reset the clock. Reading, searching and pinning do not. Closed and empty threads follow the same rules. The sweep skips threads in use (including a connected thread page), queued work, unanswered questions and owners of any injection, even a disabled one. If the job list is incomplete, nothing moves.
+
+Moved threads disappear from search, navigation and the thread API. Their chat, workspace and shared uploads stay in place. Moving files does not free disk space. **Administration → Storage → Empty** permanently removes everything in the trash, including automatically moved threads. There is no automatic purge or in-app restore.
+
+Before enabling `apply`, check the report and back up the data directory. To restore manually, stop the service, identify the thread and original chat from `state.md`, verify the IDs against `thread.md` and check that the original chat still exists and the thread ID is unused. Restore its directory to `chats/<chat>/threads/<thread>/` and any matching artifact directory to `chats/<chat>/artifacts/<thread>/` without overwriting existing files. Set `updated` in the restored `state.md` to the current UTC time (RFC 3339) **before restarting**, or the next sweep may move it straight back.
 
 ### Administration
 
@@ -584,7 +598,7 @@ Scheduled injections run inside the service, independent of the browser. They ar
       digest.md             rolling summary of turns folded out of the context window
       wire.jsonl            exact messages sent to the model, append-only
       artifacts.json        artifact manifest for the thread
-  trash/                    deleted chats and threads, until emptied
+  trash/                    deleted chats and threads, and quiet threads retired by the sweep, until emptied
 ```
 
 Markdown transcripts encode structural lines as HTML comments with a random per-file nonce, so they read as normal Markdown and cannot be confused by anything the model or a user writes. The search index and artifact manifests are caches; transcripts and workspace files are the truth.

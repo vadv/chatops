@@ -35,6 +35,13 @@ pub struct Config {
     #[arg(long, env = "CHAT_SECRETS_KEY")]
     pub secrets_key: Option<PathBuf>,
 
+    /// What the hourly retention sweep does with ordinary threads idle for seven days: nothing,
+    /// count them (the default), or move them to the trash. Threads a job opened keep their own
+    /// rule (three days) in every mode. Nothing is ever destroyed, and nothing comes back on its
+    /// own: `off` only stops further moves.
+    #[arg(long, env = "CHAT_ORDINARY_THREAD_RETENTION", default_value = "report")]
+    pub ordinary_thread_retention: ThreadRetention,
+
     /// Debug builds only: instead of serving, run one throwaway chat and thread through the
     /// provider the thread carries, print what happened, and exit. A distribution binary does
     /// not contain the code at all.
@@ -46,6 +53,18 @@ pub struct Config {
     #[cfg(debug_assertions)]
     #[arg(long, requires = "dev_check")]
     pub dev_check_provider: Option<String>,
+}
+
+/// What the retention sweep does with a thread whose time is up. The default only reports:
+/// moving history to the trash has to be turned on on purpose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum ThreadRetention {
+    /// Only threads made by injections are retired, as before.
+    Off,
+    /// The same, and the sweep logs what it would move.
+    Report,
+    /// The same, and idle ordinary threads are moved to the trash.
+    Apply,
 }
 
 impl Config {
@@ -140,5 +159,24 @@ mod tests {
         assert_eq!(Secret(Some("ab".into())).hint().as_deref(), Some("…ab"));
         assert_eq!(Secret(None).hint(), None);
         assert_eq!(format!("{:?}", Secret(None)), "Secret(none)");
+    }
+
+    #[test]
+    fn ordinary_thread_retention_counts_by_default_and_knows_exactly_three_modes() {
+        let mode = |extra: &[&str]| {
+            Config::try_parse_from(std::iter::once("chat").chain(extra.iter().copied()))
+                .map(|cfg| cfg.ordinary_thread_retention)
+        };
+        assert_eq!(mode(&[]).unwrap(), ThreadRetention::Report);
+        for (word, expected) in [
+            ("off", ThreadRetention::Off),
+            ("report", ThreadRetention::Report),
+            ("apply", ThreadRetention::Apply),
+        ] {
+            let arg = format!("--ordinary-thread-retention={word}");
+            assert_eq!(mode(&[&arg]).unwrap(), expected);
+        }
+        // Anything else is refused at startup rather than read as one of the three.
+        assert!(mode(&["--ordinary-thread-retention=delete"]).is_err());
     }
 }

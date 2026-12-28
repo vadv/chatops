@@ -1,6 +1,6 @@
 // What the service is keeping on disk beyond the work itself: the trash it puts things into,
-// and the files the operator dragged into chats. Nothing here is removed until the operator
-// asks; the buttons say what they will take.
+// and the files the operator dragged into chats. The service puts retired threads there on its
+// own; nothing here is removed until the operator asks, and the buttons say what they will take.
 
 import { useCallback, useEffect, useState } from 'react';
 import { Trash2 } from 'lucide-react';
@@ -18,9 +18,13 @@ export function Storage() {
 
   const load = useCallback(async () => {
     try {
-      setReport(await api.storage());
+      const latest = await api.storage();
+      setReport(latest);
+      setError(null);
+      return latest.trash.items > 0;
     } catch (err) {
       setError(messageOf(err));
+      return false;
     }
   }, []);
 
@@ -48,7 +52,8 @@ export function Storage() {
         <h2>Storage</h2>
       </div>
       <p className="panel-note">
-        Deleted chats and threads stay in the trash, and uploads stay with their chat, until you clear them here.
+        Trash includes deleted chats and threads, including threads moved here automatically. Uploads stay with their chat until you remove
+        them separately.
       </p>
 
       <div className="storage-row">
@@ -65,9 +70,11 @@ export function Storage() {
           disabled={busy || trash.items === 0}
           onClick={() =>
             void (async () => {
+              // The row may be old by now: the service moves threads to the trash on its own.
+              if (!(await load())) return;
               if (
                 !(await confirm(
-                  `Empty the trash? ${trash.items} deleted ${trash.items === 1 ? 'entry' : 'entries'} (${humanSize(trash.bytes)}) go for good.`,
+                  'Empty the trash? All items, including automatically moved threads, will go for good. There is no undo.',
                   'Empty',
                 ))
               )

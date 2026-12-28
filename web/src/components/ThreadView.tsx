@@ -25,7 +25,7 @@ import { useDockShortcut } from '../lib/terminals';
 import { Injections } from './injections/Injections';
 import { AssistantStep } from './thread/AssistantStep';
 import { Minimap } from './thread/Minimap';
-import { Composer, putInComposer } from './thread/Composer';
+import { Composer, putInComposer, UnsentDraft } from './thread/Composer';
 import { QueueCard } from './thread/QueueCard';
 
 import { EmptyThread } from './thread/EmptyThread';
@@ -306,7 +306,9 @@ export function ThreadView({ id }: { id: string }) {
   if (state.error === 'not-found') {
     return (
       <div className="center-page">
-        <Empty icon={null} title="This thread is gone" action={<Button onClick={() => navigate('/')}>Back home</Button>} />
+        <Empty icon={null} title="This thread is gone" action={<Button onClick={() => navigate('/')}>Back home</Button>}>
+          <UnsentDraft thread={id} />
+        </Empty>
       </div>
     );
   }

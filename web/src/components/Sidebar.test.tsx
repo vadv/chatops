@@ -470,6 +470,17 @@ describe('pinned threads', () => {
     expect(nav).toHaveBeenCalledWith('/t/t1');
   });
 
+  it('says that a pin does not keep a thread out of the trash', () => {
+    routeBox.parts = ['t', 't1'];
+    render(<Sidebar onHelp={vi.fn()} />);
+    const unfold = screen.queryByRole('button', { name: 'Unfold Test chat' });
+    if (unfold) fireEvent.click(unfold);
+    const row = screen.getByText('first').closest<HTMLElement>('.thread-row')!;
+    fireEvent.click(within(row).getByRole('button', { name: 'Thread actions' }));
+    // A pin is this device's bookmark, nothing more: the service may still retire the thread.
+    expect(screen.getByRole('button', { name: 'Pin' }).title).toContain('does not keep it out of the trash');
+  });
+
   it('unpins from the section and leaves nothing behind', () => {
     render(<Sidebar onHelp={vi.fn()} />);
     pinFirst();

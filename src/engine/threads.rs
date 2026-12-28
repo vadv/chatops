@@ -612,28 +612,7 @@ impl App {
         h: &Arc<ThreadHandle>,
     ) -> Result<(), AppError> {
         let pending = h.meta().waiting_for_user;
-        self.store
-            .trash(&self.store.thread_dir_path(&h.chat_id, &h.id))
-            .await?;
-        self.threads
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&h.id);
-        self.chat_of
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&h.id);
-        // Artifacts live outside the thread dir; trash them too.
-        let artifacts_dir = self
-            .store
-            .chat_dir(&h.chat_id)
-            .join("artifacts")
-            .join(&h.id);
-        if artifacts_dir.exists() {
-            let _ = self.store.trash(&artifacts_dir).await;
-        }
-        self.bus
-            .send(json!({ "type": "thread_deleted", "data": { "id": h.id, "chat": h.chat_id } }));
+        self.trash_thread_dir(&h.chat_id, &h.id).await?;
         if let Some(question) = pending {
             self.notifications
                 .question_answered(h.meta(), question.id, "Thread deleted".into());
@@ -641,8 +620,50 @@ impl App {
         Ok(())
     }
 
+    /// The transcript rename commits the move. Neither caller needs to load the history here.
+    pub(super) async fn trash_thread_dir(
+        &self,
+        chat_id: &str,
+        thread_id: &str,
+    ) -> Result<(), AppError> {
+        self.store
+            .trash(&self.store.thread_dir_path(chat_id, thread_id))
+            .await?;
+        self.threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(thread_id);
+        self.chat_of
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(thread_id);
+        // Artifacts live outside the thread. A failed second rename cannot undo the first.
+        let root = self.store.chat_dir(chat_id).join("artifacts");
+        let artifacts_dir = root.join(thread_id);
+        if tokio::fs::symlink_metadata(&root)
+            .await
+            .is_ok_and(|m| m.is_dir())
+            && tokio::fs::try_exists(&artifacts_dir).await.unwrap_or(true)
+            && let Err(error) = self.store.trash(&artifacts_dir).await
+        {
+            tracing::warn!(
+                thread = %thread_id,
+                error = %error,
+                "a thread went to the trash but its artifacts stayed behind"
+            );
+        }
+        self.bus.send(json!({
+            "type": "thread_deleted",
+            "data": { "id": thread_id, "chat": chat_id }
+        }));
+        Ok(())
+    }
+
     pub async fn delete_chat(self: &Arc<Self>, chat_id: &str) -> Result<(), AppError> {
         self.store.read_chat_meta(chat_id).await?;
+        // The sweep moves nothing meanwhile: a thread of this chat cannot leave for the trash
+        // halfway, to be trashed twice or to slip past this chat's own move.
+        let _moves = self.moves.read().await;
         let thread_ids: Vec<String> = self
             .chat_of
             .read()

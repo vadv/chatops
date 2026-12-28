@@ -40,6 +40,21 @@ it('says what it will take and asks before taking it', async () => {
   expect(vi.mocked(confirm).mock.calls[1][0]).toContain('Router');
 });
 
+it('emptying reads the trash again before it asks, and promises no count', async () => {
+  vi.mocked(api.storage)
+    .mockResolvedValueOnce({ trash: { items: 3, bytes: 1024 }, chats: [] } as never)
+    .mockResolvedValue({ trash: { items: 5, bytes: 2048 }, chats: [] } as never);
+  render(<Storage />);
+  await screen.findByText('3 entries · 1.0 kB');
+  fireEvent.click(screen.getByRole('button', { name: 'Empty' }));
+  await screen.findByText('5 entries · 2.0 kB');
+  expect(vi.mocked(api.storage).mock.invocationCallOrder[1]).toBeLessThan(vi.mocked(confirm).mock.invocationCallOrder[0]);
+  // What goes is everything in the trash as of the moment, not what the row happened to show.
+  expect(vi.mocked(confirm).mock.calls[0][0]).toMatch(/go for good/);
+  expect(vi.mocked(confirm).mock.calls[0][0]).not.toMatch(/\d/);
+  await waitFor(() => expect(api.emptyTrash).toHaveBeenCalledOnce());
+});
+
 it('a refused confirmation removes nothing', async () => {
   vi.mocked(confirm).mockResolvedValue(false);
   render(<Storage />);

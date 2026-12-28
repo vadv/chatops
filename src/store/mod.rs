@@ -167,7 +167,10 @@ pub struct ThreadMeta {
     #[serde(default, deserialize_with = "stored_provider")]
     pub provider: String,
     /// The injection that made this thread, when a scheduled delivery did; absent on
-    /// threads a person or a model made. Retention trashes only marked threads, once idle.
+    /// threads a person or a model made, and on those a job made before the marker existed.
+    /// Retention gives a marked thread three quiet days, every other one a week (and only
+    /// under `--ordinary-thread-retention apply`) — the marker tells the classes apart, it
+    /// protects nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by_job: Option<String>,
 }

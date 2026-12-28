@@ -1,123 +1,291 @@
-//! Threads a job opened on its own: they speak for a moment and are done. After three
-//! quiet days they go to the trash the way a manual delete moves one — never before,
-//! never if anything still depends on them.
+//! Retire quiet threads by moving their directories, without loading or repairing transcripts.
+//! Job-made threads always age out; ordinary threads are report-only until explicitly enabled.
 
 use super::*;
+use crate::config::ThreadRetention;
+use std::collections::BTreeMap;
 use time::format_description::well_known::Rfc3339;
+use tokio::fs;
 
-/// How long an injection thread must stay quiet before it may go: three days.
-const INJECTION_THREAD_TTL_SECONDS: i64 = 3 * 24 * 60 * 60;
-/// How often the sweep looks. Whether anything is due is the thread's own answer.
-const RETENTION_SWEEP_SECONDS: u64 = 60 * 60;
+const INJECTION_TTL: time::Duration = time::Duration::days(3);
+const ORDINARY_TTL: time::Duration = time::Duration::days(7);
 
 impl App {
-    /// The sweep on its own task: right after start-up, then every hour. It never blocks
-    /// the due-job loop; one stubborn thread is logged and skipped, not fatal, and the
-    /// next sweep tries again.
     pub(super) fn start_retention(self: &Arc<Self>) {
         let app = self.clone();
         tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_secs(RETENTION_SWEEP_SECONDS));
+            let mut tick = tokio::time::interval(Duration::from_secs(60 * 60));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 tick.tick().await;
-                let swept =
-                    trash_expired_injection_threads_at(&app, OffsetDateTime::now_utc()).await;
-                if swept > 0 {
-                    tracing::info!(swept, "retired injection threads that had gone quiet");
-                }
+                sweep_at(
+                    &app,
+                    app.cfg.ordinary_thread_retention,
+                    OffsetDateTime::now_utc(),
+                )
+                .await;
             }
         });
     }
 }
 
-/// Every injection thread quiet for the whole TTL at `now`, moved to the trash. Returns
-/// how many went. The clock is a parameter so tests decide the hour, not the machine.
-pub(super) async fn trash_expired_injection_threads_at(
-    app: &Arc<App>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Class {
+    JobMade,
+    Ordinary,
+}
+
+/// A malformed record is not an idle thread. Use the same clock for both checks.
+fn due(
+    meta: &ThreadMeta,
+    pending: usize,
     now: OffsetDateTime,
-) -> usize {
-    let ttl = time::Duration::seconds(INJECTION_THREAD_TTL_SECONDS);
-    let mut swept = 0;
+) -> Result<Option<Class>, &'static str> {
+    match meta.status.as_str() {
+        RUNNING => return Ok(None),
+        IDLE | CLOSED => {}
+        _ => return Err("status"),
+    }
+    if pending != 0 || meta.waiting_for_user.is_some() {
+        return Ok(None);
+    }
+    let updated = OffsetDateTime::parse(&meta.updated, &Rfc3339).map_err(|_| "date")?;
+    if updated > now {
+        return Err("date");
+    }
+    let (class, ttl) = if meta.created_by_job.is_some() {
+        (Class::JobMade, INJECTION_TTL)
+    } else {
+        (Class::Ordinary, ORDINARY_TTL)
+    };
+    Ok((updated <= now - ttl).then_some(class))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Kept {
+    OwnsJob,
+    Busy,
+    InUse,
+    Contended,
+    Changed,
+    Unreadable,
+    Failed,
+}
+
+#[derive(Default, Debug)]
+pub(super) struct Sweep {
+    pub seen: usize,
+    /// Counts in Class order: job-made, ordinary. These precede the live checks.
+    pub due: [usize; 2],
+    pub chats: BTreeMap<String, [usize; 2]>,
+    pub unclear: BTreeMap<&'static str, usize>,
+    pub kept: BTreeMap<Kept, usize>,
+    pub would_move: usize,
+    pub unreadable_jobs: Vec<String>,
+    pub moved: usize,
+    pub artifact_leftovers: usize,
+}
+
+pub(super) async fn sweep_at(app: &Arc<App>, mode: ThreadRetention, now: OffsetDateTime) -> Sweep {
+    let started = std::time::Instant::now();
+    let (stored, unreadable_jobs) = app.job_store.list_checked().await;
+    let mut out = Sweep {
+        unreadable_jobs,
+        ..Default::default()
+    };
+    let complete = out.unreadable_jobs.is_empty();
+    if !complete {
+        tracing::warn!(
+            count = out.unreadable_jobs.len(),
+            "incomplete job list; skipping all thread moves"
+        );
+    }
+    let mut owners: HashSet<String> = stored.into_iter().map(|j| j.thread).collect();
+    owners.extend(app.jobs.read().await.iter().map(|j| j.thread.clone()));
+
     for chat in app.store.list_chats().await {
-        for meta in app.store.list_threads(&chat.id).await {
-            if !quiet_enough(&meta, now, ttl) || is_job_owner(app, &meta.id).await {
+        let root = app.store.chat_dir(&chat.id);
+        if !ids::is_ulid(&chat.id) || !fs::symlink_metadata(&root).await.is_ok_and(|m| m.is_dir()) {
+            continue;
+        }
+        for (meta, pending) in app.store.thread_states(&chat.id).await {
+            out.seen += 1;
+            if meta.created_by_job.is_none() && mode == ThreadRetention::Off {
                 continue;
             }
-            match retire(app, &meta.id, now).await {
-                Ok(true) => swept += 1,
-                Ok(false) => {}
-                Err(e) => tracing::warn!(
-                    thread = %meta.id,
-                    error = %e,
-                    "could not retire an injection thread; the next sweep will try again"
-                ),
+            let class = match due(&meta, pending, now) {
+                Ok(None) => continue,
+                Err(reason) => {
+                    *out.unclear.entry(reason).or_default() += 1;
+                    tracing::warn!(thread = %meta.id, reason, "invalid thread state; skipping retention");
+                    continue;
+                }
+                Ok(Some(class)) => class,
+            };
+            out.due[class as usize] += 1;
+            out.chats.entry(chat.id.clone()).or_default()[class as usize] += 1;
+            let apply = complete && (class == Class::JobMade || mode == ThreadRetention::Apply);
+            let result = if owners.contains(&meta.id) {
+                Err(Kept::OwnsJob)
+            } else if apply {
+                retire(app, &chat.id, &meta, now).await
+            } else {
+                // A report is advisory: never take a handle out of circulation just to count it.
+                let h = app.peek(&meta.id);
+                if h.as_ref().is_some_and(|h| Arc::strong_count(h) > 2) {
+                    Err(Kept::InUse)
+                } else {
+                    still_quiet(app, &chat.id, &meta, now, h.as_deref()).await
+                }
+            };
+            match result {
+                Ok(()) if apply => out.moved += 1,
+                Ok(()) => out.would_move += 1,
+                Err(reason) => *out.kept.entry(reason).or_default() += 1,
             }
         }
+        out.artifact_leftovers += orphan_artifacts(app, &chat.id).await;
     }
-    swept
+    let stamp = |at: OffsetDateTime| at.format(&Rfc3339).unwrap_or_default();
+    tracing::info!(
+        ?mode, now = %stamp(now),
+        job_cutoff = %stamp(now - INJECTION_TTL), ordinary_cutoff = %stamp(now - ORDINARY_TTL),
+        seen = out.seen, due_job_made = out.due[0], due_ordinary = out.due[1],
+        due_per_chat = ?out.chats, unclear = ?out.unclear, kept = ?out.kept,
+        would_move = out.would_move, moved = out.moved, artifact_leftovers = out.artifact_leftovers,
+        ms = started.elapsed().as_millis() as u64, "retention sweep"
+    );
+    out
 }
 
-/// The first look, from the store's listing: marked by a job, quiet for the whole TTL,
-/// and not running. The live state decides the rest, under the thread's gate.
-fn quiet_enough(meta: &ThreadMeta, now: OffsetDateTime, ttl: time::Duration) -> bool {
-    if meta.created_by_job.is_none() {
-        return false;
+/// A failed second rename or an unreadable state can both leave an unclaimed directory.
+/// Report it; neither case authorizes deleting it.
+async fn orphan_artifacts(app: &App, chat_id: &str) -> usize {
+    let root = app.store.chat_dir(chat_id).join("artifacts");
+    if !fs::symlink_metadata(&root).await.is_ok_and(|m| m.is_dir()) {
+        return 0;
     }
-    let Ok(updated) = OffsetDateTime::parse(&meta.updated, &Rfc3339) else {
-        return false;
+    let Ok(mut rd) = fs::read_dir(root).await else {
+        return 0;
     };
-    updated <= now - ttl && meta.status != RUNNING
-}
-
-/// Whether any job still counts on this thread as its own: a thread that owns a job is
-/// that job's delivery, its tools' context and its notifications, so it stays.
-async fn is_job_owner(app: &App, thread_id: &str) -> bool {
-    app.jobs
-        .read()
-        .await
-        .iter()
-        .any(|job| job.thread == thread_id)
-}
-
-/// One candidate, race-safe: load it, take its gate without waiting, re-read everything
-/// that could have changed since the listing, and only then move it. A thread that
-/// became ineligible stays — and a turn that started in the meantime is not cancelled.
-pub(super) async fn retire(
-    app: &Arc<App>,
-    thread_id: &str,
-    now: OffsetDateTime,
-) -> Result<bool, AppError> {
-    let h = app.thread(thread_id).await?;
-    // The gate without waiting: a thread mid-turn, mid-compact or mid-delete stays.
-    let Ok(_permit) = h.gate.try_lock() else {
-        return Ok(false);
-    };
-    let ttl = time::Duration::seconds(INJECTION_THREAD_TTL_SECONDS);
-    if is_job_owner(app, thread_id).await {
-        return Ok(false);
-    }
-    let previous_status = {
-        // The last check and closing are one atomic state change: after this lock a new
-        // message or injection is refused instead of slipping into a thread being retired.
-        let mut inner = h.lock();
-        if inner.meta.status == RUNNING
-            || inner.meta.waiting_for_user.is_some()
-            || inner.phase.as_deref() == Some("compacting")
-            || !inner.queue.is_empty()
-            || !quiet_enough(&inner.meta, now, ttl)
+    let mut count = 0;
+    while let Ok(Some(entry)) = rd.next_entry().await {
+        let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if ids::is_ulid(&id)
+            && !app.thread_in_chat(chat_id, &id)
+            && entry.file_type().await.is_ok_and(|t| t.is_dir())
         {
-            return Ok(false);
+            tracing::warn!(chat = %chat_id, thread = %id, "orphan artifacts left in place");
+            count += 1;
         }
-        let previous = inner.meta.status.clone();
-        inner.meta.status = CLOSED.into();
-        emit_status(&mut inner);
-        previous
-    };
-    if let Err(error) = app.trash_thread(&h).await {
-        // The move failed before anything left the maps; make the survivor usable again.
-        h.set_status(&previous_status);
-        return Err(error);
     }
-    Ok(true)
+    count
+}
+
+async fn retire(
+    app: &Arc<App>,
+    chat: &str,
+    meta: &ThreadMeta,
+    now: OffsetDateTime,
+) -> Result<(), Kept> {
+    let _moves = app.moves.try_write().map_err(|_| Kept::Contended)?;
+    let _loading = app.loading.try_lock().map_err(|_| Kept::Contended)?;
+    if !app.thread_in_chat(chat, &meta.id) {
+        return Err(Kept::Changed);
+    }
+    // An outstanding Arc can still post or reopen without the turn gate. Check uniqueness
+    // and take the handle under the same lock: peek misses, and a cold load waits for us.
+    let h = {
+        let mut threads = app.threads.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(slot) = threads.get_mut(&meta.id) {
+            Arc::get_mut(slot).ok_or(Kept::InUse)?;
+        }
+        threads.remove(&meta.id)
+    };
+    let result = match still_quiet(app, chat, meta, now, h.as_deref()).await {
+        Err(reason) => Err(reason),
+        Ok(()) => app.trash_thread_dir(chat, &meta.id).await.map_err(|error| {
+            tracing::warn!(thread = %meta.id, %error, "thread move failed; will retry next sweep");
+            Kept::Failed
+        }),
+    };
+    if result.is_err()
+        && let Some(h) = h
+    {
+        app.threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(h.id.clone(), h);
+    }
+    result
+}
+
+fn same_record(current: &ThreadMeta, listed: &ThreadMeta) -> bool {
+    current.id == listed.id
+        && current.chat == listed.chat
+        && current.status == listed.status
+        && current.updated == listed.updated
+        && current.created_by_job == listed.created_by_job
+}
+
+pub(super) async fn still_quiet(
+    app: &App,
+    chat: &str,
+    meta: &ThreadMeta,
+    now: OffsetDateTime,
+    h: Option<&ThreadHandle>,
+) -> Result<(), Kept> {
+    if meta.chat != chat || !ids::is_ulid(&meta.id) || !app.thread_in_chat(chat, &meta.id) {
+        return Err(Kept::Changed);
+    }
+    if app.jobs.read().await.iter().any(|j| j.thread == meta.id) {
+        return Err(Kept::OwnsJob);
+    }
+    let dir = app.store.thread_dir_path(chat, &meta.id);
+    if !fs::symlink_metadata(dir.parent().unwrap())
+        .await
+        .is_ok_and(|m| m.is_dir())
+        || !fs::symlink_metadata(&dir).await.is_ok_and(|m| m.is_dir())
+    {
+        return Err(Kept::Unreadable);
+    }
+    for file in ["thread.md", "state.md"] {
+        if !fs::symlink_metadata(dir.join(file))
+            .await
+            .is_ok_and(|m| m.is_file())
+        {
+            return Err(Kept::Unreadable);
+        }
+    }
+    let (disk, queue) = app
+        .store
+        .read_thread_state(chat, &meta.id)
+        .await
+        .map_err(|_| Kept::Unreadable)?;
+    if !same_record(&disk, meta) || !matches!(due(&disk, queue.len(), now), Ok(Some(_))) {
+        return Err(Kept::Changed);
+    }
+    let Some(h) = h else { return Ok(()) };
+    let _gate = h.gate.try_lock().map_err(|_| Kept::Busy)?;
+    let inner = h.lock();
+    if !same_record(&inner.meta, meta) {
+        return Err(Kept::Changed);
+    }
+    if !inner.queue.is_empty()
+        || inner.meta.waiting_for_user.is_some()
+        || inner.phase.as_deref() == Some("compacting")
+        || inner.compact_requested
+    {
+        return Err(Kept::Busy);
+    }
+    if inner.poisoned {
+        return Err(Kept::Unreadable);
+    }
+    // SSE owns a receiver, not a handle, once its initial snapshot has been sent.
+    if inner.tx.receiver_count() > 0 {
+        return Err(Kept::InUse);
+    }
+    Ok(())
 }

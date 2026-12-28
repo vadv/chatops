@@ -2,7 +2,7 @@
 // Drafts survive navigation: one per thread, for as long as the tab lives.
 
 import { ArrowUp, CalendarClock, Expand, Paperclip, Shrink, Square, StepForward, X, Zap } from 'lucide-react';
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react';
 import { api, messageOf } from '../../lib/api';
 import type { Delivery } from '../../lib/types';
 import { useStoreState } from '../../lib/store';
@@ -13,6 +13,19 @@ import { modelState, StatusLine } from './StatusLine';
 import { openNewInjection } from '../injections/Injections';
 
 const drafts = new Map<string, string>();
+
+const restoredDraft = new EventTarget();
+
+function onRestore(notify: () => void) {
+  restoredDraft.addEventListener('restore', notify);
+  return () => restoredDraft.removeEventListener('restore', notify);
+}
+
+/** The stream can return 404 before the failed POST puts its text back. */
+export function UnsentDraft({ thread }: { thread: string }) {
+  const text = useSyncExternalStore(onRestore, () => drafts.get(thread));
+  return text ? <textarea className="input" aria-label="Unsent draft" rows={5} value={text} readOnly /> : null;
+}
 
 /** What a message to a busy agent can ask for. */
 const DELIVERY: ReadonlyArray<readonly [Delivery, string, string]> = [
@@ -275,6 +288,7 @@ export function Composer({
       const restored = newer ? `${unsent}\n${newer}` : unsent;
       setText(restored);
       drafts.set(thread, restored);
+      restoredDraft.dispatchEvent(new Event('restore'));
       // The attachments come back through the functional update: new ones may have landed
       // while the post was in flight, and no path appears twice.
       setAttached((all) => [...all, ...sent.filter((a) => !all.some((b) => b.path === a.path))]);

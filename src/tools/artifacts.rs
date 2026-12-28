@@ -126,6 +126,10 @@ fn resolve_path(
     if !is_safe_id(&thread_id) {
         return Err(format!("invalid thread id `{thread_id}`"));
     }
+    // A partial trash move can leave files behind after the transcript is gone.
+    if !ctx.app.thread_in_chat(&ctx.chat_id, &thread_id) {
+        return Err(format!("thread `{thread_id}` is not in this chat"));
+    }
     // Cross-thread access requires explicit thread_id within the same chat.
     if thread_id != ctx.thread_id && explicit_thread.is_none() {
         return Err(format!(
@@ -219,6 +223,9 @@ async fn artifact_grep(ctx: ToolCtx, args: Value) -> ToolResult {
     let thread_id = explicit_thread
         .map(str::to_string)
         .unwrap_or_else(|| ctx.thread_id.clone());
+    if !ctx.app.thread_in_chat(&ctx.chat_id, &thread_id) {
+        return Err(format!("thread `{thread_id}` is not in this chat"));
+    }
 
     let root = ctx.app.store.chat_dir(&ctx.chat_id).join("artifacts");
     let all = args
@@ -254,9 +261,15 @@ async fn artifact_grep(ctx: ToolCtx, args: Value) -> ToolResult {
     // The walk and its filter move into the blocking task, while the "No matches" line below
     // still names the tool: the message keeps its own copy.
     let walked_filter = tool_filter.clone();
-    let in_tool = move |path: &str| match walked_filter.as_deref() {
-        None => true,
-        Some(tf) => tool_of(path).is_some_and(|t| t == tf),
+    let app = ctx.app.clone();
+    let chat = ctx.chat_id.clone();
+    let in_tool = move |path: &str| {
+        path.split_once('/')
+            .is_some_and(|(id, _)| app.thread_in_chat(&chat, id))
+            && match walked_filter.as_deref() {
+                None => true,
+                Some(tf) => tool_of(path).is_some_and(|t| t == tf),
+            }
     };
     // The walk reads every artifact it can reach, so it runs off the async worker: a grep over
     // a few hundred MB of `container_exec` output must not hold up every request on that worker.
@@ -385,8 +398,8 @@ mod tests {
         // read something else.
         let dir = tempfile::tempdir().unwrap();
         let app = crate::engine::App::for_tests(dir.path()).await;
-        let chat_id = "0".repeat(26);
-        let thread_id = "1".repeat(26);
+        let chat_id = app.store.create_chat("test", "").await.unwrap().id;
+        let thread_id = app.create_thread(&chat_id, None).await.unwrap().id.clone();
         let ctx = ToolCtx {
             app: app.clone(),
             chat_id,
@@ -403,10 +416,40 @@ mod tests {
         std::fs::create_dir_all(&calls).unwrap();
         std::fs::write(calls.join("00000012.json"), b"{\"path\": \"notes.md\"}\n").unwrap();
         let thread = ctx.thread_id.clone();
-        let out = artifact_read(ctx, json!({ "artifact": "c12" }))
+        let out = artifact_read(ctx.clone(), json!({ "artifact": "c12" }))
             .await
             .unwrap();
         assert!(out.contains(&artifacts::call_path(&thread, 12)), "{out}");
         assert!(!out.contains(&artifacts::result_path(&thread, 12)), "{out}");
+
+        // Simulate an interrupted move: only the artifact files remain in the chat.
+        let retired = app.create_thread(&ctx.chat_id, None).await.unwrap();
+        let id = retired.id.clone();
+        app.delete_thread(retired).await.unwrap();
+        let leftover = app
+            .store
+            .chat_dir(&ctx.chat_id)
+            .join("artifacts")
+            .join(&id)
+            .join("calls");
+        std::fs::create_dir_all(&leftover).unwrap();
+        std::fs::write(leftover.join("00000012.json"), "retired.md").unwrap();
+        assert!(
+            artifact_read(ctx.clone(), json!({"thread_id": id, "artifact": "c12"}))
+                .await
+                .is_err()
+        );
+        assert!(
+            artifact_grep(ctx.clone(), json!({"thread_id": id, "query": "md"}))
+                .await
+                .is_err()
+        );
+        let hits = artifact_grep(ctx, json!({"all_threads": true, "query": "md"}))
+            .await
+            .unwrap();
+        assert!(
+            hits.contains("notes.md") && !hits.contains("retired.md"),
+            "{hits}"
+        );
     }
 }
