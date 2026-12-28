@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cloneCard, copyName, toRow } from './Model';
+import { cloneCard, copyName, inheritedKeyFrom, toRow } from './Model';
 
 // The service refuses two providers with one name, and it refuses at save time. A clone has to
 // arrive with a name the list is not already using.
@@ -162,5 +162,45 @@ describe('toRow', () => {
     expect(row.previous_name).toBeUndefined();
     expect(row.inherit_from).toBeUndefined();
     expect(row.key).toBeUndefined();
+  });
+});
+
+// The hint promises a key only where the service would hand one over: same name, same URL.
+describe('inheritedKeyFrom', () => {
+  const stored = {
+    default: 'second',
+    providers: [
+      {
+        name: 'second',
+        base_url: 'https://shared.example/v1',
+        model: 'glm-5.3',
+        context_window: 200000,
+        max_output_tokens: 8192,
+        temperature: 1,
+        extra_body: {},
+        images: false,
+        mock: false,
+        key_hint: '…2222',
+      },
+    ],
+  };
+  const clone = { keyHint: null, key: '', inheritFrom: 'second', base_url: 'https://shared.example/v1' };
+
+  it('names the source row', () => {
+    expect(inheritedKeyFrom(clone, stored)?.name).toBe('second');
+  });
+
+  it('matches a trailing slash the way the service stores it', () => {
+    expect(inheritedKeyFrom({ ...clone, base_url: 'https://shared.example/v1/' }, stored)?.name).toBe('second');
+  });
+
+  it('promises nothing once the URL changes', () => {
+    expect(inheritedKeyFrom({ ...clone, base_url: 'https://elsewhere.example/v1' }, stored)).toBeUndefined();
+  });
+
+  it('promises nothing once a key is typed, saved, or removed', () => {
+    expect(inheritedKeyFrom({ ...clone, key: 'sk-x' }, stored)).toBeUndefined();
+    expect(inheritedKeyFrom({ ...clone, keyHint: '…1111' }, stored)).toBeUndefined();
+    expect(inheritedKeyFrom({ ...clone, inheritFrom: undefined }, stored)).toBeUndefined();
   });
 });

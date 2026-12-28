@@ -11,7 +11,7 @@ import { cx } from '../../lib/cx';
 import { providerHealth } from '../../lib/signals';
 import { store, useStoreState } from '../../lib/store';
 import { toast } from '../../lib/toasts';
-import type { Provider, ProviderRow } from '../../lib/types';
+import type { Provider, ProviderConfig, ProviderRow } from '../../lib/types';
 import { Button, Field, IconButton, Spinner } from '../ui';
 
 /** One card of the form. `key` is what the operator typed, `dropKey` is them saying "remove the
@@ -155,6 +155,16 @@ export function toRow(c: Card): ProviderRow {
   else if (c.inheritFrom) row.inherit_from = c.inheritFrom;
   else if (c.previousName) row.previous_name = c.previousName;
   return row;
+}
+
+/** The stored row whose key a card would inherit, or none. The service refuses a key moved to
+ *  another host, so the hint may only promise one while name and URL both still match. */
+export function inheritedKeyFrom(
+  c: Pick<Card, 'keyHint' | 'key' | 'inheritFrom' | 'base_url'>,
+  saved: ProviderConfig | null,
+): Provider | undefined {
+  if (c.keyHint || c.key.trim() || !c.inheritFrom || !saved) return undefined;
+  return saved.providers.find((p) => p.name === c.inheritFrom && p.base_url === c.base_url.trim().replace(/\/+$/, '') && p.key_hint);
 }
 
 /** What a save would send. Test results are left out on purpose: asking a server a question is
@@ -319,10 +329,7 @@ export function Model() {
           // A fresh clone needs no key typed: it inherits its source row's, by name and while
           // the URL still matches — the service refuses a key moved to another host, so the
           // hint must not promise one either. Say so, or the operator pastes the same key in.
-          const keyFrom =
-            !c.keyHint && !c.key.trim() && c.inheritFrom && saved
-              ? saved.providers.find((p) => p.name === c.inheritFrom && p.base_url === c.base_url.trim().replace(/\/+$/, '') && p.key_hint)
-              : undefined;
+          const keyFrom = inheritedKeyFrom(c, saved);
           return (
             <li key={c.id} className={cx('provider-row', isDefault && 'active', open && 'open')}>
               <div className="provider-sum">
@@ -475,7 +482,7 @@ export function Model() {
                       {c.dropKey ? (
                         <span className="badge dirty">will be removed</span>
                       ) : (
-                        (c.keyHint || c.key) && (
+                        (c.keyHint || c.key || keyFrom) && (
                           <Button size="s" variant="ghost" onClick={() => patch(c.id, { key: '', dropKey: true })}>
                             Remove key
                           </Button>
