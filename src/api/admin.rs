@@ -248,7 +248,6 @@ mod tests {
     }
 
     /// A key is saved once and never shown, so an edit that does not name a new one has to keep
-    /// A key is saved once and never shown, so an edit that does not name a new one has to keep
     /// it — identified by the row's previous name, whatever the row is called now. A row that
     /// identifies itself by nothing inherits nothing: the URL alone never names a key.
     #[test]
@@ -315,6 +314,33 @@ mod tests {
         let mut clone = row("home copy", "https://elsewhere.example/v1", None);
         clone.inherit_from = Some("home".into());
         assert_eq!(clone.into_provider(&stored()).api_key.get(), None);
+    }
+
+    /// A URL typed with a trailing slash still matches the stored row, so both identity fields
+    /// keep their key through it — the guard compares, it must not reject on formatting.
+    #[test]
+    fn a_trailing_slash_still_matches_the_stored_row() {
+        let stored = ProviderConfig {
+            default: String::new(),
+            providers: vec![provider(
+                "second",
+                "https://shared.example/v1",
+                "sk-second-2222",
+            )],
+        };
+        let mut renamed = row("second renamed", "https://shared.example/v1/", None);
+        renamed.previous_name = Some("second".into());
+        assert_eq!(
+            renamed.into_provider(&stored).api_key.get(),
+            Some("sk-second-2222")
+        );
+
+        let mut clone = row("second copy", "https://shared.example/v1/", None);
+        clone.inherit_from = Some("second".into());
+        assert_eq!(
+            clone.into_provider(&stored).api_key.get(),
+            Some("sk-second-2222")
+        );
     }
 
     /// What the operator typed wins; an empty field is a removal, not a no-op.

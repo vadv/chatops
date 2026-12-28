@@ -101,10 +101,11 @@ export function copyName(name: string, taken: string[]): string {
 /** A copy of a row, with a name of its own. The key follows the source's current state, not
  *  the last saved one: a typed key is carried over, a pending removal stays a removal, and an
  *  unsaved clone keeps inheriting from the same stored row its source inherited from. Only a
- *  saved row with nothing pending names itself, by its saved name. */
+ *  saved row names itself, by the name it was saved under — a fresh row's unsaved name says
+ *  nothing to the service and must not become an inheritance claim. */
 export const cloneCard = (c: Card, taken: string[]): Card => {
   const typed = c.key.trim();
-  const inheritFrom = c.dropKey || typed ? undefined : (c.inheritFrom ?? c.previousName ?? (c.name.trim() || undefined));
+  const inheritFrom = c.dropKey || typed ? undefined : (c.inheritFrom ?? c.previousName);
   return {
     ...c,
     id: uid(),
@@ -315,12 +316,12 @@ export function Model() {
           const isDefault = c.name.trim() !== '' && c.name.trim() === defaultName;
           const open = opened.includes(c.id);
           const health = providerHealth(Object.values(state.threads), c.name.trim());
-          // A fresh clone needs no key typed: it inherits its source row's, by name. Say so,
-          // or the operator pastes the same key into one more field. A row is never offered
-          // another row's key merely for sharing a URL — different rows may hold different keys.
+          // A fresh clone needs no key typed: it inherits its source row's, by name and while
+          // the URL still matches — the service refuses a key moved to another host, so the
+          // hint must not promise one either. Say so, or the operator pastes the same key in.
           const keyFrom =
             !c.keyHint && !c.key.trim() && c.inheritFrom && saved
-              ? saved.providers.find((p) => p.name === c.inheritFrom && p.key_hint)
+              ? saved.providers.find((p) => p.name === c.inheritFrom && p.base_url === c.base_url.trim().replace(/\/+$/, '') && p.key_hint)
               : undefined;
           return (
             <li key={c.id} className={cx('provider-row', isDefault && 'active', open && 'open')}>

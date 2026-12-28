@@ -49,6 +49,7 @@ describe('cloneCard', () => {
     models: null,
     error: null,
     testing: false,
+    previousName: 'second',
   };
 
   it('names its source and carries no key of its own', () => {
@@ -82,6 +83,18 @@ describe('cloneCard', () => {
   it('keeps a pending removal a removal', () => {
     const clone = cloneCard({ ...source, dropKey: true }, ['second']);
     expect(clone.dropKey).toBe(true);
+    expect(clone.inheritFrom).toBeUndefined();
+  });
+
+  it('does not claim an inheritance from the unsaved name of a fresh row', () => {
+    const clone = cloneCard({ ...source, previousName: undefined, name: 'fresh' }, ['fresh']);
+    expect(clone.inheritFrom).toBeUndefined();
+  });
+
+  it('lets a typed key win over a pending removal', () => {
+    const clone = cloneCard({ ...source, dropKey: true, key: 'sk-typed-1234' }, ['second']);
+    expect(clone.key).toBe('sk-typed-1234');
+    expect(clone.dropKey).toBe(false);
     expect(clone.inheritFrom).toBeUndefined();
   });
 
