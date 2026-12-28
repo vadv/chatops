@@ -31,6 +31,10 @@ export interface ProviderRow {
   name: string;
   base_url: string;
   key?: string;
+  /** A clone names its source row: the key comes from it, by name — never from the URL. */
+  inherit_from?: string;
+  /** The name this row was last saved under: its key is found by this name, not by the URL. */
+  previous_name?: string;
   model: string;
   context_window: number;
   max_output_tokens: number;

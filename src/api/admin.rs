@@ -57,6 +57,15 @@ pub struct ProviderPatch {
     /// Absent keeps the stored key — a browser that never saw one cannot send it back. An empty
     /// string is the operator saying remove it.
     pub key: Option<String>,
+    /// A clone names the row it was copied from: its key is that row's. Only a row that names
+    /// no key consults it.
+    #[serde(default)]
+    pub inherit_from: Option<String>,
+    /// The name under which this row was last saved. A key belongs to a row, not to a URL:
+    /// two rows may share a server and hold different keys, so only the row's own name can
+    /// say which key it keeps.
+    #[serde(default)]
+    pub previous_name: Option<String>,
     #[serde(default)]
     pub model: String,
     #[serde(default)]
@@ -88,25 +97,50 @@ pub struct ProvidersPatch {
 }
 
 impl ProviderPatch {
-    /// A form row becomes a provider, keeping whatever key belongs to its endpoint.
+    /// A form row becomes a provider, keeping the key it already holds.
     ///
-    /// A key belongs to a server, not to a label: renaming a row keeps its credential, editing its
-    /// URL drops it. The browser never holds a key, so this is the only place one survives an edit.
+    /// A key is found by the row's name, never by its URL: two rows may serve the same server
+    /// with different keys. A row that names no key inherits one only from a row it identifies
+    /// by name — its copy source, or itself under `previous_name` — and only while that row's
+    /// URL is still the submitted one. The URL is a guard, not a lookup: a key must not be sent
+    /// to a host it was never saved for. The browser never holds a key, so this is the only
+    /// place one survives an edit.
     fn into_provider(self, stored: &ProviderConfig) -> Provider {
-        let base_url = self.base_url.trim().to_string();
+        // `validate` trims the trailing slash on save; do it here too, so a URL typed with one
+        // still matches the stored row it was saved under.
+        let base_url = self.base_url.trim().trim_end_matches('/').to_string();
+        let name = self.name.trim().to_string();
+        let api_key = match self.key {
+            Some(key) => {
+                let key = key.trim();
+                Secret((!key.is_empty()).then(|| key.to_string()))
+            }
+            None => {
+                let by_name = |n: &str| {
+                    stored
+                        .find(n)
+                        .filter(|p| p.base_url == base_url)
+                        .map(|p| p.api_key.clone())
+                };
+                self.inherit_from
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .and_then(by_name)
+                    .or_else(|| {
+                        self.previous_name
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|n| !n.is_empty())
+                            .and_then(by_name)
+                    })
+                    .unwrap_or_default()
+            }
+        };
         Provider {
-            name: self.name.trim().to_string(),
+            name,
             base_url: base_url.clone(),
-            api_key: match self.key {
-                Some(key) => {
-                    let key = key.trim();
-                    Secret((!key.is_empty()).then(|| key.to_string()))
-                }
-                None => stored
-                    .find_by_url(&base_url)
-                    .map(|p| p.api_key.clone())
-                    .unwrap_or_default(),
-            },
+            api_key,
             model: self.model.trim().to_string(),
             context_window: self.context_window,
             max_output_tokens: self.max_output_tokens,
@@ -173,6 +207,8 @@ mod tests {
             name: name.into(),
             base_url: base_url.into(),
             key: key.map(str::to_string),
+            inherit_from: None,
+            previous_name: None,
             model: "glm-5.3".into(),
             context_window: 200_000,
             max_output_tokens: 8_192,
@@ -212,18 +248,98 @@ mod tests {
     }
 
     /// A key is saved once and never shown, so an edit that does not name a new one has to keep
-    /// it — otherwise renaming a provider quietly costs the operator a credential they cannot
-    /// retype, because they were never allowed to see it.
+    /// it — identified by the row's previous name, whatever the row is called now. A row that
+    /// identifies itself by nothing inherits nothing: the URL alone never names a key.
     #[test]
-    fn renaming_a_row_keeps_its_key_and_moving_it_to_another_host_does_not() {
-        let renamed = row("home-office", "https://home.example/v1", None).into_provider(&stored());
-        assert_eq!(renamed.api_key.get(), Some("sk-home-4f2b50"));
-
-        let moved = row("home", "https://elsewhere.example/v1", None).into_provider(&stored());
+    fn a_row_keeps_its_key_under_its_previous_name() {
+        let mut renamed = row("home-office", "https://home.example/v1", None);
+        renamed.previous_name = Some("home".into());
         assert_eq!(
-            moved.api_key.get(),
-            None,
-            "a key must not follow its row to a host nobody saved it for"
+            renamed.into_provider(&stored()).api_key.get(),
+            Some("sk-home-4f2b50")
+        );
+
+        // No previous name: a fresh row on a known URL still gets no key.
+        let fresh = row("new", "https://home.example/v1", None).into_provider(&stored());
+        assert_eq!(fresh.api_key.get(), None);
+    }
+
+    /// Two rows on one server with different keys: an edit of the second row must keep its own
+    /// key, not take the first row's — the hint the form shows is the row's own, so using
+    /// another row's key is how a correct key comes back as a 401.
+    #[test]
+    fn a_second_row_on_the_same_url_keeps_its_own_key() {
+        let stored = ProviderConfig {
+            default: String::new(),
+            providers: vec![
+                provider("first", "https://shared.example/v1", "sk-first-1111"),
+                provider("second", "https://shared.example/v1", "sk-second-2222"),
+            ],
+        };
+        let mut edited = row("second", "https://shared.example/v1", None);
+        edited.previous_name = Some("second".into());
+        assert_eq!(
+            edited.into_provider(&stored).api_key.get(),
+            Some("sk-second-2222")
+        );
+    }
+
+    /// A clone inherits from the row it was copied from, not from the first row on its URL.
+    #[test]
+    fn a_clone_inherits_from_its_source_not_the_first_row_on_the_url() {
+        let stored = ProviderConfig {
+            default: String::new(),
+            providers: vec![
+                provider("first", "https://shared.example/v1", "sk-first-1111"),
+                provider("second", "https://shared.example/v1", "sk-second-2222"),
+            ],
+        };
+        let mut clone = row("second copy", "https://shared.example/v1", None);
+        clone.inherit_from = Some("second".into());
+        assert_eq!(
+            clone.into_provider(&stored).api_key.get(),
+            Some("sk-second-2222")
+        );
+    }
+
+    /// A key is not sent to a host it was never saved for: naming a stored row at a different
+    /// URL inherits nothing, whether the name comes from an edit or from a clone. The operator
+    /// types a key for the new host instead.
+    #[test]
+    fn a_key_does_not_follow_its_row_to_another_host() {
+        let mut renamed = row("home", "https://elsewhere.example/v1", None);
+        renamed.previous_name = Some("home".into());
+        assert_eq!(renamed.into_provider(&stored()).api_key.get(), None);
+
+        let mut clone = row("home copy", "https://elsewhere.example/v1", None);
+        clone.inherit_from = Some("home".into());
+        assert_eq!(clone.into_provider(&stored()).api_key.get(), None);
+    }
+
+    /// A URL typed with a trailing slash still matches the stored row, so both identity fields
+    /// keep their key through it — the guard compares, it must not reject on formatting.
+    #[test]
+    fn a_trailing_slash_still_matches_the_stored_row() {
+        let stored = ProviderConfig {
+            default: String::new(),
+            providers: vec![provider(
+                "second",
+                "https://shared.example/v1",
+                "sk-second-2222",
+            )],
+        };
+        let mut renamed = row("second renamed", "https://shared.example/v1/", None);
+        renamed.previous_name = Some("second".into());
+        assert_eq!(
+            renamed.into_provider(&stored).api_key.get(),
+            Some("sk-second-2222")
+        );
+
+        let mut clone = row("second copy", "https://shared.example/v1/", None);
+        clone.inherit_from = Some("second".into());
+        assert_eq!(
+            clone.into_provider(&stored).api_key.get(),
+            Some("sk-second-2222")
         );
     }
 

@@ -11,7 +11,7 @@ import { cx } from '../../lib/cx';
 import { providerHealth } from '../../lib/signals';
 import { store, useStoreState } from '../../lib/store';
 import { toast } from '../../lib/toasts';
-import type { Provider, ProviderRow } from '../../lib/types';
+import type { Provider, ProviderConfig, ProviderRow } from '../../lib/types';
 import { Button, Field, IconButton, Spinner } from '../ui';
 
 /** One card of the form. `key` is what the operator typed, `dropKey` is them saying "remove the
@@ -32,6 +32,10 @@ interface Card {
   mock: boolean;
   key: string;
   dropKey: boolean;
+  /** Set only on a fresh clone: the name of the row it was copied from. */
+  inheritFrom?: string;
+  /** The name this row was last saved under: a key belongs to the row, and only its name says which. */
+  previousName?: string;
   keyHint: string | null;
   /** The last test of this row: models to pick from, or the server's own reason. */
   models: string[] | null;
@@ -56,6 +60,7 @@ const toCard = (p: Provider): Card => ({
   key: '',
   dropKey: false,
   keyHint: p.key_hint,
+  previousName: p.name || undefined,
   models: null,
   error: null,
   testing: false,
@@ -93,19 +98,28 @@ export function copyName(name: string, taken: string[]): string {
   return `${base} copy ${taken.length + 1}`;
 }
 
-/** The same server and the same numbers, a name of its own, and no key: the browser never held
- *  one, and on save the service hands back the key that belongs to the URL. */
-const cloneCard = (c: Card, taken: string[]): Card => ({
-  ...c,
-  id: uid(),
-  name: copyName(c.name, taken),
-  key: '',
-  dropKey: false,
-  keyHint: null,
-  models: null,
-  error: null,
-  testing: false,
-});
+/** A copy of a row, with a name of its own. The key follows the source's current state, not
+ *  the last saved one: a typed key is carried over, a pending removal stays a removal, and an
+ *  unsaved clone keeps inheriting from the same stored row its source inherited from. Only a
+ *  saved row names itself, by the name it was saved under — a fresh row's unsaved name says
+ *  nothing to the service and must not become an inheritance claim. */
+export const cloneCard = (c: Card, taken: string[]): Card => {
+  const typed = c.key.trim();
+  const inheritFrom = c.dropKey || typed ? undefined : (c.inheritFrom ?? c.previousName);
+  return {
+    ...c,
+    id: uid(),
+    name: copyName(c.name, taken),
+    key: typed,
+    dropKey: c.dropKey && !typed,
+    keyHint: null,
+    inheritFrom,
+    previousName: undefined,
+    models: null,
+    error: null,
+    testing: false,
+  };
+};
 
 /** The extra request fields, or the reason the card cannot be sent. */
 function bodyOf(text: string): { value: Record<string, unknown>; error: string | null } {
@@ -122,7 +136,7 @@ function bodyOf(text: string): { value: Record<string, unknown>; error: string |
 
 /** A card as the service wants it. A card that names no key sends none, which is how a stored
  *  one survives an edit; `key: ''` is the single case that means remove it. */
-function toRow(c: Card): ProviderRow {
+export function toRow(c: Card): ProviderRow {
   const row: ProviderRow = {
     name: c.name.trim(),
     base_url: c.base_url.trim(),
@@ -137,7 +151,20 @@ function toRow(c: Card): ProviderRow {
   };
   if (c.key.trim()) row.key = c.key.trim();
   else if (c.dropKey) row.key = '';
+  // A pending key operation settles the key; the identity fields are only consulted without one.
+  else if (c.inheritFrom) row.inherit_from = c.inheritFrom;
+  else if (c.previousName) row.previous_name = c.previousName;
   return row;
+}
+
+/** The stored row whose key a card would inherit, or none. The service refuses a key moved to
+ *  another host, so the hint may only promise one while name and URL both still match. */
+export function inheritedKeyFrom(
+  c: Pick<Card, 'keyHint' | 'key' | 'inheritFrom' | 'base_url'>,
+  saved: ProviderConfig | null,
+): Provider | undefined {
+  if (c.keyHint || c.key.trim() || !c.inheritFrom || !saved) return undefined;
+  return saved.providers.find((p) => p.name === c.inheritFrom && p.base_url === c.base_url.trim().replace(/\/+$/, '') && p.key_hint);
 }
 
 /** What a save would send. Test results are left out on purpose: asking a server a question is
@@ -158,6 +185,8 @@ const signature = (cards: Card[], def: string | null) =>
       c.mock,
       c.key.trim(),
       c.dropKey,
+      c.inheritFrom ?? null,
+      c.previousName ?? null,
     ]),
   ]);
 
@@ -297,14 +326,10 @@ export function Model() {
           const isDefault = c.name.trim() !== '' && c.name.trim() === defaultName;
           const open = opened.includes(c.id);
           const health = providerHealth(Object.values(state.threads), c.name.trim());
-          // A row at a URL the service already holds a key for needs none typed: the credential
-          // belongs to the server, not the label, so a clone arrives with it. Say so, or the
-          // operator pastes the same key into one more field. Never the row's own saved self, and
-          // never a server that never had a key to give.
-          const keyFrom =
-            !c.keyHint && !c.key.trim()
-              ? saved?.providers.find((p) => p.name !== c.name.trim() && p.base_url === c.base_url.trim() && p.key_hint)
-              : undefined;
+          // A fresh clone needs no key typed: it inherits its source row's, by name and while
+          // the URL still matches — the service refuses a key moved to another host, so the
+          // hint must not promise one either. Say so, or the operator pastes the same key in.
+          const keyFrom = inheritedKeyFrom(c, saved);
           return (
             <li key={c.id} className={cx('provider-row', isDefault && 'active', open && 'open')}>
               <div className="provider-sum">
@@ -442,9 +467,7 @@ export function Model() {
                   <Field
                     label="API key"
                     as="div"
-                    hint={
-                      c.keyHint ? `saved · ${c.keyHint}` : keyFrom ? `same server as ${keyFrom.name} — its key is reused` : 'none saved'
-                    }
+                    hint={c.keyHint ? `saved · ${c.keyHint}` : keyFrom ? `same key as ${keyFrom.name} — copied from it` : 'none saved'}
                   >
                     <div className="row-actions">
                       <input
@@ -459,7 +482,7 @@ export function Model() {
                       {c.dropKey ? (
                         <span className="badge dirty">will be removed</span>
                       ) : (
-                        (c.keyHint || c.key) && (
+                        (c.keyHint || c.key || keyFrom) && (
                           <Button size="s" variant="ghost" onClick={() => patch(c.id, { key: '', dropKey: true })}>
                             Remove key
                           </Button>
