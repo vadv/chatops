@@ -32,6 +32,10 @@ interface Card {
   mock: boolean;
   key: string;
   dropKey: boolean;
+  /** Set only on a fresh clone: the name of the row it was copied from. */
+  inheritFrom?: string;
+  /** The name this row was last saved under: a key belongs to the row, and only its name says which. */
+  previousName?: string;
   keyHint: string | null;
   /** The last test of this row: models to pick from, or the server's own reason. */
   models: string[] | null;
@@ -56,6 +60,7 @@ const toCard = (p: Provider): Card => ({
   key: '',
   dropKey: false,
   keyHint: p.key_hint,
+  previousName: p.name || undefined,
   models: null,
   error: null,
   testing: false,
@@ -94,14 +99,17 @@ export function copyName(name: string, taken: string[]): string {
 }
 
 /** The same server and the same numbers, a name of its own, and no key: the browser never held
- *  one, and on save the service hands back the key that belongs to the URL. */
-const cloneCard = (c: Card, taken: string[]): Card => ({
+ *  one, so the service hands back the key of the row this was copied from — by its saved name,
+ *  because a URL can hold several rows with different keys. */
+export const cloneCard = (c: Card, taken: string[]): Card => ({
   ...c,
   id: uid(),
   name: copyName(c.name, taken),
   key: '',
   dropKey: false,
   keyHint: null,
+  inheritFrom: c.previousName ?? (c.name.trim() || undefined),
+  previousName: undefined,
   models: null,
   error: null,
   testing: false,
@@ -137,6 +145,8 @@ function toRow(c: Card): ProviderRow {
   };
   if (c.key.trim()) row.key = c.key.trim();
   else if (c.dropKey) row.key = '';
+  if (c.inheritFrom) row.inherit_from = c.inheritFrom;
+  else if (c.previousName) row.previous_name = c.previousName;
   return row;
 }
 
@@ -158,6 +168,8 @@ const signature = (cards: Card[], def: string | null) =>
       c.mock,
       c.key.trim(),
       c.dropKey,
+      c.inheritFrom ?? null,
+      c.previousName ?? null,
     ]),
   ]);
 
@@ -297,13 +309,12 @@ export function Model() {
           const isDefault = c.name.trim() !== '' && c.name.trim() === defaultName;
           const open = opened.includes(c.id);
           const health = providerHealth(Object.values(state.threads), c.name.trim());
-          // A row at a URL the service already holds a key for needs none typed: the credential
-          // belongs to the server, not the label, so a clone arrives with it. Say so, or the
-          // operator pastes the same key into one more field. Never the row's own saved self, and
-          // never a server that never had a key to give.
+          // A fresh clone needs no key typed: it inherits its source row's, by name. Say so,
+          // or the operator pastes the same key into one more field. A row is never offered
+          // another row's key merely for sharing a URL — different rows may hold different keys.
           const keyFrom =
-            !c.keyHint && !c.key.trim()
-              ? saved?.providers.find((p) => p.name !== c.name.trim() && p.base_url === c.base_url.trim() && p.key_hint)
+            !c.keyHint && !c.key.trim() && c.inheritFrom && saved
+              ? saved.providers.find((p) => p.name === c.inheritFrom && p.key_hint)
               : undefined;
           return (
             <li key={c.id} className={cx('provider-row', isDefault && 'active', open && 'open')}>
@@ -443,7 +454,7 @@ export function Model() {
                     label="API key"
                     as="div"
                     hint={
-                      c.keyHint ? `saved · ${c.keyHint}` : keyFrom ? `same server as ${keyFrom.name} — its key is reused` : 'none saved'
+                      c.keyHint ? `saved · ${c.keyHint}` : keyFrom ? `same key as ${keyFrom.name} — copied from it` : 'none saved'
                     }
                   >
                     <div className="row-actions">

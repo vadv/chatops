@@ -193,13 +193,6 @@ impl ProviderConfig {
         self.providers.iter().map(|p| p.name.clone()).collect()
     }
 
-    /// The stored row serving an endpoint, whichever label it carries today. A key belongs to
-    /// a server, so this is how a renamed row keeps the credential it was saved with.
-    #[must_use]
-    pub fn find_by_url(&self, base_url: &str) -> Option<&Provider> {
-        self.providers.iter().find(|p| p.base_url == base_url)
-    }
-
     /// Which provider answers a thread: exactly the one its `ThreadMeta.provider` names.
     /// No default and no fallback: a name that is gone is an error the operator fixes.
     pub fn resolve(&self, wanted: &str) -> Resolved {
