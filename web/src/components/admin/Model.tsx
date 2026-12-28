@@ -135,7 +135,7 @@ function bodyOf(text: string): { value: Record<string, unknown>; error: string |
 
 /** A card as the service wants it. A card that names no key sends none, which is how a stored
  *  one survives an edit; `key: ''` is the single case that means remove it. */
-function toRow(c: Card): ProviderRow {
+export function toRow(c: Card): ProviderRow {
   const row: ProviderRow = {
     name: c.name.trim(),
     base_url: c.base_url.trim(),
@@ -150,7 +150,8 @@ function toRow(c: Card): ProviderRow {
   };
   if (c.key.trim()) row.key = c.key.trim();
   else if (c.dropKey) row.key = '';
-  if (c.inheritFrom) row.inherit_from = c.inheritFrom;
+  // A pending key operation settles the key; the identity fields are only consulted without one.
+  else if (c.inheritFrom) row.inherit_from = c.inheritFrom;
   else if (c.previousName) row.previous_name = c.previousName;
   return row;
 }

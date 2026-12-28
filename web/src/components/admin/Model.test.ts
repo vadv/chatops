@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cloneCard, copyName } from './Model';
+import { cloneCard, copyName, toRow } from './Model';
 
 // The service refuses two providers with one name, and it refuses at save time. A clone has to
 // arrive with a name the list is not already using.
@@ -90,5 +90,64 @@ describe('cloneCard', () => {
     expect(clone.base_url).toBe(source.base_url);
     expect(clone.model).toBe(source.model);
     expect(clone.context_window).toBe(source.context_window);
+  });
+});
+
+// What the service receives: a key is sent only when the operator typed one; a clone names its
+// source; a saved row names the name it was saved under. Anything else leaves the stored key alone.
+describe('toRow', () => {
+  const saved = {
+    id: 'src',
+    name: 'second',
+    base_url: 'https://shared.example/v1',
+    model: 'glm-5.3',
+    context_window: 200000,
+    max_output_tokens: 8192,
+    temperature: 1,
+    extra_body: '{}',
+    images: false,
+    volatile_tail: true,
+    mock: false,
+    key: '',
+    dropKey: false,
+    keyHint: '…2222',
+    models: null,
+    error: null,
+    testing: false,
+    previousName: 'second',
+  };
+
+  it('sends previous_name and no key for an untouched saved row', () => {
+    const row = toRow(saved);
+    expect(row.previous_name).toBe('second');
+    expect(row.key).toBeUndefined();
+    expect(row.inherit_from).toBeUndefined();
+  });
+
+  it('sends inherit_from for a clone, never previous_name', () => {
+    const row = toRow(cloneCard(saved, ['second']));
+    expect(row.inherit_from).toBe('second');
+    expect(row.previous_name).toBeUndefined();
+    expect(row.key).toBeUndefined();
+  });
+
+  it('sends a typed key and no identity fields', () => {
+    const row = toRow({ ...saved, key: '  sk-typed-1234  ' });
+    expect(row.key).toBe('sk-typed-1234');
+    expect(row.previous_name).toBeUndefined();
+    expect(row.inherit_from).toBeUndefined();
+  });
+
+  it('sends an empty key for a removal, and no identity fields', () => {
+    const row = toRow({ ...saved, dropKey: true });
+    expect(row.key).toBe('');
+    expect(row.previous_name).toBeUndefined();
+  });
+
+  it('sends no identity fields for a fresh row', () => {
+    const row = toRow({ ...saved, previousName: undefined });
+    expect(row.previous_name).toBeUndefined();
+    expect(row.inherit_from).toBeUndefined();
+    expect(row.key).toBeUndefined();
   });
 });
